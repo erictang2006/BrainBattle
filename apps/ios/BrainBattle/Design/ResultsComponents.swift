@@ -1,97 +1,260 @@
 import SwiftUI
 
 struct RoomCodeCard: View {
+  @Environment(\.battleTheme) private var theme
   let code: String
   @State private var copied = false
+  @Environment(\.dynamicTypeSize) private var typeSize
+
   var body: some View {
-    HStack(spacing: 8) {
-      Text(code).font(.system(.largeTitle, design: .monospaced, weight: .bold))
-        .tracking(4).lineLimit(1).minimumScaleFactor(0.5)
-        .frame(maxWidth: .infinity).accessibilityIdentifier("liveRoomCode")
-      Button {
-        UIPasteboard.general.string = code
-        copied = true
-      } label: {
-        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-          .font(.title3).frame(width: 48, height: 48)
-          .background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-      }.buttonStyle(.plain).accessibilityLabel(copied ? "Room code copied" : "Copy room code")
-        .accessibilityIdentifier("copyRoomCode")
-    }.padding(14).background(BattleTheme.lavender.opacity(0.6), in: RoundedRectangle(cornerRadius: 22))
-      .overlay(alignment:.topTrailing) {
-        if copied {Text("Copied").font(.caption2.bold()).padding(5).background(BattleTheme.surface,in:Capsule()).offset(y:-10)}
+    VStack(alignment: .leading, spacing: 10) {
+      Text("Room code").font(.subheadline.weight(.semibold))
+      let layout = typeSize >= .xxLarge
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+        : AnyLayout(HStackLayout(spacing: 10))
+      layout {
+        Text(code).font(.system(.largeTitle, design: .monospaced, weight: .heavy))
+          .tracking(2).lineLimit(1).minimumScaleFactor(0.65)
+          .accessibilityIdentifier("liveRoomCode")
+        if typeSize < .xxLarge { Spacer(minLength: 0) }
+        HStack(spacing: 8) {
+          Button {
+            UIPasteboard.general.string = code
+            copied = true
+          } label: {
+            ticketAction(copied ? "checkmark" : "doc.on.doc", title: copied ? "Copied" : "Copy")
+          }
+          .accessibilityLabel(copied ? "Room code copied" : "Copy room code")
+          .accessibilityIdentifier("copyRoomCode")
+          ShareLink(item: LiveRoomCode.shareText(code)) {
+            ticketAction("square.and.arrow.up", title: "Share")
+          }.accessibilityLabel("Share invite").accessibilityIdentifier("shareRoomInvite")
+        }.buttonStyle(.plain)
       }
-      .sensoryFeedback(.success, trigger: copied)
-      .onChange(of: code) { _, _ in copied = false }
-      .task(id: copied) {
-        guard copied else { return }
-        try? await Task.sleep(for:.seconds(2))
-        if !Task.isCancelled { copied=false }
-      }
+    }
+    .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+    .foregroundStyle(theme.onHero)
+    .battleCard(theme.hero, radius: theme.panelRadius)
+    .sensoryFeedback(.success, trigger: copied)
+    .onChange(of: code) { _, _ in copied = false }
+    .task(id: copied) {
+      guard copied else { return }
+      try? await Task.sleep(for: .seconds(2))
+      if !Task.isCancelled { copied = false }
+    }
+  }
+
+  private func ticketAction(_ icon: String, title: String) -> some View {
+    ViewThatFits(in: .horizontal) {
+      Label(title, systemImage: icon).fixedSize()
+      Image(systemName: icon)
+    }
+    .font(.subheadline.weight(.bold))
+    .padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44)
+    .foregroundStyle(theme.printInk)
+    .battleCard(theme.accent, radius: theme.controlRadius)
   }
 }
 
 struct ResultHero: View {
+  @Environment(\.battleTheme) private var theme
   let title: String
-  var symbol = "trophy.fill"
+  var celebrates = true
   var identifier = "resultTitle"
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var appeared = false
+
   var body: some View {
-    VStack(spacing: 18) {
-      Image(systemName: symbol).font(.system(size: 66, weight: .medium))
-        .foregroundStyle(BattleTheme.orange).frame(height: 104)
-        .background { Circle().fill(BattleTheme.peach.opacity(0.5)).frame(width: 110, height: 110) }
-        .scaleEffect(appeared || reduceMotion ? 1 : 0.85).accessibilityHidden(true)
-      Text(title).font(.system(.largeTitle, design: .rounded, weight: .bold)).tracking(-0.8)
-        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+    HStack(spacing: 8) {
+      Text(title).font(theme.display()).tracking(-0.8)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier(identifier)
-    }.frame(maxWidth: .infinity).padding(.vertical, 16)
-      .onAppear { withAnimation(reduceMotion ? nil : .spring(duration: 0.4)) { appeared = true } }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if typeSize < .xxLarge {
+        Group {
+          if celebrates {
+            BattleIllustration(motif: .celebration)
+          } else {
+            Image(systemName: "checkmark.seal.fill").font(.title)
+              .foregroundStyle(theme.accent)
+          }
+        }
+        .frame(width: 92, height: 64)
+        .scaleEffect(appeared || reduceMotion ? 1 : 0.92)
+        .accessibilityHidden(true)
+      }
+    }
+    .foregroundStyle(theme.onHero)
+    .padding(16)
+    .battleCard(theme.hero, radius: theme.panelRadius)
+    .onAppear { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { appeared = true } }
+  }
+}
+
+struct ResultPlacement: View {
+  @Environment(\.battleTheme) private var theme
+  let rank: Int
+  var forfeited = false
+
+  var body: some View {
+    Text("#\(rank)").font(.system(.subheadline, design: .monospaced, weight: .bold))
+      .foregroundStyle(theme.printInk)
+      .padding(.horizontal, 8).padding(.vertical, 5)
+      .background(rank == 1 && !forfeited ? theme.accent : theme.neutralToken, in: Capsule())
+      .accessibilityLabel("Placement \(rank)")
+      .fixedSize()
+  }
+}
+
+struct FinalRankings<Row: View>: View {
+  @Environment(\.battleTheme) private var theme
+  let room: LiveSnapshot
+  @ViewBuilder let row: (LiveStanding, LivePlayer?) -> Row
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Final rankings").font(theme.display(.title2)).accessibilityAddTraits(.isHeader)
+      ForEach(room.standings.sorted {
+        $0.rank == $1.rank ? $0.playerId < $1.playerId : $0.rank < $1.rank
+      }) { standing in
+        row(standing, room.players.first { $0.id == standing.playerId })
+      }
+    }
+    .padding(12)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .battleCard(theme.surface, radius: theme.controlRadius)
+  }
+}
+
+struct RankedResultRow: View {
+  @Environment(\.battleTheme) private var theme
+  let standing: LiveStanding
+  let player: LivePlayer?
+  let score: String
+  var detail: String?
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    let layout = typeSize >= .xxLarge
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+      : AnyLayout(HStackLayout(spacing: 8))
+    HStack(alignment: .top, spacing: 8) {
+      ResultPlacement(rank: standing.rank, forfeited: player?.forfeited == true)
+      PlayerAvatar(name: player?.name ?? "Player", avatarId: player?.avatarId, size: 32)
+      layout {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(player?.name ?? "Player").font(theme.label(.subheadline))
+          if let detail {
+            Text(detail).font(.footnote).foregroundStyle(theme.muted)
+          }
+          if player?.forfeited == true {
+            Text("Forfeited").font(.footnote.weight(.semibold))
+          }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        Text(score).font(.subheadline.weight(.bold)).monospacedDigit()
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .padding(8)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .battleCard(theme.paper, radius: theme.controlRadius)
   }
 }
 
 struct ResultScoreCard: View {
+  @Environment(\.battleTheme) private var theme
   let name: String
   let value: String
   var avatarId: String? = nil
   var detail = "points"
-  var color = BattleTheme.peach
+  var color: Color?
+  var placement: Int?
+  var forfeited = false
+
   var body: some View {
-    VStack(spacing: 8) {
-      PlayerAvatar(name: name, avatarId: avatarId, size: 36)
-      Text(name).font(.system(.subheadline, design: .rounded, weight: .bold))
-        .multilineTextAlignment(.center).lineLimit(3)
-      Text(value).font(.system(.largeTitle, design: .rounded, weight: .bold)).monospacedDigit()
-        .lineLimit(1).minimumScaleFactor(0.5)
-      Text(detail).font(.caption).foregroundStyle(BattleTheme.muted)
-    }.padding(18).frame(maxWidth: .infinity).background(color, in: RoundedRectangle(cornerRadius: 22))
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 6) {
+        PlayerAvatar(name: name, avatarId: avatarId, size: 36)
+        if let placement {
+          Spacer(minLength: 0)
+          ResultPlacement(rank: placement, forfeited: forfeited)
+        }
+      }
+      Text(name).font(theme.label(.subheadline))
+        .fixedSize(horizontal: false, vertical: true)
+      Text(value).font(theme.score).monospacedDigit()
+        .lineLimit(1).minimumScaleFactor(0.65)
+      Text(detail).font(.subheadline)
+        .fixedSize(horizontal: false, vertical: true)
+      if forfeited { Text("Forfeited").font(.subheadline.weight(.semibold)) }
+    }
+    .foregroundStyle(theme.printInk)
+    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+    .battleCard(color ?? theme.cubesGame, radius: theme.controlRadius)
   }
 }
 
 struct LiveResultComparison: View {
+  @Environment(\.battleTheme) private var theme
   let room: LiveSnapshot
   let playerID: String
   @Environment(\.dynamicTypeSize) private var typeSize
   var body: some View {
-    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+    let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 10))
+      : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
     layout {
-      ForEach(room.standings.sorted { ($0.playerId == playerID ? 0 : 1) < ($1.playerId == playerID ? 0 : 1) }) { standing in
-        ResultScoreCard(name: room.players.first { $0.id == standing.playerId }?.name ?? "Player",
-          value: room.isReactionTime
-            ? room.reaction?.players.first { $0.playerId == standing.playerId }?.averageMs.map { "\(Int($0.rounded()))" } ?? "—"
-            : room.isVisualMemory ? "\(room.memory?.players.first { $0.playerId == standing.playerId }?.completedLevel ?? max(0, (room.memory?.players.first { $0.playerId == standing.playerId }?.level ?? 1) - 1))"
-            : room.survival != nil ? "\(standing.totalScore)" : room.isNumberMemory ? "\(standing.totalScore / 1000)" : standing.totalScore.formatted(),
-          avatarId: room.players.first { $0.id == standing.playerId }?.avatarId,
-          detail: room.isOddOneOut ? "\(room.odd?.players.first{$0.playerId == standing.playerId}?.correct ?? 0) correct · points" : room.isReactionTime ? "ms average" : room.isVisualMemory ? "levels · \(room.memory?.players.first { $0.playerId == standing.playerId }?.lives ?? 0) hearts" : room.isNumberMemory || room.survival != nil ? "levels completed" : "points",
-          color: standing.playerId == playerID ? BattleTheme.peach : BattleTheme.blue)
+      ForEach(room.standings.sorted { lhs, rhs in
+        if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+        return (lhs.playerId == playerID ? 0 : 1) < (rhs.playerId == playerID ? 0 : 1)
+      }) { standing in
+        let player = room.players.first { $0.id == standing.playerId }
+        ResultScoreCard(
+          name: player?.name ?? "Player",
+          value: score(for: standing),
+          avatarId: player?.avatarId,
+          detail: detail(for: standing.playerId),
+          color: standing.rank == 1 && player?.forfeited != true ? theme.accent : theme.visualGame,
+          placement: standing.rank,
+          forfeited: player?.forfeited == true
+        )
       }
     }
+  }
+
+  private func score(for standing: LiveStanding) -> String {
+    if room.isReactionTime {
+      return room.reaction?.players.first { $0.playerId == standing.playerId }?.averageMs
+        .map { "\(Int($0.rounded()))" } ?? "—"
+    }
+    if room.isVisualMemory {
+      let memory = room.memory?.players.first { $0.playerId == standing.playerId }
+      return "\(memory?.completedLevel ?? max(0, (memory?.level ?? 1) - 1))"
+    }
+    if room.survival != nil { return "\(standing.totalScore)" }
+    if room.isNumberMemory { return "\(standing.totalScore / 1000)" }
+    return standing.totalScore.formatted()
+  }
+
+  private func detail(for id: String) -> String {
+    if room.isOddOneOut {
+      return "points · \(room.odd?.players.first { $0.playerId == id }?.correct ?? 0) correct"
+    }
+    if room.isReactionTime { return "ms average" }
+    if room.isVisualMemory {
+      return "levels · \(room.memory?.players.first { $0.playerId == id }?.lives ?? 0) hearts"
+    }
+    if room.isNumberMemory || room.survival != nil { return "levels completed" }
+    return "points"
   }
 }
 
 /// Display only: the server owns this deadline and the transition it describes.
 struct SharedReviewCountdown: View {
+  @Environment(\.battleTheme) private var theme
   let nextAt: Double
   let clock: ServerClock
   var destination = "Next level"
@@ -100,7 +263,7 @@ struct SharedReviewCountdown: View {
     TimelineView(.periodic(from:.now,by:0.2)) { _ in
       let seconds = max(0,Int(ceil((nextAt-clock.milliseconds())/1000)))
       Text(seconds == 0 ? "Starting…" : seconds <= 3 ? "\(destination) in \(seconds)" : message)
-        .font(.caption.bold()).monospacedDigit().foregroundStyle(BattleTheme.muted)
+        .font(.caption.bold()).monospacedDigit().foregroundStyle(theme.muted)
         .accessibilityIdentifier("sharedReviewCountdown")
     }
   }

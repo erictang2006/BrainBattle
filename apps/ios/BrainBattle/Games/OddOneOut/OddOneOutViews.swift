@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct OddOneOutMenuView: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   @State private var history: OddHistory?
   @State private var error: String?
@@ -9,11 +10,11 @@ struct OddOneOutMenuView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
         GameArtwork(game: .odd, size: 88)
-        Text("Odd One Out").font(.system(.largeTitle, design: .rounded, weight: .bold))
+        Text("Odd One Out").font(.system(.largeTitle, design: theme.displayDesign, weight: .bold))
         Text(
           "One tile is different. Find it before time runs out. Three hearts to climb as high as you can."
         )
-        .foregroundStyle(BattleTheme.muted)
+        .foregroundStyle(theme.muted)
         Button("Start Solo Practice") {
           busy = true
           Task {
@@ -30,7 +31,7 @@ struct OddOneOutMenuView: View {
           Label(
             "Personal best · \(history.bestScore.formatted()) points", systemImage: "trophy.fill"
           ).font(.headline)
-          Text("Highest level · \(history.bestLevel)").foregroundStyle(BattleTheme.muted)
+          Text("Highest level · \(history.bestLevel)").foregroundStyle(theme.muted)
           ForEach(history.games) { game in
             Button {
               app.path.append(.liveRoom(game.code))
@@ -46,13 +47,13 @@ struct OddOneOutMenuView: View {
                 }
                 Spacer()
                 Text(game.completed ? "Results" : "Resume").font(.caption.bold())
-              }.padding(18).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 20))
+              }.padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
             }.buttonStyle(.plain)
           }
         }
         if let error { ErrorNotice(message: error) }
       }.padding(22).frame(maxWidth: 560)
-    }.frame(maxWidth: .infinity).background(BattleTheme.paper).navigationTitle("Odd One Out")
+    }.frame(maxWidth: .infinity).background(theme.paper).navigationTitle("Odd One Out")
       .task {
         do { history = try await APIClient(baseURL: app.configuration.apiURL).oddHistory() } catch {
           self.error = error.localizedDescription
@@ -62,6 +63,7 @@ struct OddOneOutMenuView: View {
 }
 
 struct OddOneOutRoomContent: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Bindable var model: LiveRoomModel
@@ -82,7 +84,7 @@ struct OddOneOutRoomContent: View {
               .buttonStyle(BattleButtonStyle()).accessibilityIdentifier("oddViewResults")
           }
         }
-        if room.mode != "solo" { rankings }
+        if room.mode != "solo" && !(room.status == "completed" && model.oddShowingResults) { rankings }
         if model.oddPending != nil, !model.oddSending {
           Button("Retry Saving") { Task { await model.flushOdd() } }.buttonStyle(
             BattleButtonStyle(secondary: true))
@@ -110,7 +112,7 @@ struct OddOneOutRoomContent: View {
         Spacer()
         if room.mode == "solo" {
           Label("\(player.lives)", systemImage: "heart.fill").font(.headline)
-            .foregroundStyle(BattleTheme.orange).accessibilityLabel(
+            .foregroundStyle(theme.orange).accessibilityLabel(
               "\(player.lives) hearts remaining")
         }
       }
@@ -135,7 +137,7 @@ struct OddOneOutRoomContent: View {
         value: game.reveal != nil
           ? 0 : max(0, min(1, (game.deadline - now) / (game.deadline - game.startsAt)))
       )
-      .tint(BattleTheme.purple).accessibilityLabel("Time remaining")
+      .tint(theme.purple).accessibilityLabel("Time remaining")
       if active, model.connected, let puzzle = game.puzzle, now >= game.startsAt,
         now < game.deadline || game.reveal != nil
       {
@@ -186,9 +188,9 @@ struct OddOneOutRoomContent: View {
             ? "Checking your answer…" : "Waiting for everyone. Results stay hidden.",
           systemImage: "lock.fill"
         )
-        .font(.subheadline).foregroundStyle(BattleTheme.muted)
+        .font(.subheadline).foregroundStyle(theme.muted)
       }
-    }.padding(18).background(BattleTheme.mint.opacity(0.55), in: RoundedRectangle(cornerRadius: 26))
+    }.padding(18).background(theme.mint.opacity(0.55), in: RoundedRectangle(cornerRadius: 26))
       .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: game.round)
       .sensoryFeedback(.success, trigger: mine?.correct == true)
       .sensoryFeedback(.error, trigger: mine?.correct == false)
@@ -211,8 +213,23 @@ struct OddOneOutRoomContent: View {
   private func results(_ game: OddGame, player: OddPlayer) -> some View {
     VStack(alignment: .leading, spacing: 18) {
       ResultHero(title: resultTitle, identifier: "oddGameOver")
-      Text("Odd One Out").font(.headline).foregroundStyle(BattleTheme.muted)
-      if room.isHeadToHead { LiveResultComparison(room:room,playerID:model.playerID) }
+      Text("Odd One Out").font(.headline).foregroundStyle(theme.muted)
+      if room.mode != "solo" {
+        if room.isHeadToHead {
+          LiveResultComparison(room: room, playerID: model.playerID)
+        } else {
+          FinalRankings(room: room) { standing, participant in
+            let result = game.players.first { $0.playerId == standing.playerId }
+            let average = result?.averageResponseMs.map { String(format: "%.1fs avg", $0 / 1000) } ?? "—"
+            RankedResultRow(
+              standing: standing,
+              player: participant,
+              score: "\(standing.totalScore.formatted()) pts",
+              detail: result.map { "\($0.correct) correct · \(average)" }
+            )
+          }
+        }
+      }
       if !room.isHeadToHead {Text("\(player.score.formatted()) points").font(
         .system(.largeTitle, design: .rounded, weight: .bold)
       )
@@ -220,14 +237,11 @@ struct OddOneOutRoomContent: View {
       Text("Correct answers · \(player.correct) of \(game.round)").font(.headline)
       Text(player.averageResponseMs.map{"Average response time · \(String(format:"%.1f",$0/1000))s"} ?? "Average response time · —")
         .font(.subheadline).accessibilityIdentifier("oddAverageResponse")
-      if player.left { Text("Run ended early.").foregroundStyle(BattleTheme.muted) }
+      if player.left { Text("Run ended early.").foregroundStyle(theme.muted) }
       if room.mode == "solo", let history {
         Label("Personal best · \(history.bestScore.formatted()) points", systemImage: "trophy.fill")
           .font(.headline).accessibilityIdentifier("oddPersonalBest")
       }
-      Button(model.replayTitle) { rematch() }
-        .buttonStyle(BattleButtonStyle()).disabled(!model.canReplay)
-        .accessibilityIdentifier("oddPlayAgain")
       ShareLink(
         item: "Brain Battle · Odd One Out\n"
           + room.odd!.players.map {
@@ -251,7 +265,7 @@ struct OddOneOutRoomContent: View {
             Text(name(standing.playerId)).font(.headline)
             if let p=room.odd?.players.first(where:{$0.playerId == standing.playerId}) {
               Text("\(p.correct) correct · \(p.averageResponseMs.map{String(format:"%.1fs avg",$0/1000)} ?? "—")")
-                .font(.caption).foregroundStyle(BattleTheme.muted)
+                .font(.caption).foregroundStyle(theme.muted)
             }
           }
           if room.players.first(where: { $0.id == standing.playerId })?.forfeited == true {
@@ -261,10 +275,7 @@ struct OddOneOutRoomContent: View {
           Text("\(standing.totalScore.formatted())").font(.headline).monospacedDigit()
         }
       }
-    }.padding(18).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 22))
-  }
-  private func rematch() {
-    Task { await model.replay(app: app) }
+    }.padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius: 22))
   }
 }
 
@@ -280,17 +291,17 @@ struct OddPuzzleGrid: View {
         let tile = puzzle.tiles[index]
         Button { select(index) } label: {
           OddGlyph(tile: tile).padding(9).frame(maxWidth: .infinity).aspectRatio(1, contentMode: .fit)
-            .background(answer == index ? BattleTheme.mint : BattleTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+            .background(answer == index ? BattleTheme.puzzle.mint : BattleTheme.puzzle.surface, in: RoundedRectangle(cornerRadius: 12))
             .overlay {
               RoundedRectangle(cornerRadius: 12).strokeBorder(
-                answer == index ? BattleTheme.ink : selection == index ? BattleTheme.orange : BattleTheme.border,
+                answer == index ? BattleTheme.puzzle.ink : selection == index ? BattleTheme.puzzle.orange : BattleTheme.puzzle.border,
                 lineWidth: answer == index || selection == index ? 3 : 1)
             }
             .overlay(alignment: .topTrailing) {
               if answer == index {
-                Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(BattleTheme.ink).padding(2)
+                Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(BattleTheme.puzzle.ink).padding(2)
               } else if selection == index, answer != nil {
-                Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(BattleTheme.orange).padding(2)
+                Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(BattleTheme.puzzle.orange).padding(2)
               }
             }
         }.buttonStyle(.plain).disabled(!enabled)
@@ -327,7 +338,7 @@ private struct OddGlyph: View {
           Text(tile.glyph).font(.system(size: min(geometry.size.width, geometry.size.height) * 0.95, weight: .bold, design: .monospaced))
         }
       }.frame(width: geometry.size.width, height: geometry.size.height)
-        .rotationEffect(.degrees(tile.rotation)).foregroundStyle(BattleTheme.ink)
+        .rotationEffect(.degrees(tile.rotation)).foregroundStyle(BattleTheme.puzzle.ink)
     }.accessibilityHidden(true)
   }
 }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MatchView: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -86,7 +87,7 @@ struct MatchView: View {
         }
       }
     }
-    .background(BattleTheme.paper).navigationTitle(model.showsFinalResults ? "Match Results" : "Counting Boxes").navigationBarTitleDisplayMode(
+    .background(theme.paper).navigationTitle(model.showsFinalResults ? "Match Results" : "Counting Boxes").navigationBarTitleDisplayMode(
       .inline
     )
     .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -101,7 +102,7 @@ struct MatchView: View {
           }
           if round.inputAvailable(at: now) { submitButton }
         }.padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 8)
-          .background(BattleTheme.paper)
+          .background(theme.paper)
       }
     }
     .task(id: scenePhase) {
@@ -150,13 +151,13 @@ struct MatchView: View {
       } else {
         VStack(spacing: 14) {
           Image(systemName: "cube.transparent.fill").font(.system(size: 52, weight: .light))
-            .foregroundStyle(Color(red: 0.57, green: 0.46, blue: 0.77))
+            .foregroundStyle(theme.waitingIllustration)
           Text("A little focus. A good eye.").font(
             .system(.title3, design: .rounded, weight: .bold))
           Text("Count the stack, then enter your total.").font(.subheadline).foregroundStyle(
-            BattleTheme.muted)
+            theme.muted)
         }.padding(22).frame(maxWidth: .infinity, minHeight: min(220, stageHeight))
-          .background(BattleTheme.lavender, in: RoundedRectangle(cornerRadius: 26))
+          .background(theme.lavender, in: RoundedRectangle(cornerRadius: 26))
         HStack(spacing: 12) {
           ruleChip(
             String(format: "%gs to look", (round.rules?.displayMs ?? 8000) / 1000), icon: "eye")
@@ -177,7 +178,7 @@ struct MatchView: View {
         )
         .accessibilityIdentifier("startRound")
         Text("Correct counts earn 1,000 points, plus up to 500 for speed.")
-          .font(.caption).foregroundStyle(BattleTheme.muted)
+          .font(.caption).foregroundStyle(theme.muted)
       }
       if phase == .display || phase == .answer, round.inputAvailable(at: now) {
         countControls
@@ -196,7 +197,7 @@ struct MatchView: View {
       HStack {
         Text(model.busy ? "Sending…" : model.submissionUncertain ? "Retry submission" : "Done")
         Spacer()
-        if model.busy { ProgressView().tint(.white) } else { Image(systemName: "arrow.right") }
+        if model.busy { ProgressView().tint(theme.printInk) } else { Image(systemName: "arrow.right") }
       }.padding(.horizontal, 18)
     }.buttonStyle(BattleButtonStyle())
       .disabled(model.busy || phase != .answer || scenePhase != .active)
@@ -206,13 +207,13 @@ struct MatchView: View {
   private var countControls: some View {
     VStack(spacing: 10) {
       HStack {
-        Text("Your count").font(.subheadline).foregroundStyle(BattleTheme.muted)
+        Text("Your count").font(.subheadline).foregroundStyle(theme.muted)
         Spacer()
         Text(model.answer).font(.system(size: 36, weight: .heavy, design: .rounded))
           .monospacedDigit().accessibilityLabel("Cube count: \(model.answer)")
           .accessibilityIdentifier("answerCount")
       }.padding(.horizontal, 16).padding(.vertical, 8)
-        .background(BattleTheme.lavender, in: RoundedRectangle(cornerRadius: 18))
+        .background(theme.lavender, in: RoundedRectangle(cornerRadius: 18))
       Picker("Answer method", selection: $typeAnswer) {
         Text("Quick Count").tag(false)
         Text("Type Answer").tag(true)
@@ -232,7 +233,7 @@ struct MatchView: View {
           } label: {
             Text("+1").font(.system(.title, design: .rounded, weight: .bold))
               .frame(maxWidth: .infinity, minHeight: 60)
-              .background(BattleTheme.peach, in: RoundedRectangle(cornerRadius: 18))
+              .background(theme.peach, in: RoundedRectangle(cornerRadius: 18))
           }.buttonStyle(.plain).accessibilityLabel("Add one").accessibilityIdentifier(
             "incrementCount")
           Button {
@@ -300,16 +301,16 @@ struct MatchView: View {
   }
   private func hiddenStage(title: String, icon: String, height: CGFloat) -> some View {
     VStack(spacing: 16) {
-      Image(systemName: icon).font(.system(size: 38)).foregroundStyle(BattleTheme.muted)
+      Image(systemName: icon).font(.system(size: 38)).foregroundStyle(theme.muted)
       Text(title).font(.system(.headline, design: .rounded, weight: .semibold))
         .multilineTextAlignment(.center)
     }.padding(20).frame(maxWidth: .infinity, minHeight: height)
-      .background(BattleTheme.lavender, in: RoundedRectangle(cornerRadius: 26))
+      .background(theme.lavender, in: RoundedRectangle(cornerRadius: 26))
   }
   private func ruleChip(_ text: String, icon: String) -> some View {
     Label(text, systemImage: icon).font(.system(.caption, design: .rounded, weight: .semibold))
       .frame(maxWidth: .infinity).padding(.vertical, 12)
-      .background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+      .background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
   }
   private func roundResult(_ round: GameRound) -> some View {
     let correct = round.attempt?.correct == true
@@ -325,7 +326,7 @@ struct MatchView: View {
         )
         .font(.system(size: 32, weight: .semibold)).frame(width: 80, height: 80)
         .background(
-          correct ? BattleTheme.mint : BattleTheme.peach, in: RoundedRectangle(cornerRadius: 26))
+          correct ? theme.mint : theme.peach, in: RoundedRectangle(cornerRadius: 26))
         Text(
           correct
             ? "Spot on!"
@@ -336,7 +337,7 @@ struct MatchView: View {
           correct
             ? "A good eye. A well-earned score." : "Reset your focus. The next round is yours."
         )
-        .font(.subheadline).foregroundStyle(BattleTheme.muted).multilineTextAlignment(.center)
+        .font(.subheadline).foregroundStyle(theme.muted).multilineTextAlignment(.center)
         VStack(spacing: 4) {
           Text("+\(round.attempt?.score ?? 0)").font(
             .system(size: 48, weight: .heavy, design: .rounded)
@@ -344,14 +345,14 @@ struct MatchView: View {
           Eyebrow(text: "points this round")
         }.padding(20).frame(maxWidth: .infinity)
           .background(
-            correct ? BattleTheme.mint.opacity(0.65) : BattleTheme.peach.opacity(0.65),
+            correct ? theme.mint.opacity(0.65) : theme.peach.opacity(0.65),
             in: RoundedRectangle(cornerRadius: 22))
         if let opponent = round.opponent {
           Text("Your friend: \(opponent.score) points").font(.footnote).foregroundStyle(
-            BattleTheme.muted)
+            theme.muted)
         } else if model.match?.mode == .challenge {
           Label("Your friend’s result is still under wraps.", systemImage: "lock")
-            .font(.footnote).foregroundStyle(BattleTheme.muted)
+            .font(.footnote).foregroundStyle(theme.muted)
         }
         Button {
           model.nextRound()
@@ -382,15 +383,15 @@ struct MatchView: View {
         match.mode == .solo
           ? "Your next best is waiting." : "Opponent totals unlock after all rounds are final."
       )
-      .font(.caption).foregroundStyle(BattleTheme.muted)
-    }.padding(22).background(BattleTheme.surface.opacity(0.9), in: RoundedRectangle(cornerRadius: 24))
+      .font(.caption).foregroundStyle(theme.muted)
+    }.padding(22).background(theme.surface.opacity(0.9), in: RoundedRectangle(cornerRadius: 24))
   }
   private func playerRow(name: String, avatarId: String? = nil, detail: String, score: Int?) -> some View {
     HStack(spacing: 12) {
       PlayerAvatar(name: name, avatarId: avatarId)
       VStack(alignment: .leading, spacing: 5) {
         Text(name).font(.system(.subheadline, design: .rounded, weight: .bold))
-        Text(detail).font(.caption).foregroundStyle(BattleTheme.muted)
+        Text(detail).font(.caption).foregroundStyle(theme.muted)
       }
       Spacer()
       Text(score.map { $0.formatted() } ?? "—").font(
@@ -407,7 +408,7 @@ struct MatchView: View {
       Text(
         "Your friend gets the same \(model.match?.rounds.count ?? 5) puzzles and their own clock. One challenger, 48 hours to play."
       )
-      .font(.subheadline).foregroundStyle(BattleTheme.muted)
+      .font(.subheadline).foregroundStyle(theme.muted)
       Text(code).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
         .accessibilityLabel("Challenge code: \(code)").accessibilityIdentifier("challengeCode")
       ShareLink(
@@ -420,6 +421,6 @@ struct MatchView: View {
         Label("Share challenge", systemImage: "square.and.arrow.up")
       }.buttonStyle(BattleButtonStyle()).accessibilityIdentifier("shareChallenge")
     }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
-      .background(BattleTheme.peach, in: RoundedRectangle(cornerRadius: 26))
+      .background(theme.peach, in: RoundedRectangle(cornerRadius: 26))
   }
 }

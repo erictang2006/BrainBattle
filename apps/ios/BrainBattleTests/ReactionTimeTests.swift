@@ -4,6 +4,17 @@ import QuartzCore
 @testable import BrainBattle
 
 final class ReactionTimeTests: XCTestCase {
+  func testRemoteCueWaitsForReleaseAndStartsAtTheFirstGreenFrame() {
+    var timer = ReactionTimer(waitMs: 0, waitForServer: true)
+    timer.rendered(at: 10)
+    timer.rendered(at: 15)
+    XCTAssertEqual(timer.phase, .waiting)
+    XCTAssertFalse(timer.needsGreen(at: 15))
+    timer.scheduledGreenAt = 16
+    timer.rendered(at: 16.02)
+    XCTAssertEqual(timer.greenAt, 16.02)
+    XCTAssertEqual(timer.tap(at: 16.21)?.milliseconds, 190)
+  }
   func testSharedGreenUsesAbsoluteMonotonicTargetAndActualDrawing() {
     var timer=ReactionTimer(waitMs:4000,scheduledGreenAt:20)
     timer.rendered(at:10)

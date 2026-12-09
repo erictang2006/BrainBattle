@@ -45,7 +45,7 @@ final class NetworkingTests: XCTestCase {
     config.protocolClasses = [StubProtocol.self]
     return APIClient(
       baseURL: URL(string: "https://api.example")!, credentials: store,
-      transport: URLSession(configuration: config), deletionRecord: MemoryCredentials())
+      transport: URLSession(configuration: config), deletionRecord: MemoryCredentials(), signupRecord: MemoryCredentials())
   }
   override func tearDown() {
     StubProtocol.handler = nil
@@ -114,6 +114,47 @@ final class NetworkingTests: XCTestCase {
   }
 
   @MainActor
+  func testOfflineLaunchPreservesGuestAndRetryRestoresWithoutLoadingHistory() async throws {
+    let origin = URL(string: "https://\(UUID().uuidString).example.invalid")!
+    let session = MemoryCredentials()
+    try session.write("existing-guest")
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StubProtocol.self]
+    let api = APIClient(baseURL: origin, credentials: session,
+      transport: URLSession(configuration: config), deletionRecord: MemoryCredentials(), signupRecord: MemoryCredentials())
+    let configured = AppConfiguration(apiURL: origin, webURL: origin)
+    // Inject the same client for authentication and Keychain state.
+    let app = AppModel(configuration: configured, api: api, deletionAPI: api)
+    let marker = "onboarded.\(origin.absoluteString)"
+    defer { UserDefaults.standard.removeObject(forKey: marker) }
+    StubProtocol.handler = { request in
+      XCTAssertEqual(request.url?.path, "/api/native/session")
+      XCTAssertEqual(request.httpMethod, "GET")
+      throw URLError(.notConnectedToInternet)
+    }
+    await app.connect()
+    XCTAssertFalse(app.loading)
+    XCTAssertFalse(app.needsOnboarding)
+    XCTAssertNil(app.profile)
+    XCTAssertNil(app.authIssue)
+    XCTAssertEqual(try session.read(), "existing-guest")
+    XCTAssertTrue(app.error?.contains("offline") == true)
+
+    StubProtocol.handler = { request in
+      XCTAssertEqual(request.url?.path, "/api/native/session")
+      XCTAssertEqual(request.httpMethod, "GET")
+      return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+        Data(#"{"id":"retained-guest","name":"Returning Player"}"#.utf8))
+    }
+    app.loading = true
+    await app.connect()
+    XCTAssertEqual(app.profile?.id, "retained-guest")
+    XCTAssertFalse(app.loading)
+    XCTAssertTrue(app.recent.isEmpty)
+    XCTAssertNil(app.error)
+  }
+
+  @MainActor
   func testAccountDeletionResumesAfterRelaunchAndWaitsForExplicitOnboarding() async throws {
     let apiOrigin = URL(string: "https://\(UUID().uuidString).example.invalid")!
     let scope = "\(apiOrigin.absoluteString).old-guest"
@@ -135,7 +176,7 @@ final class NetworkingTests: XCTestCase {
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [StubProtocol.self]
     let transport = URLSession(configuration: config)
-    let api = APIClient(baseURL: apiOrigin, credentials: session, transport: transport, deletionRecord: receiptStore)
+    let api = APIClient(baseURL: apiOrigin, credentials: session, transport: transport, deletionRecord: receiptStore, signupRecord: MemoryCredentials())
     let configuration = AppConfiguration(apiURL: apiOrigin, webURL: apiOrigin)
     let first = AppModel(configuration: configuration, api: api, deletionAPI: api)
     first.profile = PlayerProfile(id: "old-guest", name: "Old Guest")

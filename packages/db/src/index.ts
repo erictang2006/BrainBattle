@@ -3,7 +3,7 @@ import { drizzle as embeddedDrizzle, type PgliteDatabase } from 'drizzle-orm/pgl
 import { drizzle as postgresDrizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import { createHash } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq, sql, type SQL } from 'drizzle-orm';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { checkServerIdentity, type PeerCertificate } from 'node:tls';
@@ -12,6 +12,12 @@ import * as schema from './schema.js';
 import { lockDirectory } from './directory-lock.js';
 export * from './schema.js';
 export type Database = PgliteDatabase<typeof schema>;
+export async function readRows<T extends Record<string, unknown>>(db: Database, query: SQL): Promise<T[]> {
+  const result = await db.execute<T>(query);
+  // The direct driver returns a RowList and PGlite returns a result envelope.
+  return (Array.isArray(result) ? result : result.rows) as T[];
+}
+export const requiredMigration = 11;
 export type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 export function guestDigest(id: string) {
@@ -45,8 +51,8 @@ export function databaseEnvironment(env: NodeJS.ProcessEnv) {
   };
 }
 
-export async function openDatabase(options: { url?: string; directory?: string; tls?: { caFile?: string } } = {}) {
-  const migrations = await Promise.all(
+export async function openDatabase(options: { url?: string; directory?: string; tls?: { caFile?: string }; migrate?: boolean } = {}) {
+  const migrations = options.migrate === false ? [] : await Promise.all(
     [
       '0001_initial.sql',
       '0002_live_rooms.sql',
@@ -57,6 +63,8 @@ export async function openDatabase(options: { url?: string; directory?: string; 
       '0007_running_room_index.sql',
       '0008_room_housekeeping_index.sql',
       '0009_guest_deletions.sql',
+      '0010_guest_safety.sql',
+      '0011_room_deadlines_and_allocations.sql',
     ].map(async (file, index) => ({
       version: index + 1,
       sql: await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'),
@@ -73,6 +81,7 @@ export async function openDatabase(options: { url?: string; directory?: string; 
     }
     const client = postgres(options.url, {
       max: 10,
+      onnotice: () => {},
       prepare: false,
       connect_timeout: 8,
       ...(hostname && { ssl: {
@@ -86,6 +95,7 @@ export async function openDatabase(options: { url?: string; directory?: string; 
     // Drizzle's query builder is shared; both drivers use the same PostgreSQL schema and SQL.
     const db = postgresDrizzle(client, { schema }) as unknown as Database;
     try {
+      if (options.migrate === false) return { db, close: () => client.end() };
       await client.unsafe(journal);
       await client.begin(async (tx) => {
         await tx.unsafe('LOCK TABLE brain_migrations IN EXCLUSIVE MODE');

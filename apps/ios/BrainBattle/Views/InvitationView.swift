@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct InvitationEntryView: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @State private var link = ""
@@ -8,15 +9,14 @@ struct InvitationEntryView: View {
     NavigationStack {
       ScrollView {
         VStack(alignment: .leading, spacing: 22) {
-          Text("Join a Challenge").font(
-            .system(.largeTitle, design: .rounded, weight: .heavy))
+          Text("Join a Challenge").font(theme.display())
           Text(
             "Paste the challenge code your friend sent. You’ll see who invited you before accepting."
           )
-          .foregroundStyle(BattleTheme.muted)
+          .foregroundStyle(theme.muted)
           TextField("Paste challenge code", text: $link, axis: .vertical)
             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable)
-            .padding(18).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+            .padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius: 16))
             .accessibilityIdentifier("invitationLink")
           if let error = app.error { ErrorNotice(message: error) }
           Button {
@@ -29,13 +29,15 @@ struct InvitationEntryView: View {
           .buttonStyle(BattleButtonStyle()).disabled(link.isEmpty)
           .accessibilityIdentifier("previewInvitation")
         }.padding(24)
-      }.background(BattleTheme.paper).scrollDismissesKeyboard(.interactively)
+      }.background(theme.paper).scrollDismissesKeyboard(.interactively)
+        .modifier(BattleNavigationStyle())
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
     }.presentationDetents([.large])
   }
 }
 
 struct InvitationView: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   let token: String
   @State private var invitation: Invitation?
@@ -44,16 +46,16 @@ struct InvitationView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 24) {
-        RivalryCubeIllustration()
+        BattleCubeIllustration()
           .frame(height: 150).accessibilityHidden(true)
         Text(
           invitation.map { "Play against \($0.hostName)" } ?? "A friend challenged you"
         )
-        .font(.system(size: 36, weight: .heavy, design: .rounded)).tracking(-1.5)
+        .font(.system(size: 36, weight: .heavy, design: theme.displayDesign)).tracking(-1.5)
         Text(
           "\(invitation?.rounds ?? 5) rounds. Play whenever you’re ready."
         )
-        .foregroundStyle(BattleTheme.muted).lineSpacing(4)
+        .foregroundStyle(theme.muted).lineSpacing(4)
         Label("1 vs. 1 · Counting Boxes", systemImage: "cube").font(.subheadline.weight(.semibold))
         if let error { ErrorNotice(message: error) }
         if let invitation {
@@ -73,14 +75,14 @@ struct InvitationView: View {
                 ? "Only the two existing players can reopen this challenge."
                 : "One code. One challenger. One good rivalry."
             )
-            .font(.caption).foregroundStyle(BattleTheme.muted)
+            .font(.caption).foregroundStyle(theme.muted)
           }
         } else {
           Button("Load invitation") { Task { await load() } }.buttonStyle(BattleButtonStyle())
             .disabled(busy)
         }
       }.padding(24)
-    }.background(BattleTheme.paper).navigationTitle("Challenge").navigationBarTitleDisplayMode(
+    }.background(theme.paper).navigationTitle("Challenge").navigationBarTitleDisplayMode(
       .inline
     )
     .task { await load() }

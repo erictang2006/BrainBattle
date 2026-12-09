@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct VisualMemoryMenuView: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   @State private var history: MemoryHistory?
   @State private var busy = false
@@ -9,8 +10,8 @@ struct VisualMemoryMenuView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 24) {
         GameArtwork(game: .visual, size: 88)
-        Text("Visual Memory").font(.system(.largeTitle, design: .rounded, weight: .bold))
-        Text("Memorize the tiles, then tap the pattern. Three hearts to go as far as you can.").font(.subheadline).foregroundStyle(BattleTheme.muted)
+        Text("Visual Memory").font(.system(.largeTitle, design: theme.displayDesign, weight: .bold))
+        Text("Memorize the tiles, then tap the pattern. Three hearts to go as far as you can.").font(.subheadline).foregroundStyle(theme.muted)
         Button("Start Solo Practice") { startSolo() }.buttonStyle(BattleButtonStyle())
           .disabled(busy).accessibilityIdentifier("memorySolo")
         Button("Play with Friends") { app.path.append(.memoryLiveMenu) }
@@ -31,9 +32,9 @@ struct VisualMemoryMenuView: View {
                     Text(game.mode == "solo" ? "Solo" : "Friends")
                       .font(.headline)
                     Text("Level \(game.level)")
-                      .font(.subheadline).foregroundStyle(BattleTheme.muted)
+                      .font(.subheadline).foregroundStyle(theme.muted)
                     Text(Date(timeIntervalSince1970: game.updatedAt / 1000), style: .date)
-                      .font(.caption).foregroundStyle(BattleTheme.muted)
+                      .font(.caption).foregroundStyle(theme.muted)
                   }
                   Spacer()
                   Text(
@@ -42,14 +43,14 @@ struct VisualMemoryMenuView: View {
                   )
                   .font(.caption.bold())
                   Image(systemName: "chevron.right").font(.caption)
-                }.padding(18).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 20))
+                }.padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
               }.buttonStyle(.plain)
             }
           }
         }
         if let error { ErrorNotice(message: error) }
       }.padding(22).frame(maxWidth: 560)
-    }.frame(maxWidth: .infinity).background(BattleTheme.paper).navigationBarTitleDisplayMode(.inline).navigationTitle("Visual Memory")
+    }.frame(maxWidth: .infinity).background(theme.paper).navigationBarTitleDisplayMode(.inline).navigationTitle("Visual Memory")
       .task {
         do {
           history = try await APIClient(baseURL: app.configuration.apiURL).memoryHistory()
@@ -70,12 +71,14 @@ struct VisualMemoryMenuView: View {
 }
 
 struct VisualMemoryBoardView: View {
+  @Environment(\.battleTheme) private var theme
   let player: MemoryPlayer
   let clock: ServerClock
   let endsAt: Double?
   var answerDeadline: Double? = nil
   let enabled: Bool
   let pending: (Int) -> Bool
+  var fastFeedback = false
   let select: (Int) -> Void
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var phaseBoundary: Double = 0
@@ -91,7 +94,7 @@ struct VisualMemoryBoardView: View {
         VStack(spacing: 7) {
           Text(title(phase, inTime: inTime)).font(.system(.title2, design: .rounded, weight: .bold))
             .accessibilityIdentifier("memoryPhase")
-          Text(subtitle(phase)).font(.subheadline).foregroundStyle(BattleTheme.muted)
+          Text(subtitle(phase)).font(.subheadline).foregroundStyle(theme.muted)
             .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, minHeight: 64)
         if phase == "prepare" {
@@ -102,14 +105,14 @@ struct VisualMemoryBoardView: View {
         } else if phase == "display" {
           TimelineView(.animation(minimumInterval:0.05,paused:!enabled)) { _ in
             ProgressView(value: player.memorizationRemaining(at:clock.milliseconds()))
-              .tint(BattleTheme.purple).accessibilityLabel("Memorization time remaining")
+              .tint(theme.purple).accessibilityLabel("Memorization time remaining")
           }
         }
         grid(phase: phase, now: now, inTime: inTime)
         HStack(spacing: 8) {
           ForEach(0..<3) { index in
             Circle().fill(
-              index < player.mistakes ? BattleTheme.orange : BattleTheme.muted.opacity(0.18)
+              index < player.mistakes ? theme.orange : theme.muted.opacity(0.18)
             )
             .frame(width: 9, height: 9)
           }
@@ -126,7 +129,7 @@ struct VisualMemoryBoardView: View {
         }
         if !enabled {
           Label("Reconnecting… Your progress is saved.", systemImage: "wifi.exclamationmark")
-            .font(.footnote).foregroundStyle(BattleTheme.muted)
+            .font(.footnote).foregroundStyle(theme.muted)
         }
       }
       .animation(reduceMotion ? nil : .spring(duration: 0.3), value: player.lives)
@@ -170,7 +173,7 @@ struct VisualMemoryBoardView: View {
         MemoryFlipTile(correct:correct,wrong:wrong,highlighted:highlighted,
           pending:pending(tile),cornerRadius:player.gridSize >= 6 ? 6 : 9,
           enabled:enabled && inTime && player.canSelect(tile,at:now),
-          highlightOpacity:highlighted ? patternOpacity : 0,
+          highlightOpacity:highlighted ? patternOpacity : 0, fastFeedback:fastFeedback,
           interactionSound: { outcome in
             let sound:SoundEffects.Effect = outcome == nil ? .flip : outcome == true
               ? (player.phase == "cleared" ? .completion : .correct)
@@ -220,6 +223,7 @@ struct VisualMemoryBoardView: View {
 
 /// Pinned outside the scrolling grid so lives and level stay visible on compact iPhones.
 struct VisualMemoryStatusHeader: View {
+  @Environment(\.battleTheme) private var theme
   let player: MemoryPlayer
   let clock: ServerClock
   let endsAt: Double?
@@ -236,7 +240,7 @@ struct VisualMemoryStatusHeader: View {
               Image(systemName: heart < player.lives ? "heart.fill" : "heart")
                 .font(.system(size: 23, weight: .semibold))
                 .foregroundStyle(
-                  heart < player.lives ? BattleTheme.orange : BattleTheme.muted.opacity(0.5)
+                  heart < player.lives ? theme.orange : theme.muted.opacity(0.5)
                 )
                 .scaleEffect(heart < player.lives ? 1 : 0.85)
             }
@@ -246,10 +250,10 @@ struct VisualMemoryStatusHeader: View {
           .accessibilityIdentifier("memoryLives")
         }
         Text("Highest completed · Level \(player.completedLevel ?? max(0, player.level - 1))")
-          .font(.caption.bold()).foregroundStyle(BattleTheme.muted)
+          .font(.caption.bold()).foregroundStyle(theme.muted)
       }.padding(.horizontal, 22).padding(.vertical, 10).frame(maxWidth: 560)
         .animation(reduceMotion ? nil : .spring(duration: 0.3), value: player.lives)
-    }.frame(maxWidth: .infinity).background(BattleTheme.paper)
+    }.frame(maxWidth: .infinity).background(theme.paper)
   }
 }
 
@@ -261,6 +265,7 @@ private struct MemoryTileStyle: ButtonStyle {
 }
 
 struct VisualMemoryRoomContent: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   @Bindable var model: LiveRoomModel
   let room: LiveSnapshot
@@ -272,27 +277,38 @@ struct VisualMemoryRoomContent: View {
     VStack(alignment: .leading, spacing: 22) {
       if let p = model.memoryPlayer {
         let now=max(model.clock?.milliseconds() ?? room.serverNow,presentationWakeup)
-        let feedbackEnd=max(room.memory?.reveal?.startsAt ?? p.feedbackUntil ?? 0,model.memoryFeedbackUntil ?? 0)
-        let holding=room.memory?.polished == true && now < feedbackEnd
-        let soloSettled=room.mode == "solo" && room.memory?.polished == true && ["cleared","lifeLost"].contains(p.phase)
-        let playing=room.status != "completed" && room.memory?.reveal == nil && p.phase != "finished" && !soloSettled
-        if (holding || playing), let clock=model.clock {
-          // Keep this exact board identity through the final accepted selection.
-          VisualMemoryBoardView(player:p,clock:clock,endsAt:holding ? nil : room.memory?.endsAt,
-            answerDeadline:holding ? nil : room.memory?.deadline,
-            enabled:active && model.connected,pending:model.memoryTilePending,
-            select:{tile in Task {await model.memorySelection(tile:tile)}})
-          if room.mode != "solo" {rankings}
-        } else if room.mode == "solo",room.memory?.polished == true,let next=p.nextAt,room.status != "completed",["cleared","lifeLost"].contains(p.phase),let clock=model.clock {
-          VStack(alignment:.leading,spacing:16) {
+        let quick = room.memory?.quickTransitions == true
+        let reveal = room.memory?.reveal
+        let feedbackEnd = max(p.feedbackUntil ?? 0, quick ? 0 : reveal?.startsAt ?? 0,
+          model.memoryFeedbackUntil ?? 0)
+        let holding = room.memory?.polished == true && now < feedbackEnd
+        let settled = ["cleared", "lifeLost", "finished"].contains(p.phase)
+        let soloSettled = room.mode == "solo" && room.memory?.polished == true && settled
+        let playing = room.status != "completed" && reveal == nil && p.phase != "finished"
+          && !soloSettled && !(quick && settled)
+        if (holding || playing), let clock = model.clock {
+          if quick, let reveal, reveal.final != true {
+            SharedReviewCountdown(nextAt: reveal.nextAt, clock: clock, destination: "Next pattern")
+          } else if quick, room.mode == "solo", let next = p.nextAt {
+            SharedReviewCountdown(nextAt: next, clock: clock, destination: "Next pattern")
+          }
+          // Keep the board mounted through the final accepted flip and shake.
+          VisualMemoryBoardView(player: p, clock: clock, endsAt: holding ? nil : room.memory?.endsAt,
+            answerDeadline: holding ? nil : room.memory?.deadline, enabled: active && model.connected,
+            pending: model.memoryTilePending, fastFeedback: quick, select: { model.memorySelection(tile: $0) })
+          if room.mode != "solo" && !quick { rankings }
+        } else if soloSettled, let next = p.nextAt, room.status != "completed", let clock = model.clock {
+          VStack(alignment: .leading, spacing: 16) {
             Text(p.phase == "cleared" ? "Pattern complete!" : "One heart lost.").font(.title2.bold())
             Text("\(p.lives) hearts remaining · \(p.totalMistakes) mistakes").font(.headline)
-            SharedReviewCountdown(nextAt:next,clock:clock,destination:"Next pattern")
+            SharedReviewCountdown(nextAt: next, clock: clock, destination: "Next pattern")
           }
-        } else if let reveal = room.memory?.reveal, room.status != "completed" {
+        } else if let reveal, room.status != "completed" {
           sharedResults(reveal)
         } else if room.status == "completed" {
           finalResults(p)
+        } else if quick, room.memory?.shared == true, settled {
+          waitingForPlayers
         } else if p.phase == "finished" {
           VStack(alignment: .leading, spacing: 14) {
             Label("Your run is complete.", systemImage: "flag.checkered").font(.title2.bold())
@@ -303,7 +319,7 @@ struct VisualMemoryRoomContent: View {
                 ? "All three hearts used. Three wrong tiles cost one heart. You’re spectating while your friends play."
                 : "Your progress is saved. The final rankings will appear when everyone finishes."
             )
-            .foregroundStyle(BattleTheme.muted)
+            .foregroundStyle(theme.muted)
             if room.memory?.shared != true, let end = room.memory?.endsAt, let clock = model.clock {
               TimelineView(.periodic(from: .now, by: 1)) { _ in
                 Text("Up to \(max(0, Int(ceil((end - clock.milliseconds()) / 1000))))s remaining")
@@ -312,14 +328,14 @@ struct VisualMemoryRoomContent: View {
             }
             Text("You can leave this screen and return to the saved game for results.").font(
               .footnote)
-          }.padding(22).background(BattleTheme.lavender, in: RoundedRectangle(cornerRadius: 24))
+          }.padding(22).background(theme.lavender, in: RoundedRectangle(cornerRadius: 24))
           if let level = room.memory?.level { Text("Watching Level \(level)").font(.headline) }
           rankings
         } else if let clock = model.clock {
           VisualMemoryBoardView(
             player: p, clock: clock, endsAt: room.memory?.endsAt, answerDeadline: room.memory?.deadline,
             enabled: model.connected && active, pending: model.memoryTilePending,
-            select: { tile in Task { await model.memorySelection(tile: tile) } })
+            select: { model.memorySelection(tile: $0) })
           if room.mode != "solo" { rankings }
         } else {
           ProgressView("Synchronizing your grid…")
@@ -330,20 +346,47 @@ struct VisualMemoryRoomContent: View {
         bestLevel = try? await model.api.memoryHistory().bestLevel
       }
     }
-    .task(id:"\(room.matchNumber ?? 0):\(room.memory?.reveal?.startsAt ?? model.memoryPlayer?.feedbackUntil ?? 0):\(model.memoryFeedbackUntil ?? 0)") {
-      let end=max(room.memory?.reveal?.startsAt ?? model.memoryPlayer?.feedbackUntil ?? 0,model.memoryFeedbackUntil ?? 0)
-      guard end > 0 else {return}
-      try? await Task.sleep(for:.milliseconds(max(0,end-(model.clock?.milliseconds() ?? room.serverNow))))
-      guard !Task.isCancelled else {return};presentationWakeup=model.clock?.milliseconds() ?? end
+    .task(id: "\(room.matchNumber ?? 0):\(model.memoryPlayer?.feedbackUntil ?? 0):\(room.memory?.reveal?.startsAt ?? 0):\(model.memoryFeedbackUntil ?? 0)") {
+      let scheduledHold = room.memory?.quickTransitions == true ? 0 : room.memory?.reveal?.startsAt ?? 0
+      let end = max(model.memoryPlayer?.feedbackUntil ?? 0, scheduledHold, model.memoryFeedbackUntil ?? 0)
+      guard end > 0 else { return }
+      try? await Task.sleep(for: .milliseconds(max(0, end - (model.clock?.milliseconds() ?? room.serverNow))))
+      guard !Task.isCancelled else { return }
+      presentationWakeup = model.clock?.milliseconds() ?? end
     }
+  }
+  private var waitingForPlayers: some View {
+    let players = room.memory?.players ?? []
+    let eligible = players.filter { room.memory?.eligible?.contains($0.playerId) == true }
+    let finished = eligible.filter { !["prepare", "display", "recall"].contains($0.phase) }.count
+    return VStack(alignment: .leading, spacing: 12) {
+      Text("\(finished) of \(eligible.count) players finished").font(.headline)
+        .accessibilityIdentifier("memoryCompletionCount")
+      ForEach(room.players) { player in
+        if let progress = players.first(where: { $0.playerId == player.id }) {
+          let playing = ["prepare", "display", "recall"].contains(progress.phase)
+          HStack(spacing: 10) {
+            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 32)
+            Text(player.name).font(.subheadline.bold())
+            Spacer()
+            Text(player.forfeited ? "Forfeited" : progress.finishReason == "eliminated" ? "Eliminated"
+              : playing ? (player.connected ? "Still Playing" : "Still Playing · Offline") : "Finished")
+              .font(.caption).foregroundStyle(theme.muted)
+          }
+        }
+      }
+    }.padding(16).background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
   }
   private func sharedResults(_ reveal: MemoryReveal) -> some View {
     VStack(alignment: .leading, spacing: 10) {
+      if room.memory?.quickTransitions == true, reveal.final != true, let clock = model.clock {
+        SharedReviewCountdown(nextAt: reveal.nextAt, clock: clock, destination: "Next pattern")
+      }
       Text("Level \(reveal.level) Results").font(.title2.bold())
         .accessibilityIdentifier("memorySharedResults")
       Text(reveal.players.contains { !$0.completed && !$0.eliminated }
         ? "A new shared pattern is next." : reveal.players.contains{$0.eliminated} ? "Survivors advance!" : "Everyone advances!")
-        .font(.subheadline).foregroundStyle(BattleTheme.muted)
+        .font(.subheadline).foregroundStyle(theme.muted)
       ForEach(reveal.players) { result in
         HStack(spacing: 10) {
           PlayerAvatar(name: room.players.first { $0.id == result.playerId }?.name ?? "Player",
@@ -351,21 +394,22 @@ struct VisualMemoryRoomContent: View {
           VStack(alignment: .leading, spacing: 3) {
             Text(room.players.first { $0.id == result.playerId }?.name ?? "Player").font(.subheadline.bold())
             Text("\(result.mistakes) \(result.mistakes == 1 ? "mistake" : "mistakes") · \(result.heartsLost) \(result.heartsLost == 1 ? "heart" : "hearts") lost")
-              .font(.caption).foregroundStyle(BattleTheme.muted)
+              .font(.caption).foregroundStyle(theme.muted)
           }.frame(maxWidth: .infinity, alignment: .leading)
           VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 3) {
               ForEach(0..<3) { index in
                 Image(systemName: index < result.hearts ? "heart.fill" : "heart")
-                  .font(.caption).foregroundStyle(BattleTheme.orange)
+                  .font(.caption).foregroundStyle(theme.orange)
               }
             }.accessibilityElement(children: .ignore).accessibilityLabel("\(result.hearts) hearts remaining")
-            Text(result.eliminated ? "Eliminated" : result.completed ? "Completed" : "Continues")
+            Text(room.players.first { $0.id == result.playerId }?.forfeited == true
+              ? "Forfeited" : result.eliminated ? "Eliminated" : result.completed ? "Finished" : "Continues")
               .font(.caption.bold())
           }
-        }.padding(12).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 18))
+        }.padding(12).background(theme.surface, in: RoundedRectangle(cornerRadius: 18))
       }
-      if let clock = model.clock {
+      if room.memory?.quickTransitions != true, let clock = model.clock {
         SharedReviewCountdown(nextAt:reveal.nextAt,clock:clock,
           destination:reveal.players.filter{!$0.eliminated}.count <= 1 ? "Final results" : "Next pattern")
       }
@@ -374,8 +418,20 @@ struct VisualMemoryRoomContent: View {
   private func finalResults(_ p: MemoryPlayer) -> some View {
     VStack(alignment: .leading, spacing: 18) {
       ResultHero(title: resultTitle, identifier: "memoryGameOver")
-      if room.isHeadToHead && room.status == "completed" {
-        LiveResultComparison(room: room, playerID: model.playerID)
+      if room.mode != "solo" && room.status == "completed" {
+        if room.isHeadToHead {
+          LiveResultComparison(room: room, playerID: model.playerID)
+        } else {
+          FinalRankings(room: room) { standing, player in
+            let result = room.memory?.players.first { $0.playerId == standing.playerId }
+            RankedResultRow(
+              standing: standing,
+              player: player,
+              score: "\(result?.completedLevel ?? 0) levels",
+              detail: result.map { "\($0.lives) hearts" }
+            )
+          }
+        }
       }
       Text(
         p.finishReason == "eliminated"
@@ -383,19 +439,14 @@ struct VisualMemoryRoomContent: View {
           : p.finishReason == "time"
             ? "Two minutes of focus. Here’s how it went." : "Your run is saved."
       )
-      .font(.subheadline).foregroundStyle(BattleTheme.muted)
+      .font(.subheadline).foregroundStyle(theme.muted)
       Text("Highest level reached · \(p.level)").font(.title2.bold())
       Text("\(p.lives) hearts remaining · \(p.totalMistakes) mistakes")
         .font(.subheadline).accessibilityIdentifier("memoryFinalScore")
       if let bestLevel {
         Label("Personal best · Level \(bestLevel)", systemImage: "star.fill").font(.headline)
       }
-      if (room.mode != "solo" && !room.isHeadToHead) { rankings }
-      Button(model.replayTitle) { rematch() }
-        .buttonStyle(BattleButtonStyle()).disabled(!model.canReplay)
-        .accessibilityIdentifier("memoryPlayAgain")
-      Button("Back to Games") { app.selectedTab = .games; app.path = [] }
-        .buttonStyle(BattleButtonStyle(secondary: true))
+      if room.status != "completed" && room.mode != "solo" && !room.isHeadToHead { rankings }
       ShareLink(
         item:
           "Brain Battle · Visual Memory\nLevel \(p.level) · \(p.lives) hearts\nCan you remember more?"
@@ -434,17 +485,14 @@ struct VisualMemoryRoomContent: View {
               Text(
                 "Level \(p.level) · \(p.lives) hearts\(p.finishReason == "left" ? " · Forfeited" : p.phase == "finished" ? " · Finished" : "")"
               )
-              .font(.caption).foregroundStyle(BattleTheme.muted)
+              .font(.caption).foregroundStyle(theme.muted)
             }
           }
           Spacer(minLength: 4)
           Text("\(room.memory?.players.first { $0.playerId == s.playerId }?.completedLevel ?? 0) levels").font(.headline).monospacedDigit()
         }
       }
-    }.padding(18).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 22))
-  }
-  private func rematch() {
-    Task { await model.replay(app: app) }
+    }.padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius: 22))
   }
 }
 
@@ -458,6 +506,7 @@ struct MemoryFlipTile: View {
   let enabled: Bool
   var reduceMotionOverride: Bool? = nil
   var highlightOpacity: Double? = nil
+  var fastFeedback = false
   var interactionSound: ((Bool?) -> Void)? = nil
   let select: () -> Void
   @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -474,7 +523,7 @@ struct MemoryFlipTile: View {
       requested=true
       pressedAt=ProcessInfo.processInfo.systemUptime
       interactionSound?(nil)
-      if !reduceMotion {withAnimation(.easeInOut(duration:0.18)){angle=90}}
+      if !reduceMotion {withAnimation(.easeInOut(duration:0.18)){angle=fastFeedback ? 75 : 90}}
       select()
     } label: {
       Group {
@@ -486,7 +535,13 @@ struct MemoryFlipTile: View {
       }.aspectRatio(1,contentMode:.fit)
         .modifier(MemoryTileShake(progress:shakeProgress))
         .opacity(feedbackOpacity)
-        .overlay {if (requested || pending) && !settled {ProgressView().controlSize(.mini)}}
+        .overlay {
+          if fastFeedback, (requested || pending), !settled {
+            RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(.white.opacity(0.65), lineWidth: 2)
+          } else if !fastFeedback, (requested || pending), !settled {
+            ProgressView().controlSize(.mini)
+          }
+        }
     }.buttonStyle(MemoryTileStyle()).disabled(!enabled || requested || pending || settled)
       .onAppear {angle=settled ? 180 : 0}
       .task(id:settled) {
@@ -519,7 +574,7 @@ private struct MemoryTileFace: View {
   var highlightOpacity: Double? = nil
   var body: some View {
     RoundedRectangle(cornerRadius:cornerRadius)
-      .fill(wrong ? BattleTheme.pink : correct ? Color(red:0.82,green:0.94,blue:0.86) : Color(red:0.66,green:0.57,blue:0.78))
+      .fill(wrong ? BattleTheme.puzzle.pink : correct ? Color(red:0.82,green:0.94,blue:0.86) : Color(red:0.66,green:0.57,blue:0.78))
       .overlay {
         if !correct && !wrong {
           RoundedRectangle(cornerRadius:cornerRadius).fill(Color(red:1,green:0.94,blue:0.78))
@@ -528,7 +583,7 @@ private struct MemoryTileFace: View {
       }
       .overlay {RoundedRectangle(cornerRadius:cornerRadius).strokeBorder(Color(red:0.36,green:0.23,blue:0.53).opacity(0.6),lineWidth:1.5)}
       .overlay {
-        if wrong {Image(systemName:"xmark").font(.body.bold()).foregroundStyle(BattleTheme.ink)}
+        if wrong {Image(systemName:"xmark").font(.body.bold()).foregroundStyle(BattleTheme.puzzle.ink)}
       }
   }
 }

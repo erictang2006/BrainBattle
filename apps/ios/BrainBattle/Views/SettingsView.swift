@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SettingsView: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @State private var name = ""
@@ -17,6 +18,7 @@ struct SettingsView: View {
   var body: some View {
     NavigationStack {
       Form {
+        AppearanceSection()
         if app.profile != nil && !app.deletionPending {
         Section("Your guest profile") {
           TextField("Player name", text: $name).textContentType(.nickname).autocorrectionDisabled()
@@ -36,13 +38,13 @@ struct SettingsView: View {
                 } label: {
                   AvatarArtwork(id: id).frame(width: 60, height: 60).padding(5)
                     .overlay {
-                      Circle().stroke(avatarId == id ? BattleTheme.purple : .clear, lineWidth: 3)
+                      Circle().stroke(avatarId == id ? theme.purple : .clear, lineWidth: 3)
                     }
                     .overlay(alignment: .bottomTrailing) {
                       if avatarId == id {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(
-                          BattleTheme.purple
-                        ).background(BattleTheme.paper, in: Circle())
+                          theme.purple
+                        ).background(theme.paper, in: Circle())
                       }
                     }
                 }.buttonStyle(.plain).accessibilityLabel(id.capitalized)
@@ -65,15 +67,16 @@ struct SettingsView: View {
           Text(
             "Your sign-in credential is kept securely on this iPhone. Your guest profile and game history are saved online."
           )
-          .font(.footnote).foregroundStyle(BattleTheme.muted)
-        }
+          .font(.footnote).foregroundStyle(theme.muted)
+        }.listRowBackground(theme.formRow)
         }
         Section("Game preferences") {
           Toggle("Sound Effects",isOn:$soundEffectsEnabled).accessibilityIdentifier("soundEffectsToggle")
             .onChange(of:soundEffectsEnabled){_,enabled in if !enabled {SoundEffects.shared.stop()}}
-        }
+        }.listRowBackground(theme.formRow)
         Section("Privacy, Support and Account") {
           LegalPageButtons()
+          if app.profile != nil { NavigationLink("Blocked Players") { BlockedPlayersView() } }
           if app.profile != nil && !app.deletionPending {
             Button("Delete Account", role: .destructive) { confirmDeletion = true }
               .disabled(busy || app.deletingAccount)
@@ -81,7 +84,7 @@ struct SettingsView: View {
             if app.deletingAccount { ProgressView("Deleting your guest account…") }
             if let message = app.deletionMessage { ErrorNotice(message: message) }
           }
-        }
+        }.listRowBackground(theme.formRow)
         #if DEBUG
           Section("Development servers") {
             TextField("API origin", text: $apiOrigin).keyboardType(.URL)
@@ -103,12 +106,13 @@ struct SettingsView: View {
               "Simulator: localhost. iPhone: your Mac’s LAN address. Credentials are isolated for each API origin."
             )
             .font(.footnote)
-          }
+          }.listRowBackground(theme.formRow)
         #endif
-        if let error { Section { ErrorNotice(message: error) } }
-      }.scrollContentBackground(.hidden).background(BattleTheme.paper).navigationTitle(
+        if let error { Section { ErrorNotice(message: error) }.listRowBackground(theme.formRow) }
+      }.scrollContentBackground(.hidden).background(theme.paper).navigationTitle(
         "Edit Profile"
       )
+      .modifier(BattleNavigationStyle())
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
       .confirmationDialog("Permanently delete your guest account?", isPresented: $confirmDeletion, titleVisibility: .visible) {
         Button("Permanently Delete Account", role: .destructive) {
@@ -131,29 +135,224 @@ struct SettingsView: View {
   }
 }
 
+private struct AppearanceSection: View {
+  @AppStorage(BattleTheme.preferenceKey) private var selection: BattleTheme = .socialRivalry
+  @Environment(\.battleTheme) private var theme
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    Section("Appearance") {
+      ForEach(BattleTheme.allCases) { option in
+        Button {
+          selection = option
+        } label: {
+          let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 12))
+          layout {
+            preview(option)
+            VStack(alignment: .leading, spacing: 4) {
+              Text(option.title).font(.headline)
+              Text(option.subtitle).font(.subheadline).foregroundStyle(theme.muted)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .padding(.trailing, 32)
+          .frame(minHeight: 44)
+          .foregroundStyle(theme.ink)
+          .overlay(alignment: .topTrailing) {
+            if selection == option {
+              Image(systemName: "checkmark.circle.fill")
+                .font(.title3).foregroundStyle(theme.navigationTint)
+                .accessibilityHidden(true)
+            }
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("appearance.\(option.rawValue)")
+        .accessibilityAddTraits(selection == option ? .isSelected : [])
+      }
+    }.listRowBackground(theme.formRow)
+  }
+
+  private func preview(_ option: BattleTheme) -> some View {
+    let swatches = [option.accent, option.visualGame, option.cubesGame]
+    return VStack(spacing: 3) {
+      HStack(spacing: 1) {
+        Text("Aa")
+          .font(option.display(.caption)).lineLimit(1).minimumScaleFactor(0.6)
+          .foregroundStyle(option.onHero)
+        BattleIllustration(motif: .faceOff)
+          .environment(\.battleTheme, option)
+          .frame(width: 28, height: 23)
+      }
+      .frame(maxWidth: .infinity)
+      .background(option.hero, in: RoundedRectangle(cornerRadius: 4))
+      HStack(spacing: 3) {
+        ForEach(swatches.indices, id: \.self) { index in
+          RoundedRectangle(cornerRadius: 2).fill(swatches[index])
+        }
+      }.frame(height: 8)
+    }
+    .padding(4).frame(width: 68, height: 44)
+    .background(option.paper, in: RoundedRectangle(cornerRadius: 6))
+    .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(option.border) }
+    .accessibilityHidden(true)
+  }
+}
+
 struct LegalPageButtons: View {
   @Environment(\.openURL) private var openURL
   @State private var linkProblem: String?
 
   var body: some View {
-    ForEach(LegalPage.allCases) { page in
-      Button {
-        guard let url = page.url(origin: LegalPage.configuredOrigin) else {
-          linkProblem = "The Brain Battle support website has not been configured for this build."
-          return
+    if let origin = LegalPage.configuredOrigin {
+      ForEach(LegalPage.allCases) { page in
+        Button {
+          guard let url = page.url(origin: origin) else { return }
+          linkProblem = nil
+          openURL(url) { accepted in
+            if !accepted { linkProblem = "Check your internet connection and try opening the page again." }
+          }
+        } label: {
+          Label(page.title, systemImage: "arrow.up.right.square")
+            .frame(minHeight: 44, alignment: .leading)
         }
-        linkProblem = nil
-        openURL(url) { accepted in
-          if !accepted { linkProblem = "Check your internet connection and try opening the page again." }
-        }
-      } label: {
-        Label(page.title, systemImage: "arrow.up.right.square")
+        .accessibilityIdentifier("legal.\(page.rawValue)")
+        .accessibilityHint("Opens in your browser")
       }
-      .accessibilityIdentifier("legal.\(page.rawValue)")
+      if let linkProblem { ErrorNotice(message: linkProblem) }
+    } else {
+      ErrorNotice(message: "Privacy, terms and support links are unavailable in this build.")
     }
-    Text("Opens in your browser. An internet connection is required.")
-      .font(.footnote)
-      .foregroundStyle(BattleTheme.muted)
-    if let linkProblem { ErrorNotice(message: linkProblem) }
+  }
+}
+
+struct PlayerSafetyButton: View {
+  let name: String
+  let interaction: SafetyInteraction
+  var onBlock: ([String]) -> Void = { _ in }
+  @State private var showing = false
+
+  var body: some View {
+    Button { showing = true } label: {
+      Image(systemName: "ellipsis.circle").font(.title3)
+        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    }.buttonStyle(.borderless)
+      .accessibilityLabel("Safety actions for \(name)")
+      .sheet(isPresented: $showing) {
+        PlayerSafetySheet(name: name, interaction: interaction, onBlock: onBlock)
+      }
+  }
+}
+
+private struct PlayerSafetySheet: View {
+  @Environment(\.battleTheme) private var theme
+  @Environment(AppModel.self) private var app
+  @Environment(\.dismiss) private var dismiss
+  let name: String
+  let interaction: SafetyInteraction
+  let onBlock: ([String]) -> Void
+  @State private var category = ""
+  @State private var busy = false
+  @State private var message: String?
+  @State private var confirmBlock = false
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("Report Player") {
+          Picker("Reason", selection: $category) {
+            Text("Choose a reason").tag("")
+            Text("Inappropriate display name").tag("name")
+            Text("Harassment or abusive behavior").tag("abuse")
+            Text("Cheating or disruptive behavior").tag("disruption")
+            Text("Other").tag("other")
+          }
+          Button("Submit report") { Task { await send(block: false) } }
+            .disabled(category.isEmpty || busy)
+        }.listRowBackground(theme.formRow)
+        Section {
+          Button("Block Player", role: .destructive) { confirmBlock = true }.disabled(busy)
+        }.listRowBackground(theme.formRow)
+        if busy { ProgressView().listRowBackground(theme.formRow) }
+        if let message { Text(message).listRowBackground(theme.formRow) }
+      }.navigationTitle(name)
+        .scrollContentBackground(theme.isGameNight ? .hidden : .automatic)
+        .background(theme.isGameNight ? theme.paper : .clear)
+        .modifier(BattleNavigationStyle())
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .confirmationDialog("Block this player?", isPresented: $confirmBlock, titleVisibility: .visible) {
+          Button("Block Player", role: .destructive) { Task { await send(block: true) } }
+          Button("Cancel", role: .cancel) {}
+        } message: {
+          Text("You’ll leave any active rooms with this player. You can unblock them in Settings.")
+        }
+    }
+  }
+
+  private func send(block: Bool) async {
+    guard !busy else { return }
+    busy = true
+    defer { busy = false }
+    let api = APIClient(baseURL: app.configuration.apiURL)
+    do {
+      if block {
+        let rooms = try await api.blockPlayer(interaction)
+        message = "Player blocked."
+        if !rooms.isEmpty {
+          dismiss()
+          onBlock(rooms)
+        }
+      } else {
+        try await api.reportPlayer(interaction, category: category)
+        message = "Report received."
+      }
+    } catch { message = error.localizedDescription }
+  }
+}
+
+private struct BlockedPlayersView: View {
+  @Environment(\.battleTheme) private var theme
+  @Environment(AppModel.self) private var app
+  @State private var players: [BlockedPlayer] = []
+  @State private var busy = false
+  @State private var message: String?
+
+  var body: some View {
+    List {
+      if busy { ProgressView("Loading blocked players…").listRowBackground(theme.formRow) }
+      if !busy && players.isEmpty && message == nil { Text("No blocked players.").listRowBackground(theme.formRow) }
+      if let message {
+        ErrorNotice(message: message).listRowBackground(theme.formRow)
+        Button("Retry") { Task { await load() } }.listRowBackground(theme.formRow)
+      }
+      ForEach(players) { player in
+        HStack {
+          Text(player.name)
+          Spacer()
+          Button("Unblock") {
+            Task { await load(unblocking: player.id) }
+          }.disabled(busy)
+        }.listRowBackground(theme.formRow)
+      }
+    }.navigationTitle("Blocked Players")
+      .scrollContentBackground(theme.isGameNight ? .hidden : .automatic)
+      .background(theme.isGameNight ? theme.paper : .clear)
+      .task { await load() }
+  }
+
+  private func load(unblocking id: String? = nil) async {
+    guard !busy else { return }
+    busy = true
+    message = nil
+    defer { busy = false }
+    let api = APIClient(baseURL: app.configuration.apiURL)
+    do {
+      if let id { try await api.unblockPlayer(id: id) }
+      players = try await api.blockedPlayers()
+    } catch { message = error.localizedDescription }
   }
 }

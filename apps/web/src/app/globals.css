@@ -2295,3 +2295,19 @@ svg {
 .legal-document .legal-date {
   font-size: 0.875rem;
 }
+
+.player-safety {
+  color: var(--ink);
+  margin-block: 0.75rem;
+}
+
+.player-safety summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.player-safety select,
+.player-safety button {
+  margin: 0.35rem;
+  padding: 0.35rem;
+}

@@ -12,7 +12,8 @@ struct ReactionAuthorization: Decodable, Sendable {
   let token: String
   let waitMs: Double
   var greenAt: Double? = nil
-  let expiresAt: Double
+  let expiresAt: Double?
+  var remoteCue: Bool? = nil
 }
 struct ReactionPlayer: Decodable, Identifiable, Sendable {
   var id: String { playerId }
@@ -90,19 +91,20 @@ struct ReactionTimer {
   private(set) var redAt: Double?
   let waitMs: Double
   var scheduledGreenAt: Double? = nil
+  var waitForServer = false
   mutating func rendered(at now: Double) {
     guard phase != .finished else { return }
     if redAt == nil {
       redAt = now
       if scheduledGreenAt == nil { return }
     }
-    if phase == .waiting, now >= (scheduledGreenAt ?? (redAt! + waitMs / 1000)) {
+    if phase == .waiting, (!waitForServer || scheduledGreenAt != nil), now >= (scheduledGreenAt ?? (redAt! + waitMs / 1000)) {
       greenAt = now
       phase = .green
     }
   }
   func needsGreen(at now: Double) -> Bool {
-    phase == .waiting && redAt.map { now >= (scheduledGreenAt ?? ($0 + waitMs / 1000)) } == true
+    phase == .waiting && (!waitForServer || scheduledGreenAt != nil) && redAt.map { now >= (scheduledGreenAt ?? ($0 + waitMs / 1000)) } == true
   }
   func expired(at now: Double) -> Bool {
     phase == .green && greenAt.map { now - $0 >= 1 } == true

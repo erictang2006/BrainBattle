@@ -8,6 +8,7 @@ import {
 import { numberMemoryNumber, numberMemoryRules } from '@brain/games';
 
 type NumberPlayer = Omit<NumberPlayerView, 'number' | 'correctNumber'> & { submissionId?: string };
+const deliveryAllowanceMs = 1250;
 export type NumberState = {
   refined?: boolean;
   elimination?: boolean;
@@ -18,11 +19,14 @@ export type NumberState = {
   endsAt: number | null;
   players: NumberPlayer[];
 };
+function setDisplayClock(p: NumberPlayer, startsAt: number, solo: boolean) {
+  p.startsAt = startsAt;
+  p.displayUntil = startsAt + numberMemoryRules(p.level).displayMs + (p.deliveryAllowanceMs ?? 0);
+  p.answerDeadline = solo ? null : p.displayUntil + NUMBER_ANSWER_MS;
+}
 function newTurn(p: NumberPlayer, startsAt: number, solo: boolean) {
   p.phase = 'prepare';
-  p.startsAt = startsAt;
-  p.displayUntil = startsAt + numberMemoryRules(p.level).displayMs;
-  p.answerDeadline = solo ? null : p.displayUntil + NUMBER_ANSWER_MS;
+  setDisplayClock(p, startsAt, solo);
   delete p.nextAt;
   delete p.submittedAnswer;
   delete p.submissionId;
@@ -33,6 +37,7 @@ export function startNumberMemory(
   solo: boolean,
   elimination = false,
   refined = false,
+  allowDeliveryTime = false,
 ): NumberState {
   const startsAt = now + (solo || refined ? 1000 : 4000);
   return {
@@ -51,6 +56,7 @@ export function startNumberMemory(
         startsAt,
         displayUntil: 0,
         answerDeadline: null,
+        ...(allowDeliveryTime ? { deliveryAllowanceMs } : {}),
       };
       newTurn(p, startsAt, solo);
       return p;
@@ -89,7 +95,11 @@ export function advanceNumberMemory(state: NumberState, now: number) {
       // Delayed delivery never consumes a newly scheduled memorization window.
       newTurn(p, now + 350, state.endsAt === null);
     }
-    if (p.phase === 'prepare' && now >= p.startsAt) p.phase = 'display';
+    if (p.phase === 'prepare' && now >= p.startsAt) {
+      // Start the immutable release window when the server can actually publish.
+      if (p.deliveryAllowanceMs) setDisplayClock(p, now, state.endsAt === null);
+      p.phase = 'display';
+    }
     if (p.phase === 'display' && now >= p.displayUntil) p.phase = 'recall';
     if (p.phase === 'recall' && p.answerDeadline !== null && now >= p.answerDeadline) {
       p.phase = 'finished';
@@ -148,7 +158,10 @@ export function submitNumberMemory(
 ) {
   const p = state.players.find((p) => p.playerId === id)!;
   // Turn and phase guards make all retransmissions immutable, even with another UUID/body.
-  if (p.level !== level || p.phase !== 'recall') return;
+  const nominalEnd = p.displayUntil - (p.deliveryAllowanceMs ?? 0);
+  const canAnswer = p.phase === 'recall' ||
+    (p.phase === 'display' && p.deliveryAllowanceMs !== undefined && now >= nominalEnd);
+  if (p.level !== level || !canAnswer) return;
   p.submittedAnswer = answer;
   p.submissionId = submissionId;
   if (answer === numberMemoryNumber(state.seed, p.level)) {

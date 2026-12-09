@@ -71,12 +71,32 @@ import XCTest
   func testFriendsVisualEightPlayerParty() async throws {
     let app = try await startOverhaulParty(game:"visual-memory")
     for attempt in 1...3 {
-      XCTAssertTrue(app.buttons["memoryRetry"].waitForExistence(timeout:25))
-      reveal(app.buttons["memoryRetry"],app);app.buttons["memoryRetry"].tap()
-      app.buttons["Retry · Lose 1 heart"].tap()
-      XCTAssertTrue(app.staticTexts["memorySharedResults"].waitForExistence(timeout:10))
-      capture(app,"Eight player shared hearts \(attempt)")
-      try await Task.sleep(for:.seconds(5.2))
+      var observation: [String: Any]?
+      for _ in 0..<200 {
+        let url = URL(string: "http://127.0.0.1:4025/observation/\(lastOverhaulCode)")!
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let response = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if let player = response?["memory"] as? [String: Any], player["attempt"] as? Int == attempt {
+          observation = player
+          break
+        }
+        try await Task.sleep(for: .milliseconds(100))
+      }
+      let pattern = try XCTUnwrap(observation?["highlighted"] as? [Int])
+      let size = try XCTUnwrap(observation?["gridSize"] as? Int)
+      let wrong = (0..<size * size).filter { !pattern.contains($0) }.prefix(3)
+      for tile in wrong {
+        let button = app.buttons["memoryTile.\(tile)"]
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        reveal(button, app)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+        button.tap()
+      }
+      if attempt < 3 {
+        XCTAssertTrue(app.staticTexts["memorySharedResults"].waitForExistence(timeout: 12))
+        capture(app, "Eight-player shared hearts, attempt \(attempt)")
+      }
     }
     XCTAssertTrue(app.buttons["memoryPlayAgain"].waitForExistence(timeout:15))
     reveal(app.buttons["memoryPlayAgain"],app);app.buttons["memoryPlayAgain"].tap()
@@ -150,8 +170,12 @@ import XCTest
       app.buttons["tab.profile"].tap()
       reveal(app.buttons["editProfile"], app)
       app.buttons["editProfile"].tap()
-      if id == "planet" { app.segmentedControls.buttons["Icons"].tap() }
-      XCTAssertTrue(app.buttons["avatar.\(id)"].waitForExistence(timeout: 5))
+      XCTAssertTrue(app.navigationBars["Edit Profile"].waitForExistence(timeout: 5))
+      if id == "planet" {
+        let icons = app.segmentedControls.buttons["Icons"]
+        reveal(icons, app)
+        icons.tap()
+      }
       reveal(app.buttons["avatar.\(id)"], app)
       app.buttons["avatar.\(id)"].tap()
       XCTAssertTrue(app.buttons["avatar.\(id)"].isSelected)
@@ -269,18 +293,17 @@ import XCTest
       XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:60),.completed)
       reveal(start,app);start.tap()
     }
-    for attempt in 1...3 {
-      let retry=app.buttons["memoryRetry"]
-      XCTAssertTrue(retry.waitForExistence(timeout:30))
-      XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS 'tiles found'")).firstMatch.exists)
-      XCTAssertFalse(app.staticTexts["memoryTimer"].exists)
-      reveal(retry,app);retry.tap();app.buttons["Retry · Lose 1 heart"].tap()
-      XCTAssertTrue(app.staticTexts["memorySharedResults"].waitForExistence(timeout:15))
-      capture(app,"Shared Visual results \(attempt)")
-      // Let the mandatory review end before looking for the next attempt.
-      try await Task.sleep(for:.seconds(5.2))
+    // Both real clients let the original recall deadlines expire.
+    for attempt in 1...2 {
+      let review = app.staticTexts["memorySharedResults"]
+      XCTAssertTrue(review.waitForExistence(timeout: 45))
+      capture(app, "Two-device shared timeout, attempt \(attempt)")
+      let next = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: review)
+      XCTAssertEqual(XCTWaiter.wait(for: [next], timeout: 10), .completed)
     }
-    XCTAssertTrue(app.buttons["memoryPlayAgain"].waitForExistence(timeout:15))
+    XCTAssertTrue(app.staticTexts["memoryGameOver"].waitForExistence(timeout: 45))
+    XCTAssertTrue(app.buttons["leaveLiveRoom"].isHittable)
+    if host { XCTAssertTrue(app.buttons["memoryPlayAgain"].isHittable) }
     capture(app,"Two Simulator Visual final results")
   }
 
@@ -433,21 +456,101 @@ import XCTest
         reveal(ready,app);ready.tap()
       }
     }
-    XCTAssertTrue(app.buttons["liveRematch"].waitForExistence(timeout:12));capture(app,"Connected Counting Boxes final reveal and results")
-    reveal(app.buttons["liveRematch"],app);app.buttons["liveRematch"].tap();XCTAssertTrue(app.staticTexts["liveRoomCode"].waitForExistence(timeout:10));XCTAssertEqual(app.staticTexts["liveRoomCode"].label,code)
+    XCTAssertTrue(app.buttons["liveRematch"].waitForExistence(timeout: 12))
+    XCTAssertTrue(app.buttons["liveRematch"].isHittable)
+    XCTAssertTrue(app.buttons["leaveLiveRoom"].isHittable)
+    let nextGame = app.buttons["chooseNextRoomGame"]
+    XCTAssertTrue(nextGame.isHittable)
+    capture(app, "Pinned Counting Boxes results actions")
+    nextGame.tap()
+    app.buttons["roomGame.visual-memory"].tap()
+    XCTAssertTrue(app.staticTexts["liveRoomCode"].waitForExistence(timeout: 10))
+    XCTAssertEqual(app.staticTexts["liveRoomCode"].label, code)
+    XCTAssertTrue(app.staticTexts["Visual Memory"].exists)
   }
-  func testFollowupFixedVisualReviewsAndFinalTileFeedback() async throws {
+  func testFollowupVisualCountdownAndFinalTileFeedback() async throws {
     let app=try await start("visual-memory",peers:"party-perfect")
     let first=try await memory(1,attempt:1),pattern=try XCTUnwrap(first["highlighted"] as? [Int])
     tapTiles(pattern,app)
-    XCTAssertTrue(app.staticTexts["memorySharedResults"].waitForExistence(timeout:6));capture(app,"Five second perfect review after final tile settles")
+    XCTAssertTrue(app.staticTexts["memorySharedResults"].waitForExistence(timeout:6));capture(app,"Perfect recap during the next-pattern countdown")
     try await Task.sleep(for:.seconds(1));XCTAssertTrue(app.staticTexts["memorySharedResults"].exists)
     let second=try await memory(2,attempt:1),next=try XCTUnwrap(second["highlighted"] as? [Int]),size=try XCTUnwrap(second["gridSize"] as? Int)
     let wrong=try XCTUnwrap((0..<size*size).first{!next.contains($0)})
     tapTiles([wrong]+next,app)
-    XCTAssertTrue(app.staticTexts["memorySharedResults"].waitForExistence(timeout:6));capture(app,"Five second mistake review and synchronized advancement")
+    XCTAssertTrue(app.staticTexts["memorySharedResults"].waitForExistence(timeout:6));capture(app,"Mistake recap during the synchronized countdown")
     XCTAssertFalse(app.buttons["memoryRetry"].exists)
   }
+  func testAppearanceSwitchPersistsWithTheSameProfileAndRoom() {
+    let app = launch()
+    let profile = app.buttons["openProfile"]
+    let profileLabel = profile.label
+    let social = app.buttons["appearance.social-rivalry"]
+    let night = app.buttons["appearance.game-night"]
+    let hero = app.staticTexts["Gather your friends"]
+
+    profile.tap()
+    XCTAssertTrue(social.waitForExistence(timeout: 5))
+    social.tap()
+    XCTAssertTrue(social.isSelected)
+    capture(app, "Appearance previews")
+    app.buttons["Done"].tap()
+    XCTAssertTrue(app.staticTexts["Play with Friends"].exists)
+    capture(app, "Social Rivalry Home")
+    app.buttons["tab.games"].tap()
+    XCTAssertTrue(app.buttons["game.mixed-battle"].waitForExistence(timeout: 5))
+    capture(app, "Social Rivalry Games")
+    home(app)
+    app.buttons["playLive"].tap()
+    tapCreate(app)
+    let roomCode = code
+    app.buttons["liveReady"].tap()
+    let undoReady = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == %@", "Undo Ready"),
+      object: app.buttons["liveReady"]
+    )
+    XCTAssertEqual(XCTWaiter.wait(for: [undoReady], timeout: 5), .completed)
+    capture(app, "Social Rivalry lobby")
+
+    home(app)
+    profile.tap()
+    XCTAssertTrue(night.waitForExistence(timeout: 5))
+    night.tap()
+    XCTAssertTrue(night.isSelected)
+    XCTAssertFalse(social.isSelected)
+    capture(app, "Game Night Settings")
+    app.buttons["Done"].tap()
+    XCTAssertTrue(hero.waitForExistence(timeout: 5))
+    XCTAssertEqual(profile.label, profileLabel)
+    capture(app, "Game Night Home")
+    app.buttons["tab.games"].tap()
+    XCTAssertTrue(app.buttons["game.mixed-battle"].waitForExistence(timeout: 5))
+    capture(app, "Game Night Games")
+    home(app)
+    XCTAssertTrue(hero.exists)
+    app.terminate()
+    app.launch()
+    XCTAssertTrue(hero.waitForExistence(timeout: 12))
+    XCTAssertEqual(profile.label, profileLabel)
+
+    let resume = app.buttons["resumeLiveRoom"]
+    XCTAssertTrue(resume.waitForExistence(timeout: 10))
+    reveal(resume, app)
+    resume.tap()
+    XCTAssertTrue(app.staticTexts["liveRoomCode"].waitForExistence(timeout: 10))
+    XCTAssertEqual(app.staticTexts["liveRoomCode"].label, roomCode)
+    XCTAssertEqual(app.buttons["liveReady"].label, "Undo Ready")
+    capture(app, "Game Night lobby")
+
+    home(app)
+    profile.tap()
+    XCTAssertTrue(night.waitForExistence(timeout: 5))
+    XCTAssertTrue(night.isSelected)
+    social.tap()
+    app.buttons["Done"].tap()
+    XCTAssertTrue(app.staticTexts["Play with Friends"].waitForExistence(timeout: 5))
+    XCTAssertFalse(hero.exists)
+  }
+
   func testHomeJoinSharingPickerAndProfileHistory() throws {
     let app=launch();XCTAssertFalse(app.staticTexts["Recent Battles"].exists)
     XCTAssertTrue(app.buttons["practiceSolo"].exists)
@@ -458,6 +561,13 @@ import XCTest
     capture(app,"Room picker reuses Games cards")
     app.buttons["roomGame.number-memory"].tap()
     XCTAssertTrue(app.staticTexts["Number Memory"].waitForExistence(timeout:5))
+    app.terminate();app.launch()
+    let resume = app.buttons["resumeLiveRoom"]
+    XCTAssertTrue(resume.waitForExistence(timeout:10))
+    XCTAssertFalse(app.staticTexts["liveRoomCode"].exists)
+    reveal(resume,app);resume.tap()
+    XCTAssertTrue(app.staticTexts["liveRoomCode"].waitForExistence(timeout:10))
+    XCTAssertEqual(app.staticTexts["liveRoomCode"].label,code)
     app.buttons["copyRoomCode"].tap();XCTAssertEqual(app.buttons["copyRoomCode"].label,"Room code copied")
     home(app);XCTAssertTrue(app.buttons["resumeLiveRoom"].waitForExistence(timeout:8))
     app.buttons["homeJoinCode"].tap();XCTAssertTrue(app.textFields["liveCode"].waitForExistence(timeout:5))
@@ -496,7 +606,7 @@ import XCTest
     let second=try await memory(2,attempt:1);let pattern=try XCTUnwrap(second["highlighted"] as? [Int]);let size=try XCTUnwrap(second["gridSize"] as? Int)
     let wrong=try XCTUnwrap((0..<size*size).first{!pattern.contains($0)})
     tapTiles([wrong]+pattern,app)
-    XCTAssertTrue(app.staticTexts["1 mistake · 0 hearts lost"].waitForExistence(timeout:4));capture(app,"Four second Visual mistake review")
+    XCTAssertTrue(app.staticTexts["1 mistake · 0 hearts lost"].waitForExistence(timeout:4));capture(app,"Visual mistake recap")
     XCTAssertFalse(app.buttons["memoryRetry"].exists)
   }
   func testSoloMemoryPatternWaitsForRecallBeforeAcceptingTiles() throws {
@@ -521,9 +631,11 @@ import XCTest
         let coordinate=duplicate.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5));coordinate.tap();coordinate.tap()
         tapTiles(Array(wrong[1...2]),app)
       } else {tapTiles(Array(wrong.prefix(3)),app)}
-      XCTAssertTrue(app.staticTexts["memorySharedResults"].waitForExistence(timeout:5));capture(app,"Six second shared heart loss \(attempt)")
+      if attempt < 3 {
+        XCTAssertTrue(app.staticTexts["memorySharedResults"].waitForExistence(timeout: 5))
+        capture(app, "Heart loss and countdown, attempt \(attempt)")
+      }
       XCTAssertFalse(app.buttons["memoryRetry"].exists)
-      try await Task.sleep(for:.seconds(6.1))
     }
     XCTAssertTrue(app.buttons["memoryPlayAgain"].waitForExistence(timeout:12));capture(app,"Visual persistent final results")
     reveal(app.buttons["memoryPlayAgain"],app);app.buttons["memoryPlayAgain"].tap()
@@ -624,6 +736,14 @@ import XCTest
   func testPairedRefinementGuest() async throws {try await paired(host:false)}
   private func paired(host:Bool) async throws {
     let app=launch()
+    let themeName = host ? "Social Rivalry" : "Game Night"
+    let themeID = host ? "social-rivalry" : "game-night"
+    app.buttons["openProfile"].tap()
+    let appearance = app.buttons["appearance.\(themeID)"]
+    XCTAssertTrue(appearance.waitForExistence(timeout: 5))
+    appearance.tap()
+    XCTAssertTrue(appearance.isSelected)
+    app.buttons["Done"].tap()
     if host {
       app.buttons["playLive"].tap();tapCreate(app);choose("number-memory",app)
       _ = try await helper("pair/\(code)")
@@ -652,23 +772,35 @@ import XCTest
     for _ in 0..<80 {peerNumbers=try await helper("pair-numbers");if peerNumbers.count==2{break};try await Task.sleep(for:.milliseconds(100))}
     XCTAssertEqual(peerNumbers["host"] as? String,peerNumbers["guest"] as? String)
     XCTAssertTrue(app.textFields["numberAnswer"].waitForExistence(timeout:10))
+    capture(app, "\(themeName) Number Memory recall")
     app.textFields["numberAnswer"].tap();app.textFields["numberAnswer"].typeText(number);reveal(app.buttons["numberSubmit"],app);app.buttons["numberSubmit"].tap()
     XCTAssertTrue(app.staticTexts["Everyone advances!"].waitForExistence(timeout:4));capture(app,"Paired synchronized success")
     XCTAssertTrue(app.textFields["numberAnswer"].waitForExistence(timeout:12))
     app.textFields["numberAnswer"].tap();app.textFields["numberAnswer"].typeText("0");reveal(app.buttons["numberSubmit"],app);app.buttons["numberSubmit"].tap()
     XCTAssertTrue(app.staticTexts["Level 2 results"].waitForExistence(timeout:5));capture(app,"Paired six second positional reveal")
-    XCTAssertTrue(app.buttons["numberPlayAgain"].waitForExistence(timeout:15));XCTAssertTrue(app.staticTexts["A shared victory!"].exists)
+    XCTAssertTrue(app.staticTexts["A shared victory!"].waitForExistence(timeout: 15))
+    capture(app, "\(themeName) shared results")
     if host {
-      reveal(app.buttons["numberPlayAgain"],app);app.buttons["numberPlayAgain"].tap()
+      XCTAssertTrue(app.buttons["numberPlayAgain"].isHittable)
+      app.buttons["numberPlayAgain"].tap()
       XCTAssertTrue(app.staticTexts["liveRoomCode"].waitForExistence(timeout:15))
       _ = try await helper("pair-lobby/ready")
     } else {
+      XCTAssertTrue(app.buttons["leaveLiveRoom"].isHittable)
       for _ in 0..<100 {if try await helper("pair-lobby")["ready"] as? Bool == true {break};try await Task.sleep(for:.milliseconds(100))}
       XCTAssertTrue(app.staticTexts["A shared victory!"].exists)
       XCTAssertEqual(app.buttons["numberPlayAgain"].label,"Return to Room")
       reveal(app.buttons["numberPlayAgain"],app);app.buttons["numberPlayAgain"].tap()
     }
     XCTAssertTrue(app.staticTexts["liveRoomCode"].waitForExistence(timeout:25));XCTAssertEqual(app.staticTexts["liveRoomCode"].label,code)
+    if !host {
+      home(app)
+      app.buttons["openProfile"].tap()
+      let social = app.buttons["appearance.social-rivalry"]
+      XCTAssertTrue(social.waitForExistence(timeout: 5))
+      social.tap()
+      app.buttons["Done"].tap()
+    }
   }
 
 }

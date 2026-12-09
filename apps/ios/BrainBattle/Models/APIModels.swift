@@ -1,6 +1,7 @@
 import Foundation
 
 struct PlayerProfile: Codable, Hashable, Sendable, Identifiable {
+  var matchAlias: Bool? = nil
   let id: String
   let name: String
   var avatarId: String? = nil

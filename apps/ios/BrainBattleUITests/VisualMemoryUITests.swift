@@ -53,6 +53,9 @@ import XCTest
           if remaining == 1 {
             app.terminate()
             app.launch()
+            let resume = app.buttons["resumeSoloGame"]
+            XCTAssertTrue(resume.waitForExistence(timeout: 15))
+            resume.tap()
             XCTAssertTrue(app.staticTexts["memoryLevel"].waitForExistence(timeout: 15))
             XCTAssertEqual(
               app.descendants(matching: .any).matching(identifier: "memoryLives").firstMatch.label,

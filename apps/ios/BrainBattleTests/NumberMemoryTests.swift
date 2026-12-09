@@ -48,6 +48,20 @@ final class NumberMemoryTests: XCTestCase {
       XCTAssertFalse(try player(phase: phase).canSubmit(at: 30000, endsAt: nil))
     }
   }
+  func testDelayedNumberUsesOneBoundedPresentationDeadline() throws {
+    let object: [String: Any] = [
+      "playerId": "you", "level": 1, "completedLevel": 0, "score": 0,
+      "phase": "display", "startsAt": 1000, "displayUntil": 4250,
+      "deliveryAllowanceMs": 1250, "number": "3"
+    ]
+    let p = try JSONDecoder().decode(NumberMemoryPlayer.self, from: JSONSerialization.data(withJSONObject: object))
+    let visibleUntil = p.presentationDeadline(receivedAt: 1380)
+    XCTAssertEqual(visibleUntil, 3380)
+    XCTAssertEqual(p.phase(at: 3379, visibleUntil: visibleUntil), "display")
+    XCTAssertEqual(p.phase(at: 3380, visibleUntil: visibleUntil), "recall")
+    XCTAssertEqual(p.presentationDeadline(receivedAt: 2900), 4250)
+    XCTAssertTrue(p.canSubmit(at: 3380, endsAt: nil, visibleUntil: visibleUntil))
+  }
   func testLongNumberLayoutAndCommandNeverDropOrConvertDigits() throws {
     let digits = String(repeating: "9012345678", count: 100)
     let rows = NumberDigitsView.rows(digits)

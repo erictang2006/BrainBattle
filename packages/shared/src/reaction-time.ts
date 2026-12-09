@@ -37,7 +37,7 @@ export type ReactionPlayerView = {
   attempts?: ReactionAttempt[];
   averageMs?: number;
   fastestMs?: number | null;
-  active?: { attempt: number; token: string; waitMs: number; greenAt?: number; expiresAt: number };
+  active?: { attempt: number; token: string; waitMs: number; greenAt?: number; expiresAt?: number; remoteCue?: true };
   nextAt?: number;
   finishReason?: 'complete' | 'deadline' | 'left';
 };

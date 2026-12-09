@@ -1,7 +1,7 @@
 # Visual Memory
 
-Current local behavior: December 3, 2026. New Solo, Friends and Mixed runs use
-experience version 5. Saved older rooms retain their stored clocks and rules.
+Current local behavior as of December 9, 2026. New Solo, Friends and Mixed runs use
+experience version 6. Saved older rooms retain their stored clocks and rules.
 
 ## Pattern and selections
 
@@ -27,14 +27,18 @@ Solo. Pattern generation, scoring and tile counts remain unchanged. Target/found
 counts are not exposed during play.
 
 Selections start a two-face vertical flip immediately, approximately 0.36s total.
-The result face appears only after validation; a late acknowledgement holds the
-edge instead of revealing an unvalidated answer. Correct tiles stay mint with
+The result face appears after validation. A pending tile shows a neutral outline
+and partial flip while the server reply is in transit. Correct tiles stay mint with
 **no checkmark, symbol or text**. Wrong tiles stay soft pink with an upright X.
 Each wrong tile shakes horizontally for 0.26s, up to 6pt, three restrained cycles,
 then returns exactly to its original position. Reduce Motion replaces movement
 with a brief opacity change. The grid itself never shakes. Distinct tiles remain
-responsive; selected/pending tiles cannot submit twice. Turn identifiers reset
-animation state for the next pattern.
+responsive. The client groups taps that arrive within 35 ms and sends an ordered
+prefix of the current turn's inputs. Up to four batches can be in flight. If a
+longer prefix arrives first, the shorter retry contributes no new tiles.
+The server scores each distinct tile once, in order, and stops accepting inputs
+when the turn is settled. Match, level and attempt identify the turn. V6 patterns
+are released to the participant only during their display phase.
 
 Every player begins with three hearts. Three distinct wrong selections spend one
 heart; duplicate taps spend none. Finding all required tiles completes the pattern.
@@ -42,29 +46,25 @@ There is no manual Retry for One Heart action in new play. A heart loss starts a
 fresh pattern at that level after the normal review. Zero hearts eliminates the
 player or ends Solo. Shared recall still allows 30s; Solo has no answer deadline.
 
-## Final selection and fixed review
+## Waiting and round transitions
 
-The backend records completion immediately. New v5 turns retain a final-board
-feedback window of 1.15s: full flip, optional shake, then approximately 0.5s to see
-the settled result. This is **separate from five seconds of results review**.
-`feedbackUntil` is persisted per player; shared `reveal.startsAt` waits for the last
-active player's window, and `reveal.nextAt = startsAt + 5000` for every outcome.
-Perfect completion, mistakes, heart loss and elimination all get the same review.
+Earlier finishers see player names and avatars, who is still playing, and the
+completion count for that round. Disconnected players keep their original answer
+deadline and are marked offline. Players eliminated in earlier rounds and
+players who forfeited do not count toward the round barrier.
 
-The native board keeps its identity through the accepted last tile, so the flip
-is not replaced by results halfway through. Pending local taps receive a short
-presentation hold for delayed acknowledgements without advancing server state.
-Restored snapshots do not replay sounds or shakes. Earlier finishers wait normally;
-all surviving players advance from the shared deadline. Spectators never block.
-Final overall match results remain visible until an explicit action.
+When all eligible players settle, one three-second countdown starts on the
+server. The last tile's 1.15-second feedback window runs during the countdown.
+The board stays mounted for the flip and shake, with a short local hold for a
+late acknowledgment. Mistakes, heart loss and progression appear alongside the
+countdown. At its deadline the next pattern starts its fade. If a heart was lost,
+survivors retry the level together. A final turn keeps tile feedback before
+opening separate match results. Solo uses the same three-second pacing between
+patterns. Earlier v5 rooms retain the separate fixed five-second review.
 
-Shared results show avatars, names, completion, mistakes, hearts lost/remaining and
-elimination. If everyone cleared, the next level begins after 1s preparation;
-otherwise survivors retry the level together. Solo uses the same five-second
-review after settled feedback, with shorter preparation. Solo stays unlimited;
-standalone shared safety limits remain five minutes/level 30. Mixed keeps its
-45s play window and completes any pending review before advancing. Later mini-games
-restore eligibility; placement normalization is unchanged.
+Solo stays unlimited. Standalone Friends play keeps its five-minute and level 30
+limits. Mixed Battle keeps its bounded 45-second stage and resets eligibility
+for following mini-games. Placement and scoring are unchanged.
 
 ## Sound effects
 
@@ -85,7 +85,7 @@ listening checks; Simulator compilation cannot certify those hardware behaviors.
 
 ## Compatibility and verification
 
-New clients create/join with capability 5. New rooms reject older clients with an
+New clients create/join with capability 6. New rooms reject older clients with an
 update message. Older saved rooms retain independent/v3 fixed/v4 adaptive timing,
 old engines and legacy retry API compatibility. Current clients can resume them;
 create a new run/room to use all new behavior. Profiles, avatars, credentials,

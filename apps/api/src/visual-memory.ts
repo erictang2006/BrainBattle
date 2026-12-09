@@ -5,6 +5,7 @@ import { visualMemoryPattern, visualMemoryRules, visualMemoryScore } from '@brai
 export type MemoryState = {
   patternVersion?: 2;
   polished?: boolean;
+  quickTransitions?: boolean;
   patternFade?: boolean;
   refined?: boolean;
   shared?: boolean;
@@ -40,11 +41,12 @@ function newTurn(player: MemoryPlayerView, startsAt: number, fade = false) {
   delete player.feedbackUntil;
   player.score = visualMemoryScore(player.level, 0, player.totalMistakes);
 }
-export function startMemory(ids: string[], now: number, solo: boolean, shared = false, refined = false, polished = false): MemoryState {
+export function startMemory(ids: string[], now: number, solo: boolean, shared = false, refined = false, polished = false, quickTransitions = false): MemoryState {
   const startsAt = now + (solo || refined ? 1000 : 4000);
   const state: MemoryState = {
     patternVersion: 2,
     polished,
+    ...(quickTransitions ? { quickTransitions } : {}),
     // Persist the opt-in so already-running rooms retain their original clocks.
     patternFade: refined,
     refined,
@@ -91,7 +93,7 @@ export function advanceMemory(state: MemoryState, now: number) {
         p.attempt = 1;
       } else p.attempt++;
       // Schedule from delivery time, so a delayed scheduler never skips a fresh pattern.
-      newTurn(p, now + 250, state.patternFade === true);
+      newTurn(p, now + (state.quickTransitions ? 0 : 250), state.patternFade === true);
     }
     if (p.phase === 'prepare' && now >= p.startsAt) p.phase = 'display';
     if (p.phase === 'display' && now >= p.displayUntil) p.phase = 'recall';
@@ -114,7 +116,8 @@ function settleFeedback(state: MemoryState, p: MemoryPlayerView, now: number) {
   if (!state.polished) return;
   // Full flip + optional shake + 0.5s settled board, separate from the review.
   p.feedbackUntil = now + 1150;
-  if (!state.shared && p.phase !== 'finished') p.nextAt = p.feedbackUntil + 5000;
+  if (!state.shared && p.phase !== 'finished')
+    p.nextAt = state.quickTransitions ? now + 3000 : p.feedbackUntil + 5000;
 }
 export function tapMemory(state: MemoryState, playerId: string, tile: number, now: number) {
   const p = state.players.find((p) => p.playerId === playerId)!;
@@ -157,6 +160,11 @@ export function retryMemory(state: MemoryState, playerId: string, now: number) {
 export function memoryView(state: MemoryState): MemoryView {
   return {
     polished: state.polished,
+    quickTransitions: state.quickTransitions,
+    ...(state.quickTransitions && state.baseline ? {
+      eligible: state.baseline.filter(b => b.eligible &&
+        state.players.find(p => p.playerId === b.playerId)?.finishReason !== 'left').map(b => b.playerId),
+    } : {}),
     refined: state.refined,
     shared: state.shared,
     level: state.level,
@@ -168,7 +176,8 @@ export function memoryView(state: MemoryState): MemoryView {
       ...p,
       // Only sent to the owner by LiveService.forPlayer. Never send seeds or future patterns.
       highlighted:
-        p.phase === 'prepare' || p.phase === 'display' || (!state.polished && !state.shared && p.phase === 'lifeLost')
+        (p.phase === 'prepare' && !state.quickTransitions) || p.phase === 'display' ||
+          (!state.polished && !state.shared && p.phase === 'lifeLost')
           ? patternFor(state, p)
           : undefined,
     })),
@@ -199,7 +208,9 @@ function advanceSharedMemory(s: MemoryState, now: number): boolean {
     // A heart loss retries this shared level for everyone; no player moves ahead.
     if (alive.every(p => p.phase === 'cleared')) { s.level!++; s.attempt = 1; }
     else s.attempt = (s.attempt ?? 1) + 1;
-    sharedTurn(s, now + (s.refined ? 1000 : 3000));
+    sharedTurn(s, now + (s.quickTransitions ? 0 : s.refined ? 1000 : 3000));
+    if (s.quickTransitions)
+      for (const p of alive) p.phase = 'display';
     return false;
   }
   for (const p of s.players) {
@@ -218,9 +229,13 @@ function advanceSharedMemory(s: MemoryState, now: number): boolean {
   const mistakeEvent = eligible.some(p => p.totalMistakes > s.baseline!.find(b=>b.playerId===p.playerId)!.mistakes);
   const reviewMs = s.polished || !s.refined ? 5000 : heartEvent ? 6000 : mistakeEvent ? 4000 : 2000;
   const startsAt = s.polished ? Math.max(now, ...eligible.map(p => p.feedbackUntil ?? now)) : now;
+  const final = s.players.filter(p => p.phase !== 'finished').length <= 1 ||
+    now >= s.endsAt! || s.level! >= 30;
   s.reveal = {
-    ...(s.polished ? { startsAt } : {}),
-    level: s.level!, attempt: s.attempt!, nextAt: startsAt + reviewMs,
+    ...(s.polished ? { startsAt: s.quickTransitions ? now : startsAt } : {}),
+    ...(s.quickTransitions && final ? { final: true } : {}),
+    level: s.level!, attempt: s.attempt!,
+    nextAt: s.quickTransitions ? (final ? startsAt : now + 3000) : startsAt + reviewMs,
     players: s.players.map(p => {
       const before = s.baseline!.find(b => b.playerId === p.playerId)!;
       return { playerId: p.playerId, completed: p.phase === 'cleared',

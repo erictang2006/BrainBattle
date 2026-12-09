@@ -76,7 +76,7 @@ The checked-in Xcode project needs no generator installation. After adding or re
 python3 apps/ios/scripts/generate-project.py
 ```
 
-The script generates a conventional project and shared scheme with app, unit-test, and UI-test targets. Icon assets are already checked in; `swift apps/ios/scripts/generate-icon.swift` can regenerate the original native SF Symbols artwork on macOS.
+The script generates a conventional project and shared scheme with app, unit-test, and UI-test targets. Icon assets are already checked in; `swift apps/ios/scripts/generate-icon.swift` can regenerate the original Brain Battle cube app icon on macOS.
 
 ## Run on an iPhone
 
@@ -87,7 +87,7 @@ The script generates a conventional project and shared scheme with app, unit-tes
 5. Native room/challenge codes require only the API. If also testing the optional web app, set `WEB_ORIGIN` to its reachable origin, use that web origin in Debug settings for legacy links, and bind Next.js to `0.0.0.0` for other devices.
 6. Allow the app's local-network permission when prompted. Build and run using the iPhone destination in Xcode.
 
-The app uses `NSAllowsLocalNetworking` for development connections; it does not globally disable App Transport Security. Release configuration accepts only HTTPS origins and has no editable development-server screen. For remote testing or TestFlight, use the hosted HTTPS API. A web deployment is optional; native codes do not depend on it.
+The Debug plist includes the LAN usage description and local-network ATS allowance. The Release plist omits both and uses the platform ATS defaults. Release configuration accepts only HTTPS origins and has no editable development-server screen. For remote testing or TestFlight, use the hosted HTTPS API. A web deployment is optional; native codes do not depend on it.
 
 ## Native authentication contract
 

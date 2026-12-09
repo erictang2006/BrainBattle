@@ -20,7 +20,8 @@ import {
 } from 'lucide-react';
 import type { MatchView, RoundView } from '@brain/shared';
 import { ANSWER_MS, DISPLAY_MS } from '@brain/shared';
-import { api, browserDeletion, ensureSession } from '../../../lib/api';
+import { allocateMatch, api, browserDeletion, ensureSession } from '../../../lib/api';
+import { PlayerSafety } from '../../../components/player-safety';
 import { Header, Footer } from '../../../components/shell';
 import { gameRenderers } from '../../../components/game-stage';
 
@@ -237,6 +238,9 @@ export default function MatchPage() {
             <Box size={17} /> 5 rounds · Spatial reasoning
           </span>
         </div>
+        {match.opponent && !match.opponent.matchAlias && (
+          <PlayerSafety targetId={match.opponent.id} contextId={match.id} />
+        )}
         {error && (
           <div className="error-banner" role="alert">
             {error}
@@ -330,7 +334,7 @@ export default function MatchPage() {
                   onClick={async () => {
                     setBusy(true);
                     try {
-                      const next = await api<MatchView>(`/matches/${id}/rematch`, 'POST');
+                      const next = await allocateMatch<MatchView>(`/matches/${id}/rematch`);
                       router.push(`/match/${next.id}`);
                       setFocused(null);
                     } catch (e) {

@@ -1,6 +1,8 @@
 # Brain Battle production release runbook
 
-December 8, 2026. Guest account deletion is implemented in this workspace. Keep public submission on hold pending the signed-device and disposable hosted checks in this runbook and the readiness audit. The detailed provider settings are in the [hosted configuration checklist](SECURITY_RELEASE.md).
+Use the [final release checklist](FINAL_RELEASE_CHECKLIST.md) to record ownership, verification evidence and approvals for the public launch.
+
+December 9, 2026. Guest account deletion and native release preparation are implemented in this workspace. Keep public submission on hold pending the signed-device and disposable hosted checks in this runbook and the readiness audit. The detailed provider settings are in the [hosted configuration checklist](SECURITY_RELEASE.md).
 
 ## P0 · Release blockers
 
@@ -11,17 +13,18 @@ December 8, 2026. Guest account deletion is implemented in this workspace. Keep 
 
 ## Completed locally
 
+- The December 9 native release-preparation candidate passed 212 backend tests and eight Chrome scenarios. TypeScript and the production build passed. npm audit and the redacted working-source secret scan returned zero findings. Standalone Swift checks covered guest restore and offline retry. The signed iOS and hosted gates remain open.
 - The independent security fixes remain in the candidate, including membership checks, per-player socket authorization, answer handling, patched dependencies, private database grants, strict PostgreSQL TLS, and bounded authentication operations.
 - New anonymous provider accounts share a limit across web and native of 12 per immediate peer and 45 per API instance per minute. The quota applies before calling Supabase. Existing authenticated restores bypass the signup quota. Provider signup `429` remains `429` with a `Retry-After` header. Room allocations also have a pool of 60 per API instance per minute, in addition to the existing 15 per guest and 20 join requests per guest.
 - Once per minute, housekeeping can close up to 50 unwatched lobbies past their existing expiry and unwatched legacy live rounds that have been idle for 24 hours while waiting for an untimed answer. The hot scheduler skips those unwatched untimed rounds. Watched rooms, existing solo progress, results, profiles, and locked answers are preserved. Socket presence is removed at disconnect and old offline tracking ages out. Closing a room keeps its database record.
 - Permanent instructions are in [AGENTS.md](../AGENTS.md). The [workflow](../.github/workflows/security.yml) uses read-only permissions, scans the checked-out source and available change range with Gitleaks redaction, runs `npm audit` at high severity, typechecks, and tests authorization, rate limiting, persistence, and migrations. GitHub still needs to run it against the reviewed commit.
-- The final backend suite passed 172 tests across 20 files. TypeScript checks passed. The working-source secret scan and current npm advisory scan reported zero findings. The workflow YAML parsed locally.
+- The initial security audit backend suite passed 172 tests across 20 files. TypeScript checks passed. The working-source secret scan and current npm advisory scan reported zero findings. The workflow YAML parsed locally.
 - The unchanged native source from GitHub `03414f8` passed three Simulator integrations against the updated API. They covered Counting Boxes session restore, disconnect and same-round completion, plus a Visual Memory duel and three-person party. Actual installed TestFlight build numbers and hosted compatibility still need the dashboard and device check below.
 - Disposable PostgreSQL 17 rejected untrusted and wrong-host certificates, applied all eight migrations, preserved an existing 0004 profile and scored attempt on upgrade, and enforced private-table denials for the simulated Supabase roles. An encrypted production backup was not created. The local custom-format archive did restore the original profile, score and journal into a second disposable database.
 
 ## Pending migration inventory
 
-The repository includes 0001–0009. Run this **read-only** in **Supabase → SQL Editor → New query** on the intended project. Expected after deployment is one row per version from 1 through 9. If the table is missing or the list has unexpected gaps, resolve the database target and migration history before starting the new API.
+The repository includes 0001–0011. Run this **read-only** in **Supabase → SQL Editor → New query** on the intended project. Expected after deployment is one row per version from 1 through 11. If the table is missing or the list has unexpected gaps, resolve the database target and migration history before starting the new API.
 
 ```sql
 select version, applied_at from public.brain_migrations order by version;
@@ -38,6 +41,8 @@ select version, applied_at from public.brain_migrations order by version;
 | `0007_running_room_index.sql` | Adds a partial index on running rooms. |
 | `0008_room_housekeeping_index.sql` | Adds a partial index for bounded housekeeping. The migration itself deletes or updates no rows. |
 | `0009_guest_deletions.sql` | Adds the private deletion ledger, an alias marker on profiles, and host/guest indexes. Applying the migration does not delete player data. |
+| `0010_guest_safety.sql` | Adds private moderation and signup retry tables plus a room membership index. |
+| `0011_room_deadlines_and_allocations.sql` | Adds indexed room deadlines and private retry records for idempotent allocations. |
 
 The actual unapplied list is the difference between that journal and the repository inventory. Startup applies missing migrations transactionally. PostgreSQL index builds and schema changes can wait on locks, so verify migration time on staging and use a quiet deployment window.
 
@@ -70,7 +75,7 @@ Expect HTTP `200` for the first 12 and `429` with `Retry-After` for the last, pr
 ### Backup and restore rehearsal
 
 1. Check **Supabase → Database → Backups**. Record the latest available restore point and coverage. Prefer a built-in backup already included on the plan. On plans without a suitable downloadable backup, take an encrypted logical copy of the app tables. Keep it outside Git and shared folders. The logical dump below leaves Supabase Auth identities, Storage and provider settings in the original project. A project recovery that restores Supabase Auth must also reconcile deleted Auth users before opening traffic. For a disaster that loses the project, use a verified project-wide recovery plan. [Supabase backups](https://supabase.com/docs/guides/platform/backups)
-2. From a private operator machine, set `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE` from the **Connect** panel in the intended project. Use the verified direct or session pooler endpoint and CA. Use a `pg_dump` client compatible with the server version. At the password prompt, enter the database password locally. Do not put it in the command or in a shell export. Use separate shells for backup and restore.
+2. Use the journal and catalog in the [final release checklist](FINAL_RELEASE_CHECKLIST.md#read-only-production-sql) to match the dump table flags to the schema that actually exists. A pre-0010 deployment has no safety, enrollment or allocation retry tables. From a private operator machine, set `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE` from the **Connect** panel in the intended project. Use the verified direct or session pooler endpoint and CA. Use a `pg_dump` client compatible with the server version. At the password prompt, enter the database password locally. Do not put it in the command or in a shell export. Use separate shells for backup and restore.
 
 ```sh
 umask 077
@@ -81,7 +86,10 @@ backup="brain-battle-$(date -u +%Y%m%dT%H%M%SZ).dump"
 pg_dump --password --format=custom --strict-names --file="$backup" \
   --table=public.profiles --table=public.matches --table=public.rounds \
   --table=public.attempts --table=public.live_rooms --table=public.brain_migrations \
-  --table=public.guest_deletions
+  --table=public.guest_deletions --table=public.player_blocks --table=public.player_reports \
+  --table=public.guest_restrictions --table=public.moderation_actions --table=public.guest_enrollments \
+  --table=public.allocation_retries \
+  --exclude-table-data=public.guest_enrollments --exclude-table-data=public.allocation_retries
 pg_restore --list "$backup"
 shasum -a 256 "$backup"
 ```
@@ -91,8 +99,8 @@ shasum -a 256 "$backup"
 ### Deployment and rollback
 
 1. Keep production Auto-Deploy off. Test the exact Git commit on staging with the intended database role and CA. Save evidence of the journal, grants, Auth quota behavior, old-client restore, and smoke tests. Commit and push only the approved candidate. Recheck backups and the rollback artifact before release approval.
-2. Once production deployment is explicitly approved, deploy the API first using **Render → API service → Deploys → Manual Deploy → Deploy a specific commit**. Enter the reviewed SHA and click **Deploy Commit**. Wait for the service to show live. Use `curl --proto '=https' --max-time 60 -fsS https://brain-battle-api.onrender.com/api/health` and expect HTTP `200` with `{"ok":true,"auth":"supabase"}`. Confirm the exact commit in Deploys and versions 1–9 in the journal. Keep the existing cloud project, signing secret and mobile API hostname.
-3. Run the post-deploy smoke test. Defer distributing the new iOS build until these checks pass. Already installed clients can keep using their supported room contracts. Experience-v5 rooms require a v5-capable app. An older app should get an update message when it attempts to join one.
+2. Once production deployment is explicitly approved, deploy the API first using **Render → API service → Deploys → Manual Deploy → Deploy a specific commit**. Enter the reviewed SHA and click **Deploy Commit**. Wait for the service to show live. Use `curl --proto '=https' --max-time 60 -fsS https://brain-battle-api.onrender.com/api/health` and expect HTTP `200` with `{"ok":true,"auth":"supabase"}`. Confirm the exact commit in Deploys and versions 1–11 in the journal. Keep the existing cloud project, signing secret and mobile API hostname.
+3. Run the post-deploy smoke test. Defer distributing the new iOS build until these checks pass. Already installed clients can keep using their supported room contracts. A v7 room requires a v7-capable app. Earlier clients receive an update prompt when joining one.
 4. If the service will not start, check the logs for database TLS and role or migration errors before retrying. For a failed release with a compatible, deletion-aware recovery build, use **Render → API service → Deploys → previous successful deploy → Rollback → Rollback to this deploy** if the artifact remains available. Render can reuse the older deploy's environment variables and instance count. Verify the settings on the resulting deploy, then repeat health, guest restore and grant checks. Leave additive migration entries in place. Hold public rollout if the rollback would reintroduce security gaps.
 5. Old server releases do not understand all newly stored game types or rules. Before rolling back, check the shared database for room versions and formats newer than that artifact. If newer rooms or clients are in use, prefer a forward fix that preserves their data and state. Repair or restore production data only under separate approval after assessing data loss since the backup. Do not run down migrations or delete new rooms as a rollback shortcut. [Render rollbacks](https://render.com/docs/rollbacks)
 
@@ -177,7 +185,50 @@ having not exists (select 1 from public.guest_deletions where completed_at is nu
 ## P0-02 public privacy and support pages
 
 1. Review and approve the drafts against [the App Store privacy disclosures](APP_STORE_PRIVACY_DISCLOSURES.md). Confirm the privacy operator identity, intended audience, storefront obligations, provider protections, logging and retention, and the policy effective date. Verify a monitored public support mailbox and its handling for privacy, account ownership, abuse and security requests.
-2. On the approved **web** host, set `BRAIN_SUPPORT_EMAIL` and `BRAIN_PRIVACY_EFFECTIVE_DATE` (ISO calendar date) before building the existing `@brain/web` workspace with `npm run build -w @brain/web`. Publish the resulting Next.js app under the owner-approved HTTPS origin. These routes are statically rendered with build-time configuration. Rebuild to change the address or effective date. Keep the legal pages routable directly to the web app when the gameplay API is down. If gameplay is also hosted there, configure its existing API rewrite separately. The legal pages do not require an API URL, credentials, or a guest account.
+2. On the approved **web** host, set `BRAIN_SUPPORT_EMAIL` and `BRAIN_PRIVACY_EFFECTIVE_DATE` (ISO calendar date) before building the existing `@brain/web` workspace with `npm run build -w @brain/web`. Publish the resulting Next.js app under the owner-approved HTTPS origin. These routes are statically rendered with build-time configuration. Rebuild to change the address or effective date. Keep the legal pages routable directly to the web app when the gameplay API is down. If gameplay is also hosted there, configure its server-side API_URL to the approved backend. The legal pages do not require an API URL, credentials, or a guest account.
 3. Set the iOS Release build setting `BRAIN_LEGAL_ORIGIN` to that HTTPS origin. Keep the API origin and existing web invitation compatibility origin independently configured. For an xcconfig assignment use Xcode's existing slash convention, `https:/$()/` followed by the approved hostname. Inspect `BrainLegalOrigin` in the signed archive's Info.plist.
 4. On the signed device, open Privacy Policy, Terms of Use and Support and Contact before creating a guest and from Settings afterward. Verify URLs and browser behavior on a clean network and verify that the browser shows a recoverable offline state. Test an actual support message to the monitored inbox. Confirm the Privacy and Support URLs in an unsigned-in browser, including after interrupting access to the gameplay API.
 5. Once approved, use the public `/privacy` and `/support` URLs in App Store Connect. Review the archived privacy report against the proposed questionnaire and actual provider settings before submitting. Publication and App Store Connect edits require separate authorization.
+
+## P0-03 and P1-06 safety and session rollout
+
+- Migration `0010_guest_safety.sql` follows 0009 and adds blocks, reports, restrictions, operator actions and short-lived guest signup retry records. It adds one room membership index. Existing profiles, games and deletion records keep their data. Verify migration duration, private RLS and effective default denies for `anon`, `authenticated` and `PUBLIC` on the five new tables. The journal should contain 0001–0010 on the new release.
+- Deploy the API first on disposable staging, then build the website and iOS candidate. The old session POST contract still serves older clients. Current clients restore via GET and use a proof only during deliberate signup. Test the oldest signed TestFlight build against the new server. Older released binaries retain their own automatic-onboarding and recovery behavior until updated. Keep one API instance for presence and concurrent signup coordination. Keep the existing signing secret and provider settings. New operator connection settings belong only in authorized operator shells, as described in the [moderation runbook](MODERATION_RUNBOOK.md).
+- Stage real provider refresh with valid, expired and revoked access and application wrappers, provider throttling and temporary outages. Verify retry reuse after a dropped response, Secure cookie and Keychain handling, app upgrade/reinstall, websocket reconnect, account restriction, and signed device deletion while restricted. Confirm privacy pages work without signup, that a recovered identity keeps its history, and that Start Fresh requires explicit confirmation.
+- Signup stores a hashed proof and an encrypted session wrapper for up to ten minutes to recover lost responses, including after an API restart once persistence completes. Failed profile commits reuse the acquired provider session within the same process when the signup proof is retried. A provider success lost before the API receives or durably records it can still create an Auth-only orphan. Review aggregate Auth/profile discrepancies in isolated staging. Age or an absent profile alone is insufficient to delete a real account. Establish an approved reconciliation policy before any cleanup.
+- After restoring a backup, replay the authoritative deletion ledger as before and verify that safety records belonging to deleted guests do not return. Check restrictions and blocks against the recovery cutoff with the authorized operator. A pre-0010 server ignores the safety rules, so once moderation is live, roll back only to a safety-aware server or hold traffic for a forward fix. Billing, deployment and production configuration remain separately authorized.
+
+## Release hardening and recovery
+
+### Version and deployment order
+
+Use Node 24 in Render. The lockfile supports Node 22.12+, 24.x and 26 or later. Keep the API on one instance and preserve its HTTPS origin, database URL and signing secret for the environment. Required hosted configuration includes NODE_ENV=production, HOST=0.0.0.0, DATABASE_URL, SESSION_SECRET, WEB_ORIGIN, SUPABASE_URL, SUPABASE_ANON_KEY and the server-only SUPABASE_AUTH_ADMIN_KEY. Keep DATABASE_CA_FILE configured when the verified endpoint needs its own CA. [Hosted checks](SECURITY_RELEASE.md)
+
+On disposable staging, restore the fixture and reconcile the authoritative deletion ledger before opening traffic. Apply additive migration 0011 after 0010. Roll out the API first, then the optional web build and the v7 signed iOS candidate. Verify journal entries 1–11, private grants, /api/ready and the existing /api/health response. Use /api/ready for the Render readiness probe after staging verification. It makes a shared one-second database probe and returns only an availability boolean. /api/health retains its process and Auth-mode contract.
+
+The default startup still runs migrations with the existing database account. To separate roles, run npm run db:migrate with the TLS-verified database owner connection. Set DATABASE_MIGRATIONS=external on the API and switch DATABASE_URL to the runtime login only after the staged grant checks pass. Startup verifies journal read access and all required entries. Grant the runtime role schema USAGE, journal SELECT, and table/column operations needed by the API with policies explicitly scoped to that trusted role. Keep journal writes and schema creation/ownership with the migrator. Keep moderation-only actions and review out of routine operator access to production unless authorized. [Runtime privilege verification](SECURITY_RELEASE.md#runtime-role-and-indirect-access)
+
+Keep backups compatible with the queue column and allocation table schema. Allocation retry rows are transient. A full dump can exclude their data with --exclude-table-data=public.allocation_retries. A table-selected dump must include their schema. Follow the deletion reconciliation procedure before permitting traffic against an isolated restore. If a previously approved rollback build lacks the queue update logic, pause traffic and reseed live deadlines before moving forward again. Set next_wake_at to 0 for running rows and to expiresAt for lobby rows while quiesced. The next startup recomputes deadlines in batches. The rollback target must also honor account deletion and moderation. [Existing restore and rollback procedures](PRODUCTION_RUNBOOK.md#backup-and-restore-rehearsal)
+
+### Aging and retries
+
+The API accepts an Idempotency-Key UUIDv4 for live and async allocations and async rematches. It binds the key to the guest and operation for one hour and returns the existing resource on retry. The clients retain one pending allocation per configured origin or browser. Changing the operation is a new request. Legacy callers can omit the key. Live replay and game selection in persistent rooms still use their match-number fence and archive transaction.
+
+Expired async challenges cannot claim new seats or open new rounds. Started timed attempts settle from the stored deadlines when accessed. Started untimed attempts can still finish, and incomplete results remain in history. Expired public previews use a generic host name. Idle untimed live legacy rooms close under the existing inactivity rule. Saved match, round and score records remain available. The bounded cleanup removes only expired allocation retry records. A general history retention policy requires owner approval.
+
+### Incident and credential rotation
+
+1. Record the UTC time, exact deployed revision, endpoint class, sanitized error counts and the affected feature. Use readiness and aggregate scheduler logs to distinguish a provider, database or application failure. Stop rollout while failures or exposure are unresolved.
+2. If information was exposed, isolate the affected ingress or service and preserve a restricted copy of the minimum evidence needed. Remove credentials, cookies, invitation URLs, receipts and player evidence from tickets and exports. Confirm the affected log sinks and account for copies held by the providers.
+3. With owner authorization, rotate each affected secret at its source. Coordinate Render and Supabase changes before revoking an old database or provider credential. A SESSION_SECRET rotation invalidates existing device sessions, so plan the communication and lost-history support path. Preserve the authoritative deletion ledger and complete any pending hard deletions. Verify the new credentials only with synthetic staging guests before applying the approved change.
+4. Rehearse restore and rollback with the current deletion and moderation controls. Verify old credentials cannot resume, new guests can sign in, historical results and privacy settings survive, and readiness is stable. Record ownership and close the incident after the staging and production checks authorized for that incident.
+
+Use [local performance evidence and initial alert thresholds](PERFORMANCE_VERIFICATION.md) for the rollout plan.
+
+
+## iOS public submission sign-off
+
+- Record the archive identity and SDK, the exact release revision, the oldest supported signed TestFlight build and the signed-device evidence. The shared scheme archives Release, targeting iPhone and iOS 18. The checked-in build is 0.1.0 (2). Current Apple uploads require iOS 26 SDK or later. Use iOS 27 SDK or later from April 2027 and keep the iOS 18 deployment target. [iOS release checklist](IOS_RELEASE_CHECKLIST.md)
+- Before archiving, verify the approved HTTPS API and WSS and configure the owner-approved public legal HTTPS origin. Verify Release omits Debug LAN keys and Simulator entitlements. Compare Xcode’s archive privacy report, the approved public privacy policy and the App Store questionnaire. Provider and support data need owner sign-off. [Privacy worksheet](APP_STORE_PRIVACY_DISCLOSURES.md)
+- Confirm moderation operations and review access, including how Apple can run a room with two players, plus support inbox delivery. Confirm rights and age/export/privacy answers before selecting metadata and capturing final screenshots. [Review notes](APP_REVIEW_NOTES.md) · [Listing](APP_STORE_LISTING.md) · [Asset inventory](ASSET_LICENSE_INVENTORY.md)
+- Complete the signed-device and disposable hosted gates before requesting separate approval for production deployment, App Store Connect edits, upload or submission.

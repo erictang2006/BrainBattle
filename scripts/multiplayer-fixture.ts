@@ -46,7 +46,7 @@ async function peers(
     const joined = await fetch(`${base}/api/live/rooms/${code}/join`, {
       method: 'POST',
       headers: player.headers,
-      body: JSON.stringify({ experienceVersion: 5 }),
+      body: JSON.stringify({ experienceVersion: 7 }),
     });
     if (!joined.ok) throw new Error('Peer join failed: ' + joined.status + ' ' + await joined.text());
     const socket = io(base, { transports: ['websocket'], extraHeaders: player.headers });

@@ -78,6 +78,17 @@ final class VisualMemoryTests: XCTestCase {
     XCTAssertNil(object["score"])
     XCTAssertNil(object["lives"])
   }
+  func testTapBatchKeepsTheOrderedPrefixAndItsMatchIdentity() throws {
+    let command = MemoryCommand(matchNumber: 7, action: "memory-taps", level: 1, attempt: 2,
+      tiles: [8, 1, 4, 2])
+    let data = try JSONEncoder().encode(command)
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    XCTAssertEqual(object["tiles"] as? [Int], [8, 1, 4, 2])
+    XCTAssertEqual(object["matchNumber"] as? Int, 7)
+    XCTAssertEqual(object["attempt"] as? Int, 2)
+    XCTAssertNil(object["tile"])
+    XCTAssertNil(object["highlighted"])
+  }
   private func fadingPlayer(phase: String = "prepare") throws -> MemoryPlayer {
     let object: [String: Any] = [
       "playerId":"you", "level":1, "attempt":1, "lives":3,

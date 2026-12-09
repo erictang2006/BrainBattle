@@ -136,9 +136,10 @@ export function submitBoxes(
     submittedAnswer: answer,
   });
 }
-export function boxesRound(s: BoxSurvival, now: number): NonNullable<LiveSnapshot['round']> {
+export function boxesRound(s: BoxSurvival, now: number, gateDisplay = false): NonNullable<LiveSnapshot['round']> {
   const settled = s.finished || s.nextAt !== undefined || (s.rulesVersion === 8 && s.reviewUntil !== undefined);
-  const generated = game(s).generate(s.seed, s.level);
+  const visible = now < s.displayUntil && (!gateDisplay || now >= s.startsAt);
+  const generated = visible || settled ? game(s).generate(s.seed, s.level) : undefined;
   return {
     number: s.level,
     startsAt: s.startsAt,
@@ -146,11 +147,11 @@ export function boxesRound(s: BoxSurvival, now: number): NonNullable<LiveSnapsho
     deadline: s.deadline,
     rules: game(s).rules(s.level),
     submitted: s.results.map((r) => r.playerId),
-    puzzle: now < s.displayUntil ? generated.puzzle : undefined,
+    puzzle: visible ? generated?.puzzle : undefined,
     ...(settled
       ? {
           results: s.results,
-          reveal: { puzzle: generated.puzzle, correctAnswer: generated.answer },
+          reveal: { puzzle: generated!.puzzle, correctAnswer: generated!.answer },
           winners: s.results.filter((r) => r.correct).map((r) => r.playerId),
         }
       : {}),

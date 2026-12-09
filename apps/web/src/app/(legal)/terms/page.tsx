@@ -16,8 +16,8 @@ export default function TermsPage() {
         <li>Do not spam invitations or join rooms to disrupt games. Keep invitations and credentials private.</li>
       </ul>
       <h2>Reporting and restrictions</h2>
-      <p>Use <Link href="/support" prefetch={false}>Support and Contact</Link> to report conduct or a security concern. Describe what happened and when, without including credentials or invite codes.</p>
-      <p>Brain Battle validates display-name length and characters, checks room membership and limits disruptive request volume. These technical checks do not filter objectionable names. In-app reporting, player blocking and automated content moderation are not currently offered. Access may be restricted in response to abuse.</p>
+      <p>Use Report Player from a game or its results to report conduct. Use <Link href="/support" prefetch={false}>Support and Contact</Link> for additional help or a security concern. Describe what happened and when, without including credentials or invite codes.</p>
+      <p>Brain Battle filters certain objectionable names and offers player blocking and private reports. Blocks apply to future games and can take you out of shared active play. A reviewer may reset names or restrict accounts after reviewing evidence. Report counts do not decide restrictions. Use the support contact to request a review of a restriction.</p>
       <h2>Guest accounts</h2>
       <p>See the <Link href="/privacy" prefetch={false}>Privacy Policy</Link> for information about data and account deletion.</p>
     </>

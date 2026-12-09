@@ -76,6 +76,10 @@ import XCTest
       app.activate()
       app.terminate()
       app.launch()
+      let resume = app.buttons["resumeLiveRoom"]
+      XCTAssertTrue(resume.waitForExistence(timeout: 15))
+      reveal(resume, app: app)
+      resume.tap()
       for _ in 0..<3 {
         XCTAssertTrue(app.buttons["memoryRetry"].waitForExistence(timeout: 20))
         reveal(app.buttons["memoryRetry"], app: app)
@@ -220,7 +224,8 @@ import XCTest
     } else if localReveal {
       XCTFail("The final Counting Boxes reveal must precede results.")
     }
-    try require(app.buttons["Back to Home"].waitForExistence(timeout: 12))
+    try require(app.buttons["leaveLiveRoom"].waitForExistence(timeout: 12))
+    XCTAssertTrue(app.buttons["leaveLiveRoom"].isHittable)
     let attachment = XCTAttachment(screenshot: app.screenshot())
     attachment.name = "Native live final result"
     attachment.lifetime = .keepAlways

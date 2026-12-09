@@ -18,6 +18,10 @@ export const memoryRetryInput = z
     attempt: z.number().int().min(1).max(100),
   })
   .strict();
+export const memoryTapsInput = memoryTapInput.omit({ tile: true, action: true }).extend({
+  action: z.literal('memory-taps'),
+  tiles: z.array(z.number().int().min(0).max(63)).min(1).max(64),
+}).strict();
 export type MemoryPhase = 'prepare' | 'display' | 'recall' | 'cleared' | 'lifeLost' | 'finished';
 export type MemoryPlayerView = {
   completedLevel?: number;
@@ -47,6 +51,7 @@ export type MemoryPlayerView = {
 };
 export type MemoryReveal = {
   startsAt?: number;
+  final?: boolean;
   level: number;
   attempt: number;
   nextAt: number;
@@ -54,6 +59,8 @@ export type MemoryReveal = {
 };
 export type MemoryView = {
   polished?: boolean;
+  quickTransitions?: boolean;
+  eligible?: string[];
   refined?: boolean;
   shared?: boolean;
   level?: number;

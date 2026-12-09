@@ -23,9 +23,10 @@ import {
 } from 'lucide-react';
 import type { MatchSummary, MatchView, Profile } from '@brain/shared';
 import { Header, Footer } from '../components/shell';
+import { BlockedPlayers } from '../components/player-safety';
 import { LegalLinks } from '../components/legal-links';
 import { CubeArt } from '../components/cubes';
-import { api, browserDeletion, ensureSession, finishBrowserDeletion, recordBrowserDeletion, type BrowserDeletion } from '../lib/api';
+import { allocateMatch, api, browserDeletion, createGuest, ensureSession, finishBrowserDeletion, recordBrowserDeletion, RequestError, resetGuestSession, type BrowserDeletion } from '../lib/api';
 
 export default function Home() {
   const router = useRouter();
@@ -39,10 +40,11 @@ export default function Home() {
   const [deleted, setDeleted] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDeletion, setConfirmDeletion] = useState(false);
+  const [recovery, setRecovery] = useState<string>();
   const deletionRequest = useRef(false);
   async function connect(startFresh = false) {
     try {
-      const p = await ensureSession(startFresh);
+      const p = await (startFresh ? createGuest() : ensureSession());
       const deletion = browserDeletion();
       if (deletion.pending || deletion.deleted) return;
       setProfile(p);
@@ -51,8 +53,12 @@ export default function Home() {
       if (browserDeletion().pending || browserDeletion().deleted) return;
       setRecent(history);
       setDeleted(false);
+      setRecovery(undefined);
       setError('');
     } catch (e) {
+      if (e instanceof RequestError && ['guest_terminal', 'guest_restricted'].includes(e.code ?? ''))
+        setRecovery(e.code);
+      if (e instanceof RequestError && e.code === 'guest_missing' && !startFresh) return;
       setError((e as Error).message);
     }
   }
@@ -101,14 +107,15 @@ export default function Home() {
     return () => window.removeEventListener('storage', onStorage);
   }, []);
   async function create(mode: 'challenge' | 'solo') {
-    if (busy || pending || deleted) return;
+    if (busy || pending || deleted || recovery) return;
     setBusy(true);
     setError('');
     try {
-      if (!profile) setProfile(await ensureSession());
-      const match = await api<MatchView>('/matches', 'POST', { mode });
+      if (!profile) setProfile(await createGuest());
+      const match = await allocateMatch<MatchView>('/matches', { mode });
       router.push(`/match/${match.id}`);
     } catch (e) {
+      if (e instanceof RequestError && ['guest_terminal', 'guest_restricted'].includes(e.code ?? '')) setRecovery(e.code);
       setError((e as Error).message);
       setBusy(false);
     }
@@ -134,6 +141,34 @@ export default function Home() {
               try { await connect(true); } finally { setBusy(false); }
             }}>Create Guest Profile</button>
           </div>
+        )}
+        {!profile && !pending && !deleted && !recovery && (
+          <section aria-label="Guest account">
+            <p>Creating a guest saves your profile and gameplay history online.</p>
+            <LegalLinks label="Before creating a guest account" />
+            <button className="button" disabled={busy} onClick={async () => {
+              setBusy(true);
+              try { await connect(true); } finally { setBusy(false); }
+            }}>Create Guest Profile</button>
+          </section>
+        )}
+        {recovery && !pending && !deleted && (
+          <section aria-label="Guest account recovery">
+            <p>Use your original browser to retry. Support can help with access and deletion requests.</p>
+            <LegalLinks label="Guest account help" />
+            {recovery === 'guest_terminal' && <button className="button" onClick={async () => {
+              if (!window.confirm('Starting fresh may permanently remove access to your previous guest history. Continue?')) return;
+              try { await resetGuestSession(); setRecovery(undefined); setError(''); }
+              catch (problem) { setError((problem as Error).message); }
+            }}>Start Fresh</button>}
+            {recovery === 'guest_restricted' && <button className="button" onClick={async () => {
+              if (!window.confirm('Permanently delete your guest account and its history?')) return;
+              try {
+                const { id } = await api<{ id: string }>('/profile/identity');
+                await checkDeletion(await recordBrowserDeletion(id));
+              } catch (problem) { setError((problem as Error).message); }
+            }}>Delete Account</button>}
+          </section>
         )}
         <section className="hero">
           <div className="hero-copy">
@@ -212,7 +247,7 @@ export default function Home() {
                 <Swords size={24} />
               </span>
               <span className="mode-kicker">
-                IN THE MOMENT <span className="coming-pill">COMING SOON</span>
+                <span className="coming-pill">ON IPHONE</span>
               </span>
               <h3>Live Battle</h3>
               <p>
@@ -316,7 +351,6 @@ export default function Home() {
               <span className="eyebrow muted">TINY CHALLENGES. BIG SATISFACTION.</span>
               <h2>Meet your brain’s new playground.</h2>
             </div>
-            <span className="games-count">01 AVAILABLE / 03 IN THE MAKING</span>
           </div>
           <div className="games-grid">
             <button className="game-tile" onClick={() => create('solo')} disabled={busy}>
@@ -335,27 +369,27 @@ export default function Home() {
             <div className="game-tile upcoming">
               <span className="game-tile-art reaction-mini">
                 <Zap size={58} strokeWidth={1.3} />
-                <span className="game-live-badge">COMING SOON</span>
+                <span className="game-live-badge">ON IPHONE</span>
               </span>
               <span className="game-tile-info">
                 <span>
                   <strong>Reaction Time</strong>
                   <small>Speed · Reflexes</small>
                 </span>
-                <Clock3 size={17} />
+
               </span>
             </div>
             <div className="game-tile upcoming">
               <span className="game-tile-art sequence-mini">
                 <Grid3X3 size={58} strokeWidth={1.3} />
-                <span className="game-live-badge">COMING SOON</span>
+                <span className="game-live-badge">ON IPHONE</span>
               </span>
               <span className="game-tile-info">
                 <span>
-                  <strong>Sequence Memory</strong>
+                  <strong>Visual Memory</strong>
                   <small>Memory · Focus</small>
                 </span>
-                <Clock3 size={17} />
+
               </span>
             </div>
           </div>
@@ -363,7 +397,7 @@ export default function Home() {
         <div className="friendly-note">
           <span className="note-icon">✳</span>
           <p>
-            A sharper mind is great.
+            A quick game with a friend.
             <br />
             <strong>Bragging rights are a nice bonus.</strong>
           </p>
@@ -397,10 +431,9 @@ export default function Home() {
                 <span className="mode-icon">
                   <Swords size={26} />
                 </span>
-                <h2 id="modal-title">Good things take a little thinking.</h2>
+                <h2 id="modal-title">Play live on iPhone</h2>
                 <p>
-                  Live rooms for 2–8 players are coming next. For now, send a friend a five-round
-                  Counting Boxes challenge and play on your own schedules.
+                  Live rooms for 2–8 players are available in Brain Battle for iPhone. On the web, send a friend a five-round Counting Boxes challenge and play on your own schedules.
                 </p>
                 <button
                   className="button button-dark"
@@ -450,6 +483,7 @@ export default function Home() {
                 </button>
               </form>
               <LegalLinks label="Guest profile legal links" />
+              <BlockedPlayers />
               {confirmDeletion ? (
                 <section aria-label="Confirm account deletion">
                   <p>Your guest profile, solo history and saved answers will be deleted. Shared results may remain under an anonymous label so friends can keep their scores. This cannot be undone.</p>

@@ -73,6 +73,9 @@ for target in targets:
             s.update({"TEST_HOST": "$(BUILT_PRODUCTS_DIR)/BrainBattle.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/BrainBattle", "BUNDLE_LOADER": "$(TEST_HOST)", "LD_RUNPATH_SEARCH_PATHS": "$(inherited) @executable_path/Frameworks @loader_path/Frameworks"})
         else: s.update({"TEST_TARGET_NAME": "BrainBattle"})
         s.update(preserved_settings.get(uid(f"config:{target}:{config}"), {}))
+        if is_app:
+            plist = "Info-Debug.plist" if config == "Debug" else "Info.plist"
+            s["INFOPLIST_FILE"] = f"BrainBattle/Resources/{plist}"
         config_file = add("configfile:" + config, f'{{ isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Configuration/{config}.xcconfig"; sourceTree = SOURCE_ROOT; }}')
         configurations.append(add(f"config:{target}:{config}", f"{{ isa = XCBuildConfiguration; baseConfigurationReference = {config_file}; buildSettings = {settings(s)}; name = {config}; }}"))
     config_list = add("configs:" + target, f"{{ isa = XCConfigurationList; buildConfigurations = {refs(configurations)}; defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}")

@@ -128,14 +128,14 @@ import XCTest
       let ack=try await sa.ask("room:command",Command(code:room.code,command:.init(action:"start")))
       if format == "counting-boxes" {
         let round=try XCTUnwrap(ack.state?.round);XCTAssertNotNil(ack.state?.survival)
+        try await wait { stateA?.round?.puzzle != nil }
+        let answer = try XCTUnwrap(stateA?.round?.puzzle?.cubes.count)
         try await Task.sleep(for:.seconds(max(0,(round.displayUntil-Date().timeIntervalSince1970*1000+100)/1000)))
-        let answer=try XCTUnwrap(round.puzzle?.cubes.count)
         _ = try await sa.ask("room:command",Command(code:room.code,command:.init(action:"submit",round:1,answer:answer,submissionId:UUID().uuidString)))
         XCTAssertNil(stateA?.round?.reveal)
         _ = try await sb.ask("room:command",Command(code:room.code,command:.init(action:"submit",round:1,answer:0,submissionId:UUID().uuidString)))
       } else {
-        let player=try XCTUnwrap(ack.state?.numberMemory?.players.first{$0.playerId==pa.id})
-        try await Task.sleep(for:.seconds(max(0,(player.displayUntil-Date().timeIntervalSince1970*1000+100)/1000)))
+        try await wait { stateA?.numberMemory?.players.first { $0.playerId == pa.id }?.phase == "recall" }
         for socket in [sa,sb] { _ = try await socket.ask("room:command",NumberEnvelope(code:room.code,command:NumberMemoryCommand(matchNumber:1,level:1,answer:"0",submissionId:UUID().uuidString))) }
         try await wait{stateA?.numberMemory?.reveal != nil}
         XCTAssertEqual(stateA?.numberMemory?.reveal?.players.count,2)
@@ -156,7 +156,7 @@ import XCTest
 
     }
   }
-  func testPolishedMemoryDuelPreservesFinalFeedbackAndSharedReview() async throws {
+  func testMemoryDuelPreservesFinalFeedbackDuringTheSharedCountdown() async throws {
     let url=URL(string:"http://127.0.0.1:4024")!
     let clients=[APIClient(baseURL:url,credentials:MemoryCredentials()),APIClient(baseURL:url,credentials:MemoryCredentials())]
     let a=try await clients[0].session(),b=try await clients[1].session(),ids=[a.id,b.id]
@@ -175,22 +175,25 @@ import XCTest
     for socket in sockets {_ = try await socket.ask("room:command",Command(code:room.code,command:.init(action:"ready",ready:true)))}
     let start=try await sockets[0].ask("room:command",Command(code:room.code,command:.init(action:"start")))
     let first=try XCTUnwrap(start.state?.memory?.players.first{$0.playerId == a.id})
-    let pattern=try XCTUnwrap(first.highlighted)
-    XCTAssertEqual(start.state?.memory?.polished,true)
+    XCTAssertNil(first.highlighted)
+    XCTAssertEqual(start.state?.memory?.quickTransitions,true)
+    try await wait { states[0]?.memory?.players.first { $0.playerId == a.id }?.highlighted != nil }
+    let pattern = try XCTUnwrap(states[0]?.memory?.players.first { $0.playerId == a.id }?.highlighted)
     try await wait{states[1]?.memory != nil}
     XCTAssertEqual(states[1]?.memory?.players.first{$0.playerId == b.id}?.displayUntil,first.displayUntil)
     try await Task.sleep(for:.seconds(max(0,(first.displayUntil-Date().timeIntervalSince1970*1000+100)/1000)))
     struct Tap:Encodable {let code:String;let command:MemoryCommand}
     for i in 0..<2 {
-      for tile in pattern {_ = try await sockets[i].ask("room:command",Tap(code:room.code,command:MemoryCommand(matchNumber:1,action:"memory-tap",level:1,attempt:1,tile:tile)))}
+      _ = try await sockets[i].ask("room:command", Tap(code: room.code,
+        command: MemoryCommand(matchNumber: 1, action: "memory-taps", level: 1, attempt: 1, tiles: pattern)))
       if i==0 {XCTAssertNil(states[0]?.memory?.reveal)}
     }
     try await wait{states[0]?.memory?.reveal != nil && states[1]?.memory?.reveal != nil}
     let reveal=try XCTUnwrap(states[0]?.memory?.reveal),reviewStart=try XCTUnwrap(reveal.startsAt)
-    XCTAssertEqual(reveal.nextAt-reviewStart,5000)
+    XCTAssertEqual(reveal.nextAt-reviewStart,3000)
     XCTAssertEqual(states[0]?.memory?.players.first{$0.playerId == b.id}?.phase,"cleared")
     XCTAssertEqual(states[1]?.memory?.reveal?.startsAt,reviewStart)
-    XCTAssertGreaterThan(reviewStart-Date().timeIntervalSince1970*1000,500)
+    XCTAssertEqual(states[0]?.memory?.players.first { $0.playerId == b.id }?.feedbackUntil, reviewStart + 1150)
     try await wait{states.allSatisfy{$0?.memory?.players.first?.level == 2}}
     XCTAssertEqual(states[0]?.memory?.players.map(\.startsAt),states[1]?.memory?.players.map(\.startsAt))
     for i in 0..<2 {XCTAssertEqual(states[i]?.memory?.players.first{$0.playerId == ids[i]}?.lives,3)}

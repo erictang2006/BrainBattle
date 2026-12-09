@@ -11,8 +11,8 @@ rooms rather than automatically entering an old async run.
 Friends opens Create/Join directly. Creation immediately reserves a six-character
 code for an eight-person room. The host opens Choose a Game using the same Games cards; selection updates the shared lobby and resets readiness. Two
 players can start, and more may join before Start without recreating the room.
-The updated client creates `experienceVersion: 5` rooms. Old rooms retain their
-saved rules and capacity; older clients receive an update message for v5 rooms.
+The updated client creates `experienceVersion: 7` rooms. Old rooms retain their
+saved rules and capacity; older clients receive an update message for v7 rooms.
 
 ### Start the backend and run the app
 
@@ -44,9 +44,9 @@ New live rooms use common round barriers. Counting Boxes/Number Memory use
 elimination; Visual Memory uses synchronized levels and independent hearts;
 Reaction Time schedules shared future green transitions; Odd One Out keeps its
 shared five rounds. Mixed Battle keeps five bounded stages with equal placement
-points. A v5 host can rematch in the same room and change games; prior results are
+points. A host can rematch in the same room and change games; prior results are
 archived transactionally. Commands carry a match number to reject old-game retries.
-Standalone Counting Boxes v8 waits for survivor Ready after its full instructional reveal, then a shared 3s countdown; Solo uses Next Level. Mixed stays automatic. Visual Memory v5 keeps final tile feedback before a fixed 5s review, with silent pattern fades and local sound effects. Number/Reaction/Odd retain their adaptive automatic pacing. Final results persist. Copy contains only the code; Share Invite uses a short native message.
+Standalone Counting Boxes v8 waits for survivor Ready after its full instructional reveal, then a shared 3s countdown; Solo uses Next Level. Mixed stays automatic. Visual Memory v6 keeps final tile feedback during one synchronized 3s countdown, with silent pattern fades and local sound effects. Number Memory v6 gets a bounded delivery allowance. v7 also releases Counting Boxes geometry and shared Reaction Time cues at the server boundary. Odd One Out retains its existing pacing. Final results persist. Copy contains only the code; Share Invite uses a short native message.
 See [multiplayer rules and verification](MULTIPLAYER_POLISH.md).
 
 ## Reuse the existing design system
@@ -55,7 +55,7 @@ All paths below are relative to `apps/ios/BrainBattle/`.
 
 | Component | Source | Use |
 | --- | --- | --- |
-| `BattleTheme` | `Design/Theme.swift` | Adaptive backgrounds, text, pastel accents, border and primary button colors. |
+| `BattleTheme` | `Design/Theme.swift` | Social Rivalry and Game Night palettes, typography, artwork styling, card and navigation tokens. |
 | `BattleButtonStyle` | `Design/Theme.swift` | Primary action; `secondary: true` for outlined secondary actions. Includes disabled/pressed states. |
 | `ErrorNotice`, `PlayerAvatar` | `Design/Theme.swift` | Wrapping errors and consistent custom player avatars. |
 | `GameArtwork`, `GameSelectionRow` | `Views/GameSelectionView.swift` | Recognizable artwork and consistent selectable game cards. |
@@ -64,7 +64,9 @@ All paths below are relative to `apps/ios/BrainBattle/`.
 | `BattleActivityRow` | `Views/BattleHistoryView.swift` | Consistent history and resume navigation. |
 | `BrainBattleTabBar` | `Design/SocialComponents.swift` | Existing Home, Games, Friends and Profile navigation. |
 
-Use `paper` for the screen, `surface` for neutral cards, `ink` for primary text and `muted` for supporting text. Use peach, lavender and blue sparingly. Use `primaryButton` rather than adaptive `ink` as the background of a white-label primary button. Avoid hard-coded white surfaces that break dark appearance.
+Read `@Environment(\.battleTheme)` inside SwiftUI views. Use `paper` for the screen, `surface` for neutral cards, `ink` for primary text and `muted` for supporting text. Use `BattleButtonStyle` for primary actions and `battleCard` for themed cards. Use `gameColor` and `gameInk` together on game cards.
+
+Settings → Appearance stores the theme on the device. Use the environment for game chrome, with shared stimulus colors and geometry for timed boards. `BattleTheme.puzzle` supplies the existing palette where a stimulus used theme colors. Keep the timing, rendering, player state, and multiplayer commands independent of Appearance.
 
 Existing layouts generally use 20–24 points of screen padding, 12–24 points between groups, and 18–24 point corner radii. Prefer semantic rounded fonts and short labels. Keep explanatory copy to a useful sentence; detailed scoring rules belong in the game's guide. Use native SF Symbols or appropriate artwork without adding decorative clutter.
 

@@ -9,24 +9,30 @@ struct NumberMemoryPlayer: Decodable, Identifiable, Sendable {
   let phase: String
   let startsAt: Double
   let displayUntil: Double
+  var deliveryAllowanceMs: Double? = nil
   let answerDeadline: Double?
   let nextAt: Double?
   let number: String?
   let submittedAnswer: String?
   let correctNumber: String?
   let finishReason: String?
-  func phase(at now: Double) -> String {
+  var memorizationDuration: Double { displayUntil - startsAt - (deliveryAllowanceMs ?? 0) }
+  func presentationDeadline(receivedAt: Double) -> Double {
+    min(displayUntil, max(startsAt, receivedAt) + memorizationDuration)
+  }
+  func phase(at now: Double, visibleUntil: Double? = nil) -> String {
     if phase == "prepare" || phase == "display" {
+      if deliveryAllowanceMs != nil, phase == "prepare" { return "prepare" }
       if now < startsAt { return "prepare" }
-      if now < displayUntil { return "display" }
+      if now < (visibleUntil ?? displayUntil) { return "display" }
       if let answerDeadline, now >= answerDeadline { return "waiting" }
       return "recall"
     }
     if phase == "recall", let answerDeadline, now >= answerDeadline { return "waiting" }
     return phase
   }
-  func canSubmit(at now: Double, endsAt: Double?) -> Bool {
-    phase(at: now) == "recall" && (endsAt.map { now < $0 } ?? true)
+  func canSubmit(at now: Double, endsAt: Double?, visibleUntil: Double? = nil) -> Bool {
+    phase(at: now, visibleUntil: visibleUntil) == "recall" && (endsAt.map { now < $0 } ?? true)
   }
 }
 struct SharedNumberReveal: Decodable, Sendable {

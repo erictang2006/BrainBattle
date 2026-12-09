@@ -49,6 +49,7 @@ struct KeychainSessionStore: SessionStoring {
 
 struct KeychainError: LocalizedError {
   let status: OSStatus
+  var isCorrupted: Bool { status == errSecSuccess || status == errSecDecode }
   var errorDescription: String? {
     "The secure guest session could not be accessed (\(status)). Unlock your iPhone and try again."
   }

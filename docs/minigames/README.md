@@ -38,4 +38,4 @@ See also [project context](../../PROJECT_CONTEXT.md), the
 [TestFlight instructions](../../TESTFLIGHT.md). Older overview documents may
 describe earlier milestones; follow the current source for exact behavior.
 
-All five playable games also participate in live **Mixed Battle**. See the [mixed format and scoring guide](../../apps/ios/MULTIPLAYER_POLISH.md) for stage lengths, equally weighted placement points, transitions, recovery and testing. Current experience-v5 rooms use connected Counting Boxes with standalone survivor Ready, fixed Visual Memory reviews and 5s Mixed introductions; saved older formats retain their rules.
+All five playable games also participate in live **Mixed Battle**. See the [mixed format and scoring guide](../../apps/ios/MULTIPLAYER_POLISH.md) for stage lengths, equally weighted placement points, transitions, recovery and testing. Current experience-v7 rooms use connected Counting Boxes with standalone survivor Ready, a synchronized Visual Memory countdown and 5s Mixed introductions; saved older formats retain their rules.

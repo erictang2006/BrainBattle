@@ -53,6 +53,7 @@ struct MemoryPlayer: Decodable, Identifiable, Sendable {
 }
 struct MemoryReveal: Decodable, Sendable {
   var startsAt: Double? = nil
+  var final: Bool? = nil
   struct Result: Decodable, Identifiable, Sendable {
     var id: String { playerId }
     let playerId: String
@@ -69,6 +70,8 @@ struct MemoryReveal: Decodable, Sendable {
 }
 struct MemoryGame: Decodable, Sendable {
   var polished: Bool? = nil
+  var quickTransitions: Bool? = nil
+  var eligible: [String]? = nil
   var shared: Bool? = nil
   var refined: Bool? = nil
   var level: Int? = nil
@@ -99,4 +102,5 @@ struct MemoryCommand: Encodable, Sendable {
   let level: Int
   let attempt: Int
   var tile: Int? = nil
+  var tiles: [Int]? = nil
 }

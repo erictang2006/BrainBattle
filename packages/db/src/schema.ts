@@ -72,6 +72,7 @@ export const liveRooms = pgTable('live_rooms', {
   code: text('code').notNull().unique(),
   state: jsonb('state').notNull(),
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  nextWakeAt: bigint('next_wake_at', { mode: 'number' }).default(0),
 });
 
 export const guestDeletions = pgTable('guest_deletions', {
@@ -82,3 +83,50 @@ export const guestDeletions = pgTable('guest_deletions', {
   nextAttemptAt: bigint('next_attempt_at', { mode: 'number' }).notNull(),
   completedAt: bigint('completed_at', { mode: 'number' }),
 });
+
+export const playerBlocks = pgTable('player_blocks', {
+  blockerId: uuid('blocker_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  blockedId: uuid('blocked_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+}, (t) => [primaryKey({ columns: [t.blockerId, t.blockedId] })]);
+
+export const playerReports = pgTable('player_reports', {
+  id: uuid('id').primaryKey(),
+  reporterId: uuid('reporter_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  targetId: uuid('target_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  contextId: uuid('context_id').notNull(),
+  contextKind: text('context_kind').notNull(),
+  category: text('category').notNull(),
+  evidenceName: text('evidence_name'),
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  decision: text('decision'),
+});
+
+export const guestRestrictions = pgTable('guest_restrictions', {
+  guestId: uuid('guest_id').primaryKey().references(() => profiles.id, { onDelete: 'cascade' }),
+});
+
+export const moderationActions = pgTable('moderation_actions', {
+  id: uuid('id').primaryKey(),
+  targetId: uuid('target_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  reportId: uuid('report_id').references(() => playerReports.id, { onDelete: 'set null' }),
+  operatorLabel: text('operator_label').notNull(),
+  action: text('action').notNull(),
+  reason: text('reason').notNull(),
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+});
+
+export const guestEnrollments = pgTable('guest_enrollments', {
+  proofDigest: text('proof_digest').primaryKey(),
+  guestId: uuid('guest_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  sessionCiphertext: text('session_ciphertext').notNull(),
+  expiresAt: bigint('expires_at', { mode: 'number' }).notNull(),
+});
+
+export const allocationRetries = pgTable('allocation_retries', {
+  guestId: uuid('guest_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  requestKey: uuid('request_key').notNull(),
+  fingerprint: text('fingerprint').notNull(),
+  resource: text('resource').notNull(),
+  expiresAt: bigint('expires_at', { mode: 'number' }).notNull(),
+}, (t) => [primaryKey({ columns: [t.guestId, t.requestKey] })]);

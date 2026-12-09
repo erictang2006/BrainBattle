@@ -162,7 +162,7 @@ export function reactionRank(state: ReactionState, id: string) {
     ).length
   );
 }
-export function reactionView(state: ReactionState): ReactionView {
+export function reactionView(state: ReactionState, now = 0, remoteCue = false): ReactionView {
   const settled = state.shared && state.players.every(p => !p.active);
   const attempt = Math.min(...state.players.map(p => p.attempts.length));
   return {
@@ -190,9 +190,10 @@ export function reactionView(state: ReactionState): ReactionView {
         ? {
             attempt: p.active.attempt,
             token: p.active.token,
-            waitMs: p.active.waitMs,
-            greenAt: p.active.greenAt,
-            expiresAt: p.active.expiresAt,
+            ...(remoteCue && now < p.active.greenAt!
+              ? { remoteCue: true as const, waitMs: 0 }
+              : { waitMs: remoteCue ? 0 : p.active.waitMs, greenAt: p.active.greenAt,
+                  expiresAt: p.active.expiresAt, ...(remoteCue ? { remoteCue: true as const } : {}) }),
           }
         : undefined,
       nextAt: p.nextAt,

@@ -1,12 +1,13 @@
-import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import { inArray, sql } from 'drizzle-orm';
+import Fastify, { LogController, type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import { createClient } from '@supabase/supabase-js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import { Server } from 'socket.io';
+import { Server, type Socket } from 'socket.io';
 import { z } from 'zod';
-import { guestDigest, type Database } from '@brain/db';
+import { guestDigest, guestRestrictions, type Database } from '@brain/db';
 import {
   attemptInput,
   createMatchInput,
@@ -18,9 +19,13 @@ import {
   type ServerToClientEvents,
 } from '@brain/shared';
 import { AppError, GameService, requireActiveGuest } from './service.js';
+import { ModerationService, interactionInput, reportInput, requireGuest, restricted } from './moderation.js';
+import { acceptedDisplayName } from './display-names.js';
+import { pruneAllocationRetries } from './allocation-retries.js';
+import { GuestEnrollment } from './guest-enrollment.js';
 import { AccountDeletion } from './account-deletion.js';
 import { LiveService } from './live-service.js';
-import { liveCode, liveCommand, createLiveInput } from '@brain/shared/live';
+import { liveCode, liveCommand, createLiveInput, liveExperience } from '@brain/shared/live';
 import type { LiveAck } from '@brain/shared';
 
 type Options = {
@@ -112,13 +117,21 @@ export function validateAppConfiguration(options: Omit<Options, 'db'>) {
 export async function createApp(options: Options) {
   validateAppConfiguration(options);
   const app = Fastify({
-    logger: options.logger ? { serializers: { req: (req) => ({ method: req.method }) } } : false,
+    logger: options.logger ? { serializers: { req: (req) => ({ method: req.method }), err: () => ({ type: 'Error', message: 'Request failed', stack: '' }) } } : false,
+    logController: new LogController({ disableRequestLogging: true }),
+    requestIdHeader: false,
+    genReqId: () => randomUUID(),
     bodyLimit: 8192,
     requestTimeout: 15_000,
   });
   app.server.headersTimeout = 10_000;
+  app.addHook('onResponse', async (req, reply) => {
+    req.log.info({ method: req.method, status: reply.statusCode, elapsedMs: Math.round(reply.elapsedTime) }, 'HTTP response');
+  });
   const service = new GameService(options.db, options.origin, options.now);
   const live = new LiveService(options.db, options.now);
+  const moderation = new ModerationService(options.db, live, options.now);
+  const enrollment = new GuestEnrollment(options.db, service, options.secret, options.now);
   await app.register(cookie, { secret: options.secret });
   await app.register(rateLimit, { max: 180, timeWindow: '1 minute' });
   const handshakeBudget = minuteBudget(options.now);
@@ -126,6 +139,8 @@ export async function createApp(options: Options) {
   const gameplayBudget = minuteBudget(options.now);
   const admissionBudget = minuteBudget(options.now);
   const signupBudget = minuteBudget(options.now);
+  const moderationBudget = minuteBudget(options.now);
+  const joinBudget = minuteBudget(options.now);
   const now = options.now ?? Date.now;
   const limitAdmission = (id: string, action: 'create' | 'join') => {
     if (!admissionBudget(`${action}:${id}`, action === 'create' ? 15 : 20) ||
@@ -198,13 +213,54 @@ export async function createApp(options: Options) {
     accessChecks.set(key, check);
     return check;
   }
-  const refreshes = new Map<string, ReturnType<ReturnType<typeof authClient>['auth']['refreshSession']>>();
+  const refreshedCredential = z.object({
+    access_token: z.string().min(1),
+    refresh_token: z.string().min(1),
+    user: z.object({ id: z.uuid() }),
+  });
+  async function fetchProviderRefresh(refresh: string) {
+    // Use one bounded exchange. SDK-managed retries can keep a request alive
+    // beyond the native client's deadline during a provider outage.
+    try {
+      const response = await fetch(new URL('/auth/v1/token?grant_type=refresh_token', options.supabaseUrl!), {
+        method: 'POST',
+        headers: {
+          apikey: options.supabaseKey!,
+          Authorization: `Bearer ${options.supabaseKey!}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ refresh_token: refresh }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(4000),
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      if (response.ok) {
+        const parsed = refreshedCredential.safeParse(payload);
+        return parsed.success ? { session: parsed.data } : { temporary: true };
+      }
+      const rejection = z.object({ code: z.string().optional(), error_code: z.string().optional() }).safeParse(payload);
+      const code = rejection.success ? rejection.data.code ?? rejection.data.error_code : undefined;
+      const terminal = ['refresh_token_not_found', 'refresh_token_already_used', 'session_not_found',
+        'session_expired', 'user_not_found', 'user_banned', 'bad_jwt'].includes(code ?? '');
+      return { limited: response.status === 429, temporary: !terminal };
+    } catch { return { temporary: true }; }
+  }
+  type RefreshResult = Awaited<ReturnType<typeof fetchProviderRefresh>>;
+  const refreshes = new Map<string, Promise<RefreshResult>>();
+  const completedRefreshes = new Map<string, { result: RefreshResult; until: number }>();
   function refreshAccess(refresh: string) {
     const key = credentialKey(refresh);
+    const recent = completedRefreshes.get(key);
+    if (recent && recent.until > now()) return Promise.resolve(recent.result);
     const pending = refreshes.get(key);
     if (pending) return pending;
-    const result = providerCall(() => authClient().auth.refreshSession({ refresh_token: refresh }))
-      .finally(() => refreshes.delete(key));
+    const result = providerCall(() => fetchProviderRefresh(refresh)).then((value) => {
+      if (value.session) {
+        if (completedRefreshes.size >= 512) completedRefreshes.delete(completedRefreshes.keys().next().value!);
+        completedRefreshes.set(key, { result: value, until: now() + 5000 });
+      }
+      return value;
+    }).finally(() => refreshes.delete(key));
     refreshes.set(key, result);
     return result;
   }
@@ -227,10 +283,10 @@ export async function createApp(options: Options) {
       secure: options.production ?? false,
       sameSite: 'lax',
       signed: true,
-      maxAge: 60 * 60 * 24 * 30,
+      maxAge: 60 * 60 * 24 * (options.supabaseUrl ? 60 : 30),
     });
   };
-  const readSession = (req: FastifyRequest) => {
+  const readSession = (req: FastifyRequest, allowExpired = false) => {
     const native = isNative(req);
     const authorization = req.headers.authorization;
     if (native && authorization && !authorization.startsWith('Bearer ')) return null;
@@ -241,13 +297,12 @@ export async function createApp(options: Options) {
     try {
       const session = JSON.parse(unsigned.value) as Session;
       if (session.expiresAt !== undefined &&
-          (!Number.isFinite(session.expiresAt) || session.expiresAt <= (options.now ?? Date.now)()))
+          (!Number.isFinite(session.expiresAt) || (!allowExpired && session.expiresAt <= now())))
         return null;
       if (
         native &&
         (session.transport !== 'native' ||
-          !session.expiresAt ||
-          session.expiresAt <= (options.now ?? Date.now)())
+          !session.expiresAt)
       )
         return null;
       if (!native && session.transport === 'native') return null;
@@ -256,73 +311,82 @@ export async function createApp(options: Options) {
       return null;
     }
   };
+  const hasCredential = (req: FastifyRequest) => req.headers.authorization !== undefined || req.cookies['bb-session'] !== undefined;
+  async function createGuest(req: FastifyRequest, reply: FastifyReply): Promise<Session> {
+    if (!options.supabaseUrl) return { localId: randomUUID() };
+    if (!signupBudget(`peer:${req.ip}`, 12) || !signupBudget('instance', 45)) {
+      reply.header('Retry-After', String(Math.ceil((60_000 - now() % 60_000) / 1000)));
+      throw new AppError(429, 'Too many new guests. Please try again shortly.');
+    }
+    const { data, error } = await providerCall(() => authClient().auth.signInAnonymously());
+    if (error?.status === 429) {
+      reply.header('Retry-After', '60');
+      throw new AppError(429, 'Guest signup is temporarily limited. Try again later.');
+    }
+    if (error || !data.user || !data.session) throw new AppError(503, 'Guest sign-in is unavailable.');
+    return { guestId: data.user.id, access: data.session.access_token, refresh: data.session.refresh_token };
+  }
   async function identify(
     req: FastifyRequest,
     reply?: FastifyReply,
     create = false,
     rotate = true,
+    allowRestricted = false,
   ): Promise<string> {
-    const session = readSession(req);
+    const session = readSession(req, Boolean(reply && options.supabaseUrl));
     const enrolledId = sessionId(session);
-    if (enrolledId) await requireActiveGuest(options.db, enrolledId);
-    if (req.headers.authorization !== undefined && !session)
-      throw new AppError(401, 'Your native session is invalid or expired.');
-    if (options.supabaseUrl) {
-      if (session?.access) {
-        const id = await verifyAccess(session.access);
-        if (id) {
-          if (id !== enrolledId) await requireActiveGuest(options.db, id);
-          if (rotate && reply && session.expiresAt === undefined) writeSession(req, reply, { ...session, guestId: id });
-          return id;
-        }
-        if (session.refresh && reply) {
-          const { data: refreshed } = await refreshAccess(session.refresh);
-          if (refreshed.session && refreshed.user) {
-            await requireActiveGuest(options.db, refreshed.user.id);
-            if (rotate) writeSession(req, reply, {
-              guestId: refreshed.user.id,
-              access: refreshed.session.access_token,
-              refresh: refreshed.session.refresh_token,
-            });
-            return refreshed.user.id;
-          }
-        }
-        // Preserve the existing identity when the provider is unavailable. A transient
-        // refresh failure must not replace an established guest with a new account.
-        throw new AppError(401, 'Could not restore your guest session. Please retry.');
-      }
-      if (create && reply) {
-        // Count only new provider users. Restoring a guest does not consume signup capacity.
-        if (!signupBudget(`peer:${req.ip}`, 12) || !signupBudget('instance', 45)) {
-          reply.header('Retry-After', String(Math.ceil((60_000 - now() % 60_000) / 1000)));
-          throw new AppError(429, 'Too many new guests. Please try again shortly.');
-        }
-        const { data, error } = await providerCall(() => authClient().auth.signInAnonymously());
-        if (error?.status === 429) {
-          reply.header('Retry-After', '60');
-          throw new AppError(429, 'Guest signup is temporarily limited. Try again later.');
-        }
-        if (error || !data.user || !data.session)
-          throw new AppError(
-            503,
-            'Guest sign-in is unavailable. Check Supabase anonymous sign-ins.',
-          );
-        writeSession(req, reply, {
-          guestId: data.user.id,
-          access: data.session.access_token,
-          refresh: data.session.refresh_token,
-        });
-        return data.user.id;
-      }
-    } else {
-      if (session?.localId && z.uuid().safeParse(session.localId).success) return session.localId;
-      if (create && reply) {
-        const id = randomUUID();
-        writeSession(req, reply, { localId: id });
+    if (enrolledId) await requireGuest(options.db, enrolledId, allowRestricted);
+    if (hasCredential(req) && !session)
+      throw new AppError(401, 'Your guest session is invalid or expired.', 'guest_terminal');
+    if (options.supabaseUrl && session?.access) {
+      const expired = session.expiresAt !== undefined && session.expiresAt <= now();
+      const id = expired ? undefined : await verifyAccess(session.access);
+      if (id) {
+        if (id !== enrolledId) await requireGuest(options.db, id, allowRestricted);
+        if (rotate && reply && session.expiresAt === undefined) writeSession(req, reply, { ...session, guestId: id });
         return id;
       }
+      if (session.refresh && reply) {
+        const { session: refreshed, limited, temporary } = await refreshAccess(session.refresh);
+        if (refreshed && (!enrolledId || enrolledId === refreshed.user.id)) {
+          await requireGuest(options.db, refreshed.user.id, allowRestricted);
+          if (rotate) writeSession(req, reply, {
+            guestId: refreshed.user.id,
+            access: refreshed.access_token,
+            refresh: refreshed.refresh_token,
+          });
+          return refreshed.user.id;
+        }
+        if (limited) {
+          reply.header('Retry-After', '60');
+          throw new AppError(429, 'Guest sign-in is temporarily limited. Try again later.');
+        }
+        if (temporary)
+          throw new AppError(503, 'Guest sign-in is temporarily unavailable. Please retry.');
+      }
+      throw new AppError(401, 'This guest session could not be restored.', 'guest_terminal');
     }
-    throw new AppError(401, 'Your guest session has expired. Return home to sign in again.');
+    if (!options.supabaseUrl && session?.localId && z.uuid().safeParse(session.localId).success)
+      return session.localId;
+    if (!hasCredential(req) && create && reply) {
+      const fresh = await createGuest(req, reply);
+      const id = fresh.guestId ?? fresh.localId!;
+      await service.profile(id);
+      writeSession(req, reply, fresh);
+      return id;
+    }
+    throw new AppError(401, 'Create or restore a guest profile first.', 'guest_missing');
+  }
+  async function signIn(req: FastifyRequest, reply: FastifyReply) {
+    const { signupProof, name } = z.object({ signupProof: z.uuidv4().optional(), name: z.string().max(96).optional() })
+      .strict().parse(req.body ?? {});
+    if (!signupProof || hasCredential(req)) return service.profile(await identify(req, reply, true));
+    const safe = name === undefined ? undefined : acceptedDisplayName(name);
+    if (name !== undefined && !safe) throw new AppError(400, 'Choose a respectful display name using 2–24 characters.');
+    const result = await enrollment.start(signupProof, isNative(req) ? 'native' : 'web', () => createGuest(req, reply), safe);
+    await requireGuest(options.db, result.profile.id);
+    writeSession(req, reply, result.session);
+    return result.profile;
   }
   app.addHook('onRequest', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
@@ -346,7 +410,9 @@ export async function createApp(options: Options) {
     const status = typeof typed.statusCode === 'number' ? typed.statusCode : 500;
     if (status >= 500) app.log.error({ status }, 'Request failed');
     return reply.code(status).send({
-      error: status >= 500 ? 'The server could not complete this request.' : typed.message,
+      ...(error instanceof AppError && error.publicCode ? { code: error.publicCode } : {}),
+      error: status >= 500 ? 'The server could not complete this request.'
+        : error instanceof AppError ? error.message : 'Invalid request.',
     });
   });
   const io = new Server<ClientToServerEvents, ServerToClientEvents>(app.server, {
@@ -369,7 +435,11 @@ export async function createApp(options: Options) {
     for (const socketId of io.sockets.adapter.rooms.get(matchId) ?? []) {
       const client = io.sockets.sockets.get(socketId);
       if (!client) continue;
-      if (readSession(socketRequest(client.request))) client.emit('match:changed', { matchId });
+      if (readSession(socketRequest(client.request)))
+        void restricted(options.db, client.data.playerId).then((blocked) => {
+          if (blocked) client.disconnect(true);
+          else if (client.connected) client.emit('match:changed', { matchId });
+        }).catch(() => client.disconnect(true));
       else client.disconnect(true);
     }
   };
@@ -401,73 +471,99 @@ export async function createApp(options: Options) {
       next(new Error('Authentication required'));
     }
   });
-  // Schedule puzzle reveals at the server boundary, with a 500ms recovery sweep.
-  // Future puzzles stay private during preparation.
-  const numberTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let roomBroadcasts = 0;
+  let publication = 0;
   live.onChanged = (state) => {
-    const previous = numberTimers.get(state.code);
-    if (previous) clearTimeout(previous);
-    numberTimers.delete(state.code);
-    if (state.status === 'running' && (state.numberMemory || state.odd)) {
-      const boundaries =
-        state.numberMemory?.players.flatMap((p) => {
-          if (p.phase === 'prepare') return [p.startsAt];
-          if (p.phase === 'display') return [p.displayUntil];
-          if (p.phase === 'cleared' && p.nextAt !== undefined) return [p.nextAt];
-          if (p.phase === 'recall' && p.answerDeadline !== null) return [p.answerDeadline];
-          return [];
-        }) ?? [];
-      if (state.numberMemory?.endsAt != null) boundaries.push(state.numberMemory.endsAt);
-      if (state.odd) {
-        const odd = state.odd;
-        boundaries.push(odd.nextAt ?? (odd.puzzle ? odd.deadline : odd.startsAt));
-      }
-      const next = Math.min(...boundaries);
-      if (Number.isFinite(next)) {
-        const timer = setTimeout(
-          () => {
-            numberTimers.delete(state.code);
-            void live.tickRoom(state.code).catch(() => app.log.error('Scheduled room update failed'));
-          },
-          Math.max(1, next - (options.now ?? Date.now)()),
-        );
-        timer.unref();
-        numberTimers.set(state.code, timer);
-      }
-    }
+    const order = ++publication;
     const room = `live:${state.code}`;
+    const recipients: Socket<ClientToServerEvents, ServerToClientEvents>[] = [];
     for (const socketId of io.sockets.adapter.rooms.get(room) ?? []) {
       const client = io.sockets.sockets.get(socketId);
-      if (client) {
-        if (!readSession(socketRequest(client.request))) client.disconnect(true);
-        else if (!state.players.some((p) => p.id === client.data.playerId)) {
-          live.unwatch(state.code, client.data.playerId, socketId);
-          void client.leave(room);
-        }
-        else client.emit('room:state', live.forPlayer(state, client.data.playerId));
-      }
+      if (!client) continue;
+      if (!readSession(socketRequest(client.request))) client.disconnect(true);
+      else if (!live.canWatch(state, client.data.playerId)) {
+        live.unwatch(state.code, client.data.playerId, socketId);
+        client.data.roomVersions?.delete(room);
+        void client.leave(room);
+      } else recipients.push(client);
     }
+    if (!recipients.length) return;
+    const ids = [...new Set<string>(recipients.map(client => client.data.playerId))];
+    void options.db.select({ id: guestRestrictions.guestId }).from(guestRestrictions)
+      .where(inArray(guestRestrictions.guestId, ids)).then((rows) => {
+        const blocked = new Set(rows.map(row => row.id));
+        for (const client of recipients) {
+          if (blocked.has(client.data.playerId)) client.disconnect(true);
+          else if (client.connected && client.rooms.has(room)) {
+            const sent = client.data.roomVersions ??= new Map<string, { revision: number; order: number }>();
+            const last = sent.get(room);
+            if (last && (last.revision > state.revision ||
+                (last.revision === state.revision && last.order >= order))) continue;
+            sent.set(room, { revision: state.revision, order });
+            roomBroadcasts++;
+            client.emit('room:state', live.forPlayer(state, client.data.playerId));
+          }
+        }
+      }).catch(() => recipients.forEach(client => client.disconnect(true)));
   };
-  // One scheduler per API process. State and original deadlines survive process restarts.
+  // Fast wakeups for known deadlines and a bounded recovery poll for external writes/restarts.
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  let wakeAt = Infinity;
+  let requestedAt = Infinity;
   let ticking = false;
-  const ticker = setInterval(async () => {
-    if (ticking) return;
+  let closing = false;
+  let nextReportAt = now() + 60_000;
+  let passes = 0, processed = 0, peakLagMs = 0, peakPassMs = 0;
+  function arm(at: number) {
+    if (closing || (wakeTimer && at >= wakeAt)) return;
+    if (wakeTimer) clearTimeout(wakeTimer);
+    wakeAt = at;
+    wakeTimer = setTimeout(runScheduler, Math.max(15, at - now()));
+    wakeTimer.unref();
+  }
+  async function runScheduler() {
+    wakeTimer = undefined;
+    wakeAt = Infinity;
     ticking = true;
+    requestedAt = Infinity;
+    const started = performance.now();
     try {
-      await live.tick();
+      const batch = await live.tick();
+      passes++;
+      processed += batch.processed;
+      if (batch.failed) app.log.warn({ failed: batch.failed }, 'Room scheduler deferred failed updates');
+      peakLagMs = Math.max(peakLagMs, batch.lagMs);
+      peakPassMs = Math.max(peakPassMs, performance.now() - started);
+      if (now() >= nextReportAt) {
+        app.log.info({ passes, processed, peakLagMs, peakPassMs: Math.round(peakPassMs), roomBroadcasts }, 'Room scheduler');
+        passes = processed = peakLagMs = peakPassMs = roomBroadcasts = 0;
+        nextReportAt = now() + 60_000;
+      }
     } catch {
       app.log.error('Live room update failed');
+      requestedAt = Infinity;
     } finally {
       ticking = false;
+      arm(Math.min(requestedAt, now() + 500));
     }
-  }, 500);
-  ticker.unref();
+  }
+  live.onWake = (at) => {
+    if (ticking) requestedAt = Math.min(requestedAt, at);
+    else arm(at);
+  };
+  arm(now());
   let retryingDeletions = false;
   const deletionTimer = setInterval(async () => {
     if (retryingDeletions) return;
     retryingDeletions = true;
     try {
       await deletion.retryPending();
+      await enrollment.prune();
+      await pruneAllocationRetries(options.db, now());
+      for (const [key, verified] of verifiedAccess)
+        if (verified.until <= now()) verifiedAccess.delete(key);
+      for (const [key, recent] of completedRefreshes)
+        if (recent.until <= now()) completedRefreshes.delete(key);
     } catch {
       app.log.error('Account deletion retry failed');
     } finally {
@@ -476,10 +572,10 @@ export async function createApp(options: Options) {
   }, 15_000);
   deletionTimer.unref();
   app.addHook('onClose', async () => {
-    clearInterval(ticker);
+    closing = true;
+    if (wakeTimer) clearTimeout(wakeTimer);
     clearInterval(deletionTimer);
-    for (const timer of numberTimers.values()) clearTimeout(timer);
-    numberTimers.clear();
+
   });
   io.on('connection', (socket) => {
     const request = socketRequest(socket.request);
@@ -597,10 +693,11 @@ export async function createApp(options: Options) {
   app.addHook('preClose', async () => {
     await new Promise<void>((resolve) => io.close(() => resolve()));
   });
+  const allocationKey = (req: FastifyRequest) => z.uuidv4().optional().parse(req.headers['idempotency-key']);
   const createRoom = async (req: FastifyRequest, reply: FastifyReply, input: Parameters<LiveService['create']>[1]) => {
     const id = await identify(req, reply);
     limitAdmission(id, 'create');
-    return live.create(id, input);
+    return live.create(id, input, allocationKey(req));
   };
   app.post('/api/live/rooms', async (req, reply) => {
     const input = createLiveInput.parse(req.body ?? {});
@@ -610,7 +707,7 @@ export async function createApp(options: Options) {
     live.boxesHistory(await identify(req, reply)),
   );
   app.post('/api/counting-boxes/solo', async (req, reply) => {
-    const input = z.object({ experienceVersion: z.union([z.literal(3),z.literal(4),z.literal(5)]).optional() }).strict().parse(req.body ?? {});
+    const input = z.object({ experienceVersion: z.union([z.literal(3),z.literal(4),z.literal(5),z.literal(7)]).optional() }).strict().parse(req.body ?? {});
     return createRoom(req, reply, {
       format: 'counting-boxes', solo: true, experienceVersion: input.experienceVersion ?? 2,
     });
@@ -642,11 +739,10 @@ export async function createApp(options: Options) {
     live.reactionHistory(await identify(req, reply)),
   );
   app.post('/api/number-memory/solo', async (req, reply) => {
-    z.object({})
-      .strict()
-      .parse(req.body ?? {});
+    const input = z.object({ experienceVersion: z.union([z.literal(6), z.literal(7)]).optional() }).strict().parse(req.body ?? {});
     return createRoom(req, reply, {
       format: 'number-memory',
+      experienceVersion: input.experienceVersion,
       solo: true,
       capacity: 1,
       roundCount: 1,
@@ -656,7 +752,7 @@ export async function createApp(options: Options) {
     live.numberHistory(await identify(req, reply)),
   );
   app.post('/api/visual-memory/solo', async (req, reply) => {
-    const input = z.object({experienceVersion:z.union([z.literal(4),z.literal(5)]).optional()}).strict().parse(req.body ?? {});
+    const input = z.object({experienceVersion:z.union([z.literal(4),z.literal(5),z.literal(6),z.literal(7)]).optional()}).strict().parse(req.body ?? {});
     return createRoom(req, reply, {
       format: 'visual-memory',
       experienceVersion: input.experienceVersion,
@@ -681,20 +777,38 @@ export async function createApp(options: Options) {
   );
   app.post<{ Params: { code: string } }>('/api/live/rooms/:code/join', async (req, reply) => {
     const input = z
-      .object({ experienceVersion: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]).optional() })
+      .object({ experienceVersion: liveExperience.optional() })
       .strict()
       .parse(req.body ?? {});
     const id = await identify(req, reply);
     limitAdmission(id, 'join');
-    return live.join(
-      liveCode.parse(req.params.code),
-      id,
-      input.experienceVersion ?? 0,
-    );
+    if (!joinBudget(`peer:${req.ip}`, 120) || !joinBudget('instance', 240))
+      throw new AppError(429, 'Too many room requests. Try again in a minute.');
+    try {
+      return await live.join(liveCode.parse(req.params.code), id, input.experienceVersion ?? 0);
+    } catch (error) {
+      // Older clients retain their existing room errors and upgrade prompt.
+      if ((input.experienceVersion ?? 0) >= 7 && error instanceof AppError &&
+          [403, 404, 409, 410].includes(error.statusCode))
+        throw new AppError(404, 'This room is unavailable. Check the code with your host.');
+      throw error;
+    }
   });
   app.get<{ Params: { code: string } }>('/api/live/rooms/:code', async (req, reply) =>
     live.view(liveCode.parse(req.params.code), await identify(req, reply)),
   );
+  let databaseProbe: Promise<boolean> | undefined;
+  app.get('/api/ready', async (_req, reply) => {
+    databaseProbe ??= options.db.execute(sql`select 1 from live_rooms limit 1`)
+      .then(() => true, () => false).finally(() => { databaseProbe = undefined; });
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const ready = await Promise.race([databaseProbe,
+      new Promise<boolean>(resolve => { timeout = setTimeout(() => resolve(false), 1000); }),
+    ]);
+    if (timeout) clearTimeout(timeout);
+    if (!ready) reply.code(503);
+    return { ok: ready };
+  });
   app.get('/api/health', async () => ({
     ok: true,
     auth: options.supabaseUrl ? 'supabase' : 'local-development',
@@ -702,15 +816,55 @@ export async function createApp(options: Options) {
   app.post(
     '/api/session',
     { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
-    async (req, reply) => service.profile(await identify(req, reply, true)),
+    signIn,
   );
   // Native clients retain this signed credential in Keychain and send Bearer auth.
   // Existing web clients continue to use the unchanged HttpOnly cookie contract.
   app.post(
     '/api/native/session',
     { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
-    async (req, reply) => service.profile(await identify(req, reply, true)),
+    signIn,
   );
+  app.get('/api/session', async (req, reply) => service.profile(await identify(req, reply)));
+  app.get('/api/native/session', async (req, reply) => service.profile(await identify(req, reply)));
+  app.post('/api/session/end', async (req, reply) => {
+    if (isNative(req)) throw new AppError(400, 'Use your device to end this session.');
+    try {
+      await identify(req, reply, false, false);
+      throw new AppError(409, 'Your account can still be restored.');
+    } catch (error) {
+      if (!(error instanceof AppError) || !['guest_terminal', 'guest_missing'].includes(error.publicCode ?? '')) throw error;
+    }
+    reply.clearCookie('bb-session', { path: '/', httpOnly: true, secure: options.production ?? false, sameSite: 'lax' });
+    return { ended: true };
+  });
+  const safetyBudget = (id: string) => {
+    if (!moderationBudget(id, 20)) throw new AppError(429, 'Too many safety requests. Try again in a minute.');
+  };
+  app.get('/api/safety/blocks', async (req, reply) => moderation.blocks(await identify(req, reply)));
+  app.post('/api/safety/reports', async (req, reply) => {
+    const id = await identify(req, reply);
+    safetyBudget(id);
+    return moderation.report(id, reportInput.parse(req.body));
+  });
+  app.post('/api/safety/blocks', async (req, reply) => {
+    const id = await identify(req, reply);
+    safetyBudget(id);
+    const result = await moderation.block(id, interactionInput.parse(req.body));
+    for (const socket of io.sockets.sockets.values())
+      if (socket.data.playerId === id && result.rooms.some((code) => socket.rooms.has(`live:${code}`))) socket.disconnect(true);
+    for (const code of result.rooms)
+      void live.publishScrubbedRoom(code).catch(() => app.log.error('Could not publish updated room'));
+    return { blocked: true, exitedRooms: result.rooms };
+  });
+  app.delete<{ Params: { id: string } }>('/api/safety/blocks/:id', async (req, reply) => {
+    const id = await identify(req, reply);
+    safetyBudget(id);
+    return moderation.unblock(id, z.uuid().parse(req.params.id));
+  });
+  app.get('/api/profile/identity', async (req, reply) => ({
+    id: await identify(req, reply, false, true, true),
+  }));
   app.get('/api/profile/summary', async (req, reply) =>
     service.profileSummary(await identify(req, reply)),
   );
@@ -725,13 +879,15 @@ export async function createApp(options: Options) {
     let id = sessionId(readSession(req));
     if (!entry && id) entry = await deletion.revokedSession(id);
     if (!entry) {
-      id = await identify(req, reply, false, false);
+      id = await identify(req, reply, false, false, true);
       const result = await deletion.begin(id, receipt);
       entry = result.entry;
       for (const socket of io.sockets.sockets.values())
         if (socket.data.playerId === id) socket.disconnect(true);
       for (const [key, access] of verifiedAccess)
         if (access.id === id) verifiedAccess.delete(key);
+      for (const [key, recent] of completedRefreshes)
+        if (recent.result.session?.user.id === id) completedRefreshes.delete(key);
       live.forgetGuestPresence(id);
       // A slow or disconnected opponent can refresh the committed state independently.
       for (const code of result.rooms)
@@ -748,7 +904,7 @@ export async function createApp(options: Options) {
     const id = await identify(req, reply);
     const input = createMatchInput.parse(req.body);
     limitAdmission(id, 'create');
-    return service.create(id, input.mode, input.rulesVersion, input.roundCount);
+    return service.create(id, input.mode, input.rulesVersion, input.roundCount, allocationKey(req));
   });
   app.get<{ Params: { id: string } }>('/api/matches/:id', async (req, reply) =>
     service.view(matchIdInput.parse(req.params.id), await identify(req, reply)),
@@ -783,10 +939,10 @@ export async function createApp(options: Options) {
   app.post<{ Params: { id: string } }>('/api/matches/:id/rematch', async (req, reply) => {
     const id = await identify(req, reply);
     limitAdmission(id, 'create');
-    return service.rematch(matchIdInput.parse(req.params.id), id);
+    return service.rematch(matchIdInput.parse(req.params.id), id, allocationKey(req));
   });
-  app.get<{ Params: { token: string } }>('/api/invitations/:token', async (req) =>
-    service.invitation(inviteInput.parse(req.params.token)),
+  app.get<{ Params: { token: string } }>('/api/invitations/:token', async (req, reply) =>
+    service.invitation(inviteInput.parse(req.params.token), hasCredential(req) ? await identify(req, reply) : undefined),
   );
   app.post<{ Params: { token: string } }>('/api/invitations/:token/claim', async (req, reply) => {
     const result = await service.claim(

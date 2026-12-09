@@ -22,6 +22,7 @@ export type NumberPlayerView = {
   phase: 'prepare' | 'display' | 'recall' | 'cleared' | 'finished';
   startsAt: number;
   displayUntil: number;
+  deliveryAllowanceMs?: number;
   answerDeadline: number | null;
   nextAt?: number;
   number?: string;

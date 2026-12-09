@@ -76,6 +76,7 @@ extension AppModel {
 }
 
 struct BattleActivityRow: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   let activity: BattleActivity
   var body: some View {
@@ -89,20 +90,21 @@ struct BattleActivityRow: View {
         VStack(alignment: .leading, spacing: 4) {
           Text(activity.title).font(.system(.subheadline, design: .rounded, weight: .bold))
           Text("\(activity.game.title) · \(activity.detail)")
-            .font(.caption).foregroundStyle(BattleTheme.muted)
-          Text(activity.date, style: .relative).font(.caption2).foregroundStyle(BattleTheme.muted)
+            .font(.caption).foregroundStyle(theme.muted)
+          Text(activity.date, style: .relative).font(.caption2).foregroundStyle(theme.muted)
         }.fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 0)
         if !activity.complete { Text(activity.resumable ? "Resume" : "View").font(.caption.bold()) }
-        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(BattleTheme.muted)
+        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(theme.muted)
       }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 19))
-        .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(BattleTheme.border) }
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 19))
+        .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(theme.border) }
     }.buttonStyle(.plain).accessibilityIdentifier("activity.\(activity.id)")
   }
 }
 
 struct BattleHistoryView: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   var body: some View {
     ScrollView {
@@ -128,7 +130,7 @@ struct BattleHistoryView: View {
           ErrorNotice(message: issue)
         }
       }.padding(22).frame(maxWidth: 560)
-    }.frame(maxWidth: .infinity).background(BattleTheme.paper)
+    }.frame(maxWidth: .infinity).background(theme.paper)
       .navigationTitle("Battle History").navigationBarTitleDisplayMode(.inline)
       .refreshable { await app.refreshHome() }
   }

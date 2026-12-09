@@ -32,6 +32,7 @@ enum AppRoute: Hashable {
   private let dismissalPreferences: UserDefaults
   private(set) var dismissedBattleIDs: Set<String> = []
   var resumableRoom: LiveSnapshot?
+  private(set) var resumableSoloRoom: LiveSnapshot?
   var selectedTab: BrainBattleTab = .home
   var extraActivities: [BattleActivity] = []
   var gameActivityIssue: String?
@@ -40,8 +41,12 @@ enum AppRoute: Hashable {
   var homeRefreshing = false
   var homeHistoryIssue: String?
   var loading = true
+  private var connecting = false
   var busy = false
   var needsOnboarding = true
+  var safetyNotice: String?
+  var invitationIssue: String?
+  private(set) var authIssue: String?
   private(set) var deletionPending = false
   private(set) var deletingAccount = false
   private(set) var deletionFinished = false
@@ -53,7 +58,8 @@ enum AppRoute: Hashable {
     didSet {
       if case .liveRoom(let code) = path.last {
         UserDefaults.standard.set(code, forKey: activeLiveKey)
-      } else {
+        resumableSoloRoom = nil
+      } else if resumableSoloRoom == nil {
         UserDefaults.standard.removeObject(forKey: activeLiveKey)
       }
       if case .match(let id) = path.last {
@@ -70,22 +76,35 @@ enum AppRoute: Hashable {
     "liveRoom.\(configuration.apiURL.absoluteString).\(profile?.id ?? "")"
   }
   func rememberRoom(_ room: LiveSnapshot) {
+    guard room.archived != true, room.mode != "solo",
+      room.players.contains(where: { $0.id == profile?.id && $0.departed != true }) else { return }
     UserDefaults.standard.set(room.code,forKey:savedFriendsRoomKey)
-    resumableRoom = ["lobby","running"].contains(room.status) && room.mode != "solo"
+    let canReturn = ["lobby","running"].contains(room.status)
+      || ((room.experienceVersion ?? 0) >= 6 && room.status == "completed")
+    resumableRoom = canReturn
       && room.players.contains(where:{$0.id == profile?.id && !$0.forfeited}) ? room : nil
   }
   func refreshActiveRoom() async {
     guard !deletionPending, let playerID = profile?.id else { return }
-    guard let code = UserDefaults.standard.string(forKey:savedFriendsRoomKey),LiveRoomCode.parse(code) != nil else {resumableRoom=nil;return}
-    do {
-      let room = try await APIClient(baseURL: configuration.apiURL).liveRoom(code: code)
-      if profile?.id == playerID, !deletionPending { rememberRoom(room) }
+    let origin = configuration.apiURL
+    let key = savedFriendsRoomKey
+    guard let code = UserDefaults.standard.string(forKey: key), LiveRoomCode.parse(code) != nil else {
+      resumableRoom = nil
+      return
     }
-    catch {
-      if profile?.id == playerID, !deletionPending,
-        let issue=error as? APIError,[403,404,410].contains(issue.status) {
-        resumableRoom=nil;UserDefaults.standard.removeObject(forKey:savedFriendsRoomKey)
+    do {
+      let room = try await APIClient(baseURL: origin).liveRoom(code: code)
+      if origin == configuration.apiURL, profile?.id == playerID, !deletionPending, authIssue == nil,
+        UserDefaults.standard.string(forKey: key) == code {
+        rememberRoom(room)
       }
+    } catch let issue as APIError where [403, 404, 409, 410].contains(issue.status) {
+      guard origin == configuration.apiURL, profile?.id == playerID, !deletionPending,
+        UserDefaults.standard.string(forKey: key) == code else { return }
+      resumableRoom = nil
+      UserDefaults.standard.removeObject(forKey: key)
+    } catch {
+      // Leave the saved room available for another refresh after a network interruption.
     }
   }
   private var lastMatchKey: String { "lastMatch.\(configuration.apiURL.absoluteString)" }
@@ -128,8 +147,13 @@ enum AppRoute: Hashable {
     dismissalPreferences.set(dismissedBattleIDs.sorted(), forKey: key)
   }
   func connect() async {
-    guard loading else { return }
-    defer { loading = false }
+    guard loading, !connecting else { return }
+    connecting = true
+    needsOnboarding = false
+    defer {
+      connecting = false
+      loading = false
+    }
     do {
       if let pending = try await deletionAPI.pendingDeletion() {
         deletionPending = true
@@ -137,36 +161,81 @@ enum AppRoute: Hashable {
         return
       }
       guard try await deletionAPI.hasGuestSession() else {
-        needsOnboarding = true
-        error = nil
+        if UserDefaults.standard.bool(forKey: onboardingKey) {
+          authIssue = "guest_terminal"
+          error = "This device no longer has your guest credential."
+        } else {
+          needsOnboarding = true
+          authIssue = nil
+          error = nil
+        }
         return
       }
-      needsOnboarding = !UserDefaults.standard.bool(forKey: onboardingKey)
-      profile = try await api.session()
-      recent = try await api.recentMatches()
+      let restored = try await api.restoreGuest()
+      guard !Task.isCancelled else { return }
+      profile = restored
+      UserDefaults.standard.set(true, forKey: onboardingKey)
+      authIssue = nil
       error = nil
-      if !needsOnboarding {
-        if let code = pendingLiveCode {
-          acceptLiveInvitation(code)
-        } else if let token = pendingInvitation {
-          path = [.invitation(token)]
-          pendingInvitation = nil
-        } else if let code = UserDefaults.standard.string(forKey: activeLiveKey),
-          LiveRoomCode.parse(code) != nil
-        {
-          path = [.liveRoom(code)]
-        }
+      loading = false
+      // Open Home as soon as the guest is verified. History loads from Home.
+      if let code = pendingLiveCode {
+        acceptLiveInvitation(code)
+      } else if let token = pendingInvitation {
+        path = [.invitation(token)]
+        pendingInvitation = nil
       }
-    } catch { self.error = error.localizedDescription }
+    } catch {
+      if !Task.isCancelled { showSessionError(error) }
+    }
   }
+
+  func refreshLastOpenRoom() async {
+    guard !deletionPending, authIssue == nil, let playerID = profile?.id, path.isEmpty else { return }
+    let origin = configuration.apiURL
+    let key = activeLiveKey
+    guard let code = UserDefaults.standard.string(forKey: key), LiveRoomCode.parse(code) != nil else {
+      resumableSoloRoom = nil
+      return
+    }
+    // The Friends refresh already validates the saved persistent room.
+    guard UserDefaults.standard.string(forKey: savedFriendsRoomKey) != code else { return }
+    do {
+      let state = try await APIClient(baseURL: origin).liveRoom(code: code)
+      guard !Task.isCancelled, !deletionPending, authIssue == nil, origin == configuration.apiURL,
+        profile?.id == playerID, path.isEmpty, pendingLiveCode == nil, pendingInvitation == nil,
+        UserDefaults.standard.string(forKey: key) == code
+      else { return }
+      if state.archived != true, ["lobby", "running"].contains(state.status),
+        state.players.contains(where: { $0.id == playerID && !$0.forfeited && $0.departed != true })
+      {
+        if state.mode == "solo" {
+          resumableSoloRoom = state
+        } else {
+          rememberRoom(state)
+        }
+      } else {
+        resumableSoloRoom = nil
+        UserDefaults.standard.removeObject(forKey: key)
+      }
+    } catch let problem as APIError where [403, 404, 409, 410].contains(problem.status) {
+      guard origin == configuration.apiURL, profile?.id == playerID, path.isEmpty,
+        UserDefaults.standard.string(forKey: key) == code else { return }
+      resumableSoloRoom = nil
+      UserDefaults.standard.removeObject(forKey: key)
+    } catch {
+      // A temporary interruption leaves the room available from Home.
+    }
+  }
+
   func onboard(name: String) async {
     let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !busy, !deletionPending, (2...24).contains(trimmed.count) else { return }
     busy = true
     defer { busy = false }
     do {
-      if profile == nil { profile = try await api.session() }
-      profile = try await api.rename(trimmed)
+      if profile == nil { profile = try await api.createGuest(name: trimmed) }
+      else { profile = try await api.rename(trimmed) }
       UserDefaults.standard.set(true, forKey: onboardingKey)
       needsOnboarding = false
       deletionFinished = false
@@ -177,14 +246,19 @@ enum AppRoute: Hashable {
         path = [.invitation(token)]
         pendingInvitation = nil
       }
-    } catch { self.error = error.localizedDescription }
+    } catch { showSessionError(error) }
   }
   func requestAccountDeletion() async {
-    guard !deletingAccount, !deletionPending, let id = profile?.id else { return }
+    guard !deletingAccount, !deletionPending else { return }
     deletingAccount = true
     deletionMessage = nil
     defer { deletingAccount = false }
     do {
+      let id: String
+      if let existing = profile?.id { id = existing }
+      else if authIssue == "guest_restricted" {
+        id = try await APIClient(baseURL: configuration.apiURL).accountIdentity()
+      } else { return }
       let pending = PendingGuestDeletion(receipt: UUID(), playerID: id)
       // If the app closes after this write, launch resumes only the deletion.
       try await deletionAPI.recordDeletion(pending)
@@ -224,6 +298,7 @@ enum AppRoute: Hashable {
       try await deletionAPI.clearDeletionRecord()
       deletionPending = false
       deletionFinished = true
+      authIssue = nil
     } catch { deletionMessage = error.localizedDescription }
   }
 
@@ -236,15 +311,18 @@ enum AppRoute: Hashable {
     {
       defaults.removeObject(forKey: key)
     }
-    for key in [onboardingKey, lastMatchKey, "activeLive.\(scope)", "liveRoom.\(scope)"] {
+    for key in [onboardingKey, lastMatchKey, "pendingAllocation.\(configuration.apiURL.absoluteString)", "activeLive.\(scope)", "liveRoom.\(scope)"] {
       defaults.removeObject(forKey: key)
     }
     dismissalPreferences.removeObject(forKey: "dismissedBattles.\(scope)")
     path = []
     profile = nil
+    safetyNotice = nil
+    invitationIssue = nil
     pendingInvitation = nil
     pendingLiveCode = nil
     resumableRoom = nil
+    resumableSoloRoom = nil
     homeHistory = .empty
     recent = []
     extraActivities = []
@@ -254,6 +332,52 @@ enum AppRoute: Hashable {
     selectedTab = .home
     needsOnboarding = true
   }
+  func showSessionError(_ problem: Error) {
+    if let networkError = problem as? URLError {
+      error = switch networkError.code {
+      case .notConnectedToInternet: "You’re offline. Connect to Wi-Fi or cellular data and try again."
+      case .timedOut: "The game server is taking longer than expected. Try again in a moment."
+      case .cannotFindHost, .cannotConnectToHost, .networkConnectionLost:
+        "The game server couldn’t be reached. Check your connection and try again."
+      default: networkError.localizedDescription
+      }
+    } else {
+      error = problem.localizedDescription
+    }
+    if let apiError = problem as? APIError,
+       ["guest_terminal", "guest_restricted"].contains(apiError.code ?? "") {
+      authIssue = apiError.code
+      let saved = UserDefaults.standard.string(forKey: activeLiveKey)
+      path = []
+      if let saved { UserDefaults.standard.set(saved, forKey: activeLiveKey) }
+    } else if let keychain = problem as? KeychainError, keychain.isCorrupted {
+      authIssue = "guest_terminal"
+    }
+  }
+
+  func startFreshAfterSessionLoss() async {
+    guard authIssue == "guest_terminal", !deletionPending, !busy else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      try await deletionAPI.clearGuestSession()
+      let origin = configuration.apiURL.absoluteString
+      if let id = profile?.id { clearGuestData(playerID: id) }
+      else {
+        // The old identity might be unavailable. Remove account caches scoped to this API origin.
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys where
+          ["activeLive.", "liveRoom.", "countDraft.", "liveDraft.", "dismissedBattles."].contains(where: {
+            key.hasPrefix("\($0)\(origin).")
+          }) {
+          defaults.removeObject(forKey: key)
+        }
+        clearGuestData(playerID: "")
+      }
+      authIssue = nil
+    } catch { self.error = error.localizedDescription }
+  }
+
   func create(mode: MatchMode, roundCount: Int = 5) async {
     guard !busy else { return }
     busy = true
@@ -290,8 +414,12 @@ enum AppRoute: Hashable {
       error = nil
     } catch {
       guard origin == configuration.apiURL, profile?.id == playerID, !deletionPending, !Task.isCancelled else { return }
-      homeHistoryIssue = "Your battles couldn’t be refreshed. Pull down to try again."
-      self.error = error.localizedDescription
+      if let issue = error as? APIError, ["guest_terminal", "guest_restricted"].contains(issue.code ?? "") {
+        showSessionError(issue)
+      } else {
+        homeHistoryIssue = "Match history couldn’t be refreshed. Pull down to try again."
+      }
+      return
     }
     await refreshGameActivity()
   }
@@ -307,29 +435,53 @@ enum AppRoute: Hashable {
   }
   private func acceptLiveInvitation(_ code: String) {
     guard !deletionPending, let playerID = profile?.id else { return }
+    let origin = configuration.apiURL
     Task {
       do {
-        let client = APIClient(baseURL: configuration.apiURL)
+        let client = APIClient(baseURL: origin)
         let room = try await client.joinLiveRoom(code: code)
-        guard !deletionPending, profile?.id == playerID else { return }
+        guard !deletionPending, authIssue == nil, profile?.id == playerID, origin == configuration.apiURL,
+          pendingLiveCode == code else { return }
         pendingLiveCode = nil
         UserDefaults.standard.set(
           room.code, forKey: "liveRoom.\(configuration.apiURL.absoluteString).\(profile?.id ?? "")")
+        invitationIssue = nil
         path = [.liveRoom(room.code)]
-      } catch { self.error = error.localizedDescription }
+      } catch {
+        guard !deletionPending, profile?.id == playerID, origin == configuration.apiURL,
+          pendingLiveCode == code else { return }
+        if let issue = error as? APIError, ["guest_terminal", "guest_restricted"].contains(issue.code ?? "") {
+          showSessionError(issue)
+        } else {
+          invitationIssue = error.localizedDescription
+        }
+      }
     }
+  }
+  func retryInvitation() {
+    if let code = pendingLiveCode { acceptLiveInvitation(code) }
+  }
+  func dismissInvitationIssue() {
+    invitationIssue = nil
+    pendingLiveCode = nil
   }
   func openInvitation(_ input: String) {
     guard !deletionPending else { return }
     if let code = LiveRoomCode.parse(input) {
+      pendingInvitation = nil
+      invitationIssue = nil
       pendingLiveCode = code
       if profile != nil && !needsOnboarding { acceptLiveInvitation(code) }
       return
     }
     guard let token = InvitationLink.token(from: input, webOrigin: configuration.webURL) else {
-      error = "Paste the 48-character challenge code, or a Brain Battle invitation."
+      let message = "This invitation isn’t valid. Check the room code or ask for a new link."
+      if profile == nil { error = message }
+      else { invitationIssue = message }
       return
     }
+    pendingLiveCode = nil
+    invitationIssue = nil
     if profile == nil || needsOnboarding {
       pendingInvitation = token
     } else {
@@ -338,7 +490,7 @@ enum AppRoute: Hashable {
   }
   #if DEBUG
     func configure(apiOrigin: String, webOrigin: String) async -> Bool {
-      guard !deletionPending else { return false }
+      guard !deletionPending, !connecting else { return false }
       guard let apiURL = AppConfiguration.validOrigin(apiOrigin),
         let webURL = AppConfiguration.validOrigin(webOrigin)
       else {
@@ -347,12 +499,16 @@ enum AppRoute: Hashable {
       }
       path = []
       profile = nil
+      resumableRoom = nil
+      resumableSoloRoom = nil
       extraActivities = []
       gameActivityIssue = nil
       recent = []
       homeHistory = .empty
       homeHistoryIssue = nil
       pendingInvitation = nil
+      invitationIssue = nil
+      pendingLiveCode = nil
       UserDefaults.standard.set(apiOrigin, forKey: "debug.apiOrigin")
       UserDefaults.standard.set(webOrigin, forKey: "debug.webOrigin")
       configuration = AppConfiguration(apiURL: apiURL, webURL: webURL)

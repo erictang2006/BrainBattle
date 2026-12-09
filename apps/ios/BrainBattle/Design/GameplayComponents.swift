@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct RoundProgressStrip: View {
+  @Environment(\.battleTheme) private var theme
   let rounds: [GameRound]
   let current: Int
   var body: some View {
@@ -20,7 +21,7 @@ struct RoundProgressStrip: View {
             .frame(height: 23)
           Capsule().fill(color(round)).frame(height: 4)
         }.frame(maxWidth: .infinity)
-          .foregroundStyle(round.number == current ? BattleTheme.ink : BattleTheme.muted)
+          .foregroundStyle(round.number == current ? theme.ink : theme.muted)
           .accessibilityElement(children: .ignore)
           .accessibilityLabel(
             "Round \(round.number), \(round.state == .done ? "complete" : round.number == current ? "current" : "up next")"
@@ -30,14 +31,15 @@ struct RoundProgressStrip: View {
   }
   private func color(_ round: GameRound) -> Color {
     if round.state == .done {
-      return round.attempt?.correct == true ? BattleTheme.mint : BattleTheme.peach
+      return round.attempt?.correct == true ? theme.mint : theme.peach
     }
-    return round.number == current ? BattleTheme.ink : BattleTheme.lavender
+    return round.number == current ? theme.ink : theme.lavender
   }
 }
 
 /// Only this small view ticks. Cube geometry never lives inside TimelineView.
 struct RoundCountdown: View {
+  @Environment(\.battleTheme) private var theme
   let round: GameRound
   let clock: ServerClock
   @Environment(\.scenePhase) private var scenePhase
@@ -48,10 +50,10 @@ struct RoundCountdown: View {
       let urgent = remaining <= 3
       HStack(spacing: 10) {
         ZStack {
-          Circle().stroke(BattleTheme.ink.opacity(0.08), lineWidth: 3)
+          Circle().stroke(theme.ink.opacity(0.08), lineWidth: 3)
           Circle().trim(from: 0, to: round.timeProgress(at: now))
             .stroke(
-              urgent ? BattleTheme.orange : BattleTheme.ink,
+              urgent ? theme.orange : theme.ink,
               style: StrokeStyle(lineWidth: 3, lineCap: .round)
             ).rotationEffect(.degrees(-90))
           Image(systemName: "timer").font(.caption.weight(.semibold))
@@ -59,7 +61,7 @@ struct RoundCountdown: View {
         Text("\(remaining)s").font(.system(.title3, design: .rounded, weight: .bold))
           .monospacedDigit()
       }.padding(.horizontal, 13).padding(.vertical, 10)
-        .background(urgent ? BattleTheme.peach : .white, in: Capsule())
+        .background(urgent ? theme.peach : theme.keySurface, in: Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(remaining) seconds remaining")
         .accessibilityIdentifier("roundCountdown")
@@ -72,16 +74,17 @@ struct RoundCountdown: View {
 }
 
 struct NumberKeyStyle: ButtonStyle {
+  @Environment(\.battleTheme) private var theme
   @Environment(\.isEnabled) private var enabled
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .foregroundStyle(BattleTheme.ink)
+      .foregroundStyle(theme.ink)
       .background(
-        configuration.isPressed ? BattleTheme.lavender : .white,
+        configuration.isPressed ? theme.lavender : theme.keySurface,
         in: RoundedRectangle(cornerRadius: 16)
       )
-      .overlay { RoundedRectangle(cornerRadius: 16).stroke(BattleTheme.ink.opacity(0.035)) }
+      .overlay { RoundedRectangle(cornerRadius: 16).stroke(theme.ink.opacity(0.035)) }
       .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
       .opacity(enabled ? 1 : 0.4)
   }

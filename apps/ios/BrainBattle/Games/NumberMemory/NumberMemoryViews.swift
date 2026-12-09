@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NumberMemoryMenuView: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   @State private var history: NumberMemoryHistory?
   @State private var busy = false
@@ -9,10 +10,10 @@ struct NumberMemoryMenuView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
         GameArtwork(game: .number, size: 88)
-        Text("Number Memory").font(.system(.largeTitle, design: .rounded, weight: .bold))
+        Text("Number Memory").font(.system(.largeTitle, design: theme.displayDesign, weight: .bold))
         Text("Remember the number and type it back. Each correct answer adds a digit.").font(
           .subheadline
-        ).foregroundStyle(BattleTheme.muted)
+        ).foregroundStyle(theme.muted)
         Button("Start Solo Practice") { startSolo() }.buttonStyle(BattleButtonStyle())
           .disabled(busy).accessibilityIdentifier("numberSolo")
         Button("Play with Friends") { app.path.append(.numberLiveMenu) }
@@ -33,18 +34,18 @@ struct NumberMemoryMenuView: View {
                     .font(.headline)
                   Text("Level \(game.level) completed").font(.subheadline)
                   Text(Date(timeIntervalSince1970: game.updatedAt / 1000), style: .date)
-                    .font(.caption).foregroundStyle(BattleTheme.muted)
+                    .font(.caption).foregroundStyle(theme.muted)
                 }
                 Spacer()
                 Text(game.completed ? "Results" : "Resume").font(.caption.bold())
                 Image(systemName: "chevron.right").font(.caption)
-              }.padding(18).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 20))
+              }.padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
             }.buttonStyle(.plain)
           }
         }
         if let error { ErrorNotice(message: error) }
       }.padding(22).frame(maxWidth: 560)
-    }.frame(maxWidth: .infinity).background(BattleTheme.paper).navigationBarTitleDisplayMode(
+    }.frame(maxWidth: .infinity).background(theme.paper).navigationBarTitleDisplayMode(
       .inline
     ).navigationTitle("Number Memory")
       .task {
@@ -91,6 +92,7 @@ struct NumberDigitsView: View {
 }
 
 struct NumberMemoryRoomContent: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Bindable var model: LiveRoomModel
@@ -103,7 +105,7 @@ struct NumberMemoryRoomContent: View {
         if let reveal = room.numberMemory?.reveal, room.status != "completed" {
           VStack(alignment: .leading, spacing: 12) {
             Text("Level \(reveal.level) results").font(.title2.bold())
-            if reveal.players.allSatisfy(\.correct) { Text("Everyone advances!").font(.headline).foregroundStyle(BattleTheme.purple) }
+            if reveal.players.allSatisfy(\.correct) { Text("Everyone advances!").font(.headline).foregroundStyle(theme.purple) }
             Text("Correct number").font(.caption.bold())
             NumberDigitsView(digits: reveal.number)
             ForEach(reveal.players) { entry in
@@ -144,7 +146,10 @@ struct NumberMemoryRoomContent: View {
         } else if let clock = model.clock {
           TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
             let now = clock.milliseconds()
-            let phase = p.phase(at: now)
+            let visibleUntil = model.numberVisibleUntil(p)
+            let phase = p.phase(at: now, visibleUntil: visibleUntil)
+            // Keep the memorization panel and the timed digits at the same contrast in both themes.
+            let panelTheme = phase == "display" ? BattleTheme.puzzle : theme
             VStack(spacing: 20) {
               HStack {
                 Text("Level \(p.level)").font(.system(.title, design: .rounded, weight: .bold))
@@ -153,24 +158,24 @@ struct NumberMemoryRoomContent: View {
                 Text("\(p.completedLevel) completed").font(.caption.bold())
               }
 
-              if !active || !model.connected {
-                Label("Reconnecting preserves your timer.", systemImage: "eye.slash")
+              if !active {
+                Label("Your timer continues.", systemImage: "eye.slash")
                   .frame(maxWidth: .infinity, minHeight: 160)
               } else if let end = room.numberMemory?.endsAt, now >= end {
-                ProgressView("Saving results…").frame(minHeight: 160)
+                Text("Time’s up.").font(.headline).frame(minHeight: 160)
               } else {
-                board(p, phase: phase, now: now)
+                board(p, phase: phase, now: now, visibleUntil: visibleUntil)
               }
-            }.padding(22).background(BattleTheme.lavender, in: RoundedRectangle(cornerRadius: 26))
+            }
+            .foregroundStyle(panelTheme.ink)
+            .padding(22).background(panelTheme.lavender, in: RoundedRectangle(cornerRadius: 26))
               .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: phase == "cleared")
               .sensoryFeedback(.success, trigger: phase == "cleared")
           }
         } else {
           ProgressView("Synchronizing your number…")
         }
-        if (room.numberMemory?.reveal == nil || room.status == "completed")
-          && ((room.mode != "solo" && !room.isHeadToHead) || (room.isHeadToHead && room.status != "completed"))
-        {
+        if room.numberMemory?.reveal == nil && room.mode != "solo" && room.status != "completed" {
           rankings
         }
       }
@@ -178,7 +183,7 @@ struct NumberMemoryRoomContent: View {
       if room.status == "completed" { bestLevel = try? await model.api.numberHistory().bestLevel }
     }
   }
-  @ViewBuilder private func board(_ p: NumberMemoryPlayer, phase: String, now: Double) -> some View
+  @ViewBuilder private func board(_ p: NumberMemoryPlayer, phase: String, now: Double, visibleUntil: Double) -> some View
   {
     switch phase {
     case "display":
@@ -187,25 +192,25 @@ struct NumberMemoryRoomContent: View {
         NumberDigitsView(digits: number).privacySensitive().accessibilityIdentifier(
           "numberToRemember")
       } else {
-        ProgressView("Receiving your number…").frame(minHeight: 80)
+        Color.clear.frame(height: 80).accessibilityHidden(true)
       }
       GeometryReader { geometry in
         Capsule().fill(.white.opacity(0.7))
           .overlay(alignment: .leading) {
-            Capsule().fill(BattleTheme.orange)
+            Capsule().fill(BattleTheme.puzzle.orange)
               .frame(
                 width: geometry.size.width
-                  * max(0, min(1, (p.displayUntil - now) / (p.displayUntil - p.startsAt))))
+                  * max(0, min(1, (visibleUntil - now) / max(1, p.memorizationDuration))))
           }
       }.frame(height: 8).accessibilityLabel("Memorization time remaining")
-        .accessibilityValue("\(max(0, Int(ceil((p.displayUntil - now) / 1000)))) seconds")
+        .accessibilityValue("\(max(0, Int(ceil((visibleUntil - now) / 1000)))) seconds")
         .accessibilityIdentifier("numberProgress")
     case "recall":
       NumberAnswerEntry(model: model, player: p, now: now)
         .id(p.level)
     case "cleared":
       Image(systemName: "checkmark.circle.fill").font(.system(size: 62))
-        .foregroundStyle(BattleTheme.ink).symbolEffect(.bounce, value: p.completedLevel)
+        .foregroundStyle(theme.ink).symbolEffect(.bounce, value: p.completedLevel)
         .accessibilityHidden(true)
       Text("Level \(p.completedLevel) cleared!").font(.title2.bold())
         .accessibilityIdentifier("numberSuccess")
@@ -213,19 +218,26 @@ struct NumberMemoryRoomContent: View {
         room.mode != "solo" && p.nextAt == nil
           ? "Answer locked. Waiting for everyone else…" : "One more digit coming up…"
       )
-      .foregroundStyle(BattleTheme.muted)
-    case "waiting": ProgressView("Saving results…").frame(minHeight: 160)
+      .foregroundStyle(theme.muted)
+    case "waiting": Text("Time’s up.").font(.headline).frame(minHeight: 160)
     default:
       Text("A moment to focus.").font(.title2.bold()).frame(minHeight: 120)
       Text("\(p.level) \(p.level == 1 ? "digit" : "digits") · \(p.level + 1) seconds to memorize")
-        .font(.subheadline).foregroundStyle(BattleTheme.muted)
+        .font(.subheadline).foregroundStyle(theme.muted)
     }
   }
   private func results(_ p: NumberMemoryPlayer) -> some View {
     VStack(alignment: .leading, spacing: 18) {
       ResultHero(title: resultTitle, identifier: "numberGameOver")
-      if room.isHeadToHead && room.status == "completed" {
-        LiveResultComparison(room: room, playerID: model.playerID)
+      if room.mode != "solo" && room.status == "completed" {
+        if room.isHeadToHead {
+          LiveResultComparison(room: room, playerID: model.playerID)
+        } else {
+          FinalRankings(room: room) { standing, player in
+            let level = room.numberMemory?.players.first { $0.playerId == standing.playerId }?.completedLevel ?? 0
+            RankedResultRow(standing: standing, player: player, score: "\(level) levels")
+          }
+        }
       }
       if room.mode != "solo",
         let rank = room.standings.first(where: { $0.playerId == model.playerID })?.rank
@@ -246,20 +258,16 @@ struct NumberMemoryRoomContent: View {
             : p.finishReason == "time"
               ? "Your completed levels are saved."
               : "Your completed levels are saved."
-        ).foregroundStyle(BattleTheme.muted)
+        ).foregroundStyle(theme.muted)
       }
       if let bestLevel {
         Label("Personal best · Level \(bestLevel)", systemImage: "star.fill").font(.headline)
       }
-      if room.status == "completed" {
-        Button(model.replayTitle) { rematch() }
-          .buttonStyle(BattleButtonStyle()).disabled(!model.canReplay)
-          .accessibilityIdentifier("numberPlayAgain")
-      } else {
+      if room.status != "completed" {
         Text(
           "Others are still playing. Final rankings will appear here within five minutes of the start. You can return from Number Memory history."
         )
-        .font(.subheadline).foregroundStyle(BattleTheme.muted)
+        .font(.subheadline).foregroundStyle(theme.muted)
       }
       ShareLink(
         item:
@@ -267,11 +275,6 @@ struct NumberMemoryRoomContent: View {
       ) {
         Label("Share Results", systemImage: "square.and.arrow.up")
       }.buttonStyle(BattleButtonStyle(secondary: true))
-      Button("Back to Games") {
-        app.selectedTab = .games
-        app.path = []
-      }
-      .buttonStyle(BattleButtonStyle(secondary: true))
     }.frame(maxWidth: .infinity)
   }
   private var resultTitle: String {
@@ -306,7 +309,7 @@ struct NumberMemoryRoomContent: View {
               Text(
                 "\(p.completedLevel) completed · \(room.players.first { $0.id == s.playerId }?.forfeited == true ? "Forfeited" : p.phase == "finished" ? "Finished" : "Playing")"
               )
-              .font(.caption).foregroundStyle(BattleTheme.muted)
+              .font(.caption).foregroundStyle(theme.muted)
             }
           }
           Spacer(minLength: 4)
@@ -315,32 +318,30 @@ struct NumberMemoryRoomContent: View {
           ).font(.headline).monospacedDigit()
         }
       }
-    }.padding(18).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 22))
-  }
-  private func rematch() {
-    Task { await model.replay(app: app) }
+    }.padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius: 22))
   }
 }
 
 struct NumberAnswerComparison: View {
+  @Environment(\.battleTheme) private var theme
   let original: String
   let answer: String
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text("The number").font(.caption.bold())
-      Text(NumberDigitsView.rows(original)).foregroundStyle(BattleTheme.ink)
+      Text(NumberDigitsView.rows(original)).foregroundStyle(theme.ink)
         .accessibilityIdentifier("numberCorrectAnswer")
       Text("Your answer · differences highlighted").font(.caption.bold())
       Text(Self.highlighted(original: original, answer: answer))
         .accessibilityIdentifier("numberSubmittedAnswer")
       if original.count != answer.count {
         Text("Expected \(original.count) digits; you entered \(answer.count).")
-          .font(.caption).foregroundStyle(BattleTheme.muted)
+          .font(.caption).foregroundStyle(theme.muted)
       }
     }.font(.system(.title3, design: .monospaced, weight: .semibold))
       .fixedSize(horizontal: false, vertical: true)
       .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-      .background(BattleTheme.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 18))
+      .background(theme.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 18))
   }
   static func highlighted(original: String, answer: String) -> AttributedString {
     let expected = Array(original)
@@ -360,6 +361,7 @@ struct NumberAnswerComparison: View {
 }
 
 struct NumberAnswerEntry: View {
+  @Environment(\.battleTheme) private var theme
   @Bindable var model: LiveRoomModel
   let player: NumberMemoryPlayer
   let now: Double
@@ -367,10 +369,15 @@ struct NumberAnswerEntry: View {
   var body: some View {
     VStack(spacing: 16) {
       Text("What was the number?").font(.title2.bold())
+      if model.numberDraft.count > 12 {
+        NumberDigitsView(digits: model.numberDraft).accessibilityHidden(true)
+      }
       TextField("Your answer", text: $model.numberDraft)
-        .font(.system(.title, design: .monospaced, weight: .semibold))
+        .font(.system(model.numberDraft.count > 12 ? .body : .title, design: .monospaced, weight: .semibold))
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
         .keyboardType(.numberPad).textInputAutocapitalization(.never).autocorrectionDisabled()
-        .focused($focused).padding(16).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .focused($focused).padding(16).background(theme.surface, in: RoundedRectangle(cornerRadius: 16))
         .accessibilityLabel("Remembered number").accessibilityIdentifier("numberAnswer")
         .disabled(model.numberSubmitting || model.numberAwaitingConfirmation)
         .onChange(of: model.numberDraft) { _, value in
@@ -378,17 +385,16 @@ struct NumberAnswerEntry: View {
         }
       if let deadline = player.answerDeadline {
         Text("\(max(0, Int(ceil((deadline - now) / 1000))))s to submit")
-          .font(.caption.bold()).monospacedDigit().foregroundStyle(BattleTheme.muted)
+          .font(.caption.bold()).monospacedDigit().foregroundStyle(theme.muted)
       } else {
         Text("Take your time. Submit when you’re ready.").font(.caption)
       }
-      Button(model.numberAwaitingConfirmation ? "Confirm Submission" : "Submit") {
+      Button(model.numberSubmitting ? "Checking…" : model.numberAwaitingConfirmation ? "Confirm Submission" : "Submit") {
         focused = false
         Task { await model.submitNumber() }
       }.buttonStyle(BattleButtonStyle())
         .disabled(model.numberSubmitting || model.numberDraft.isEmpty || !model.connected)
         .accessibilityIdentifier("numberSubmit")
-      if model.numberSubmitting { ProgressView("Checking…") }
     }.task { focused = true }
   }
 }

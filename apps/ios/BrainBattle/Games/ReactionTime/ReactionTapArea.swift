@@ -6,11 +6,16 @@ import UIKit
 struct ReactionTapArea: UIViewRepresentable {
   let waitMs: Double
   var scheduledGreenAt: Double? = nil
+  var remoteCue = false
   let onResult: (String, Int?) -> Void
   func makeUIView(context: Context) -> ReactionSurface {
-    ReactionSurface(waitMs: waitMs, scheduledGreenAt: scheduledGreenAt, onResult: onResult)
+    ReactionSurface(waitMs: waitMs, scheduledGreenAt: remoteCue ? nil : scheduledGreenAt,
+      waitForServer: remoteCue, onResult: onResult)
   }
-  func updateUIView(_ view: ReactionSurface, context: Context) { view.onResult = onResult }
+  func updateUIView(_ view: ReactionSurface, context: Context) {
+    view.onResult = onResult
+    if remoteCue, scheduledGreenAt != nil { view.releaseCue() }
+  }
   static func dismantleUIView(_ view: ReactionSurface, coordinator: ()) { view.stop() }
 }
 
@@ -20,10 +25,10 @@ final class ReactionSurface: UIView {
   private var link: CADisplayLink?
   private var message = "Wait for green."
   var onResult: (String, Int?) -> Void
-  init(waitMs: Double, scheduledGreenAt: Double? = nil, onResult: @escaping (String, Int?) -> Void)
+  init(waitMs: Double, scheduledGreenAt: Double? = nil, waitForServer: Bool = false, onResult: @escaping (String, Int?) -> Void)
   {
     scheduled = scheduledGreenAt
-    timer = ReactionTimer(waitMs: waitMs, scheduledGreenAt: scheduledGreenAt)
+    timer = ReactionTimer(waitMs: waitMs, scheduledGreenAt: scheduledGreenAt, waitForServer: waitForServer)
     self.onResult = onResult
     super.init(frame: .zero)
     isOpaque = true
@@ -51,6 +56,11 @@ final class ReactionSurface: UIView {
     } else if window == nil {
       stop()
     }
+  }
+  func releaseCue() {
+    guard timer.phase == .waiting, timer.scheduledGreenAt == nil else { return }
+    timer.scheduledGreenAt = CACurrentMediaTime()
+    setNeedsDisplay()
   }
   func stop() {
     link?.invalidate()

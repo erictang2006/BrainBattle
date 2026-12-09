@@ -9,6 +9,7 @@ struct CubeSceneView: View {
   var revealCount: Int? = nil
   @State private var yaw: Float = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.battleTheme) private var theme
 
   var body: some View {
     GeometryReader { geometry in
@@ -34,13 +35,19 @@ struct CubeSceneView: View {
               Image(systemName: "rotate.right")
             }.frame(minWidth: 44, minHeight: 44).accessibilityLabel("Rotate stack right")
           }
-          .foregroundStyle(BattleTheme.muted).buttonStyle(.plain)
+          .foregroundStyle(theme.isGameNight ? theme.ink : theme.muted).buttonStyle(.plain)
           .padding(.horizontal, 12)
-          .background(.white.opacity(0.85), in: Capsule()).padding(.bottom, 12)
+          .background(theme.keySurface.opacity(0.85), in: Capsule()).padding(.bottom, 12)
         }
       }
     }
-    .background(BattleTheme.lavender.opacity(0.6), in: RoundedRectangle(cornerRadius: 26))
+    .background {
+      let backdrop = RoundedRectangle(cornerRadius: 26)
+      ZStack {
+        if theme.isGameNight { backdrop.fill(BattleTheme.puzzle.paper) }
+        backdrop.fill(BattleTheme.puzzle.lavender.opacity(0.6))
+      }
+    }
     .clipShape(RoundedRectangle(cornerRadius: 26))
     .sensoryFeedback(.selection, trigger: yaw)
   }
@@ -328,6 +335,7 @@ struct CubeRevealPlan {
 }
 
 struct CubeAnswerRevealView: View {
+  @Environment(\.battleTheme) private var theme
   let reveal: AnswerReveal
   var animationDurationLimit: Double = 5
   var allowsSkipping = true
@@ -348,13 +356,13 @@ struct CubeAnswerRevealView: View {
           CubeSceneView(puzzle: plan.puzzle, revealCount: counted)
           Text("\(counted)").font(.system(size: 34, weight: .heavy, design: .rounded))
             .monospacedDigit().padding(14).background(
-              BattleTheme.surface.opacity(0.9), in: RoundedRectangle(cornerRadius: 18)
+              theme.surface.opacity(0.9), in: RoundedRectangle(cornerRadius: 18)
             )
             .padding(12).accessibilityIdentifier("revealCount")
         }.frame(height: 240)
         if counted > 0, !didFinish {
           Text("Layer \(plan.puzzle.cubes[min(counted-1,plan.answer-1)].y + 1)")
-            .font(.caption.bold()).foregroundStyle(BattleTheme.muted)
+            .font(.caption.bold()).foregroundStyle(theme.muted)
         }
         if didFinish {
           HStack(spacing:12) {
@@ -377,13 +385,13 @@ struct CubeAnswerRevealView: View {
             .font(.system(.title2, design: .rounded, weight: .bold)).accessibilityIdentifier(
               "correctAnswer")
           Text(reveal.submittedAnswer.map { "Your answer: \($0)" } ?? missingAnswerText)
-            .font(.subheadline).foregroundStyle(BattleTheme.muted)
+            .font(.subheadline).foregroundStyle(theme.muted)
         } else if allowsSkipping {
           Button("Skip reveal") { finish(plan) }.frame(minHeight: 44)
             .accessibilityIdentifier("skipReveal")
         }
       } else {
-        Text("The answer reveal could not be loaded.").foregroundStyle(BattleTheme.muted)
+        Text("The answer reveal could not be loaded.").foregroundStyle(theme.muted)
       }
     }
     .task {

@@ -4,7 +4,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowRight, Clock3, LoaderCircle, Swords } from 'lucide-react';
 import type { InvitationView, MatchView, Profile } from '@brain/shared';
-import { api, browserDeletion, ensureSession } from '../../../lib/api';
+import { api, browserDeletion, createGuest, ensureSession, RequestError } from '../../../lib/api';
 import { Header, Footer } from '../../../components/shell';
 import { CubeArt } from '../../../components/cubes';
 export default function InvitationPage() {
@@ -16,7 +16,10 @@ export default function InvitationPage() {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let active = true;
-    void Promise.all([api<InvitationView>(`/invitations/${token}`), ensureSession()])
+    void ensureSession().catch((error) => {
+      if (error instanceof RequestError && error.code === 'guest_missing') return null;
+      throw error;
+    }).then(async (p) => [await api<InvitationView>(`/invitations/${token}`), p] as const)
       .then(([i, p]) => {
         if (!active) return;
         setInvitation(i);
@@ -77,10 +80,11 @@ export default function InvitationPage() {
             ) : (
               <button
                 className="button button-dark"
-                disabled={!invitation || !profile || busy}
+                disabled={!invitation || busy}
                 onClick={async () => {
                   setBusy(true);
                   try {
+                    if (!profile) await createGuest();
                     const match = await api<MatchView>(`/invitations/${token}/claim`, 'POST');
                     router.push(`/match/${match.id}`);
                   } catch (e) {
@@ -97,7 +101,7 @@ export default function InvitationPage() {
             <small>
               {invitation?.claimed
                 ? 'This link has been claimed. Only the two players can open the match.'
-                : 'No account needed. One link, one challenger.'}
+                : 'Accepting creates a guest profile if you are new. We save your guest profile and gameplay history online.'}
             </small>
             <Link className="back-link" href="/">
               Back to the playground

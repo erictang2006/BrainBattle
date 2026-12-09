@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { and, desc, eq, isNull, lte, or, sql } from 'drizzle-orm';
-import { attempts, isGuestDeleted, lockGuestData, matches, profiles, rounds, type Database } from '@brain/db';
+import { and, eq, isNull, lte, sql } from 'drizzle-orm';
+import { attempts, guestEnrollments, lockGuestData, matches, profiles, readRows, rounds, type Database } from '@brain/db';
 import { getGame } from '@brain/games';
 import {
   DEFAULT_ROUNDS,
@@ -11,20 +11,16 @@ import {
   type RoundView,
 } from '@brain/shared';
 
-export class AppError extends Error {
-  constructor(
-    public statusCode: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+import { allocate } from './allocation-retries.js';
+import { AppError } from './errors.js';
+import { acceptedDisplayName, visibleDisplayName } from './display-names.js';
+import { pairAllowed, requireGuest, restricted, unavailable } from './moderation.js';
+export { AppError } from './errors.js';
+export { requireGuest as requireActiveGuest } from './moderation.js';
+
 type Match = typeof matches.$inferSelect;
 type Attempt = typeof attempts.$inferSelect;
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
-export async function requireActiveGuest(db: Database | Tx, id: string) {
-  if (await isGuestDeleted(db, id)) throw new AppError(401, 'This guest account was deleted.');
-}
 const attemptView = (a: Attempt): AttemptView => ({
   score: a.score ?? 0,
   correct: a.correct ?? false,
@@ -40,10 +36,21 @@ export class GameService {
   async profile(id: string) {
     return this.db.transaction(async (tx) => {
       await lockGuestData(tx);
-      await requireActiveGuest(tx, id);
+      await requireGuest(tx, id);
       return this.ensureProfile(tx, id);
     });
   }
+  async commitEnrollment(id: string, name: string | undefined, enrollment: typeof guestEnrollments.$inferInsert) {
+    return this.db.transaction(async (tx) => {
+      await lockGuestData(tx);
+      await requireGuest(tx, id);
+      const profile = await this.ensureProfile(tx, id);
+      if (name) await tx.update(profiles).set({ name }).where(eq(profiles.id, id));
+      await tx.insert(guestEnrollments).values(enrollment);
+      return name ? { ...profile, name } : profile;
+    });
+  }
+
   private async ensureProfile(tx: Tx, id: string) {
     let [profile] = await tx.select().from(profiles).where(eq(profiles.id, id));
     if (!profile) {
@@ -58,13 +65,15 @@ export class GameService {
       [profile] = await tx.select().from(profiles).where(eq(profiles.id, id));
     }
     if (profile.isMatchAlias) throw new AppError(401, 'Restore your guest profile first.');
-    return { id: profile.id, name: profile.name, avatarId: profile.avatarId };
+    return { id: profile.id, name: visibleDisplayName(profile.name), avatarId: profile.avatarId };
   }
   async rename(id: string, name: string, avatarId?: string) {
+    const safe = acceptedDisplayName(name);
+    if (!safe) throw new AppError(400, "Choose a respectful display name using 2–24 letters, numbers, spaces, underscores or hyphens.");
     return this.db.transaction(async (tx) => {
       await lockGuestData(tx);
-      await requireActiveGuest(tx, id);
-      await tx.update(profiles).set({ name, ...(avatarId ? { avatarId } : {}) })
+      await requireGuest(tx, id);
+      await tx.update(profiles).set({ name: safe, ...(avatarId ? { avatarId } : {}) })
         .where(eq(profiles.id, id));
       return this.ensureProfile(tx, id);
     });
@@ -77,65 +86,62 @@ export class GameService {
     return { gamesPlayed: Number(result?.played ?? 0) };
   }
   async list(playerId: string) {
-    const rows = await this.db
-      .select()
-      .from(matches)
-      .where(or(eq(matches.hostId, playerId), eq(matches.guestId, playerId)))
-      .orderBy(desc(matches.createdAt))
-      .limit(8);
-    return Promise.all(
-      rows.map(async (m) => {
-        const otherId = m.hostId === playerId ? m.guestId : m.hostId;
-        const [other] = otherId
-          ? await this.db
-              .select({ name: profiles.name, avatarId: profiles.avatarId })
-              .from(profiles)
-              .where(eq(profiles.id, otherId))
-          : [];
-        return { id: m.id, mode: m.mode, opponent: other?.name ?? null, createdAt: m.createdAt };
-      }),
-    );
+    const rows = await readRows<{ id: string; mode: string; name: string | null; createdAt: number }>(this.db, sql`
+      WITH recent AS (
+        (SELECT id, mode, created_at, guest_id AS other FROM matches WHERE host_id = ${playerId}
+         ORDER BY created_at DESC, id DESC LIMIT 8)
+        UNION ALL
+        (SELECT id, mode, created_at, host_id AS other FROM matches WHERE guest_id = ${playerId}
+         AND host_id <> ${playerId} ORDER BY created_at DESC, id DESC LIMIT 8)
+      )
+      SELECT recent.id, mode, recent.created_at AS "createdAt", name
+      FROM recent LEFT JOIN profiles ON other = profiles.id
+      ORDER BY recent.created_at DESC, recent.id DESC LIMIT 8
+    `);
+    return rows.map(({ name, ...match }) => ({
+      ...match, createdAt: Number(match.createdAt), opponent: name ? visibleDisplayName(name) : null,
+    }));
   }
   async create(
     playerId: string,
     mode: 'solo' | 'challenge',
     rulesVersion: number = RULES_VERSION,
     roundCount: number = DEFAULT_ROUNDS,
+    key?: string,
   ) {
     if (![5, 10].includes(roundCount)) throw new AppError(400, 'Choose five or ten rounds.');
     rulesVersion = roundCount === 10 ? 4 : rulesVersion;
-    const id = randomUUID();
-    await this.db.transaction(async (tx) => {
+    const id = await this.db.transaction(async (tx) => {
       await lockGuestData(tx);
-      await requireActiveGuest(tx, playerId);
-      await tx.insert(matches).values({
-        id,
-        hostId: playerId,
-        mode,
-        gameId: GAME_ID,
-        rulesVersion,
-        inviteToken: mode === 'challenge' ? randomBytes(24).toString('hex') : null,
-        createdAt: this.now(),
-        expiresAt: this.now() + 48 * 60 * 60 * 1000,
-      });
-      await tx.insert(rounds).values(
-        Array.from({ length: roundCount }, (_, i) => ({
-          matchId: id,
-          number: i + 1,
-          seed: randomBytes(32).toString('hex'),
-        })),
-      );
+      await requireGuest(tx, playerId);
+      return allocate(tx, playerId, key, `match:create:${mode}:${rulesVersion}:${roundCount}`, this.now(),
+        () => this.insertMatch(tx, playerId, mode, rulesVersion, roundCount));
     });
     return this.view(id, playerId);
   }
-  async invitation(token: string) {
+  private async insertMatch(tx: Tx, playerId: string, mode: 'solo' | 'challenge', rulesVersion: number, count: number) {
+    const id = randomUUID();
+    const now = this.now();
+    await tx.insert(matches).values({
+      id, hostId: playerId, mode, gameId: GAME_ID, rulesVersion,
+      inviteToken: mode === 'challenge' ? randomBytes(24).toString('hex') : null,
+      createdAt: now, expiresAt: now + 48 * 60 * 60 * 1000,
+    });
+    await tx.insert(rounds).values(Array.from({ length: count }, (_, i) => ({
+      matchId: id, number: i + 1, seed: randomBytes(32).toString('hex'),
+    })));
+    return id;
+  }
+  async invitation(token: string, viewer?: string) {
     return this.db.transaction(async (tx) => {
       await lockGuestData(tx);
       const [match] = await tx.select().from(matches).where(eq(matches.inviteToken, token));
-      if (!match) throw new AppError(404, 'Challenge not found.');
+      if (!match || await restricted(tx, match.hostId) || (viewer && !await pairAllowed(tx, viewer, [match.hostId, ...(match.guestId ? [match.guestId] : [])])))
+        throw new AppError(404, 'Challenge not found.');
       const [host] = await tx.select().from(profiles).where(eq(profiles.id, match.hostId));
       return {
-        hostName: host.name,
+        hostName: viewer && this.now() < match.expiresAt &&
+          (!match.guestId || [match.guestId, match.hostId].includes(viewer)) ? visibleDisplayName(host.name) : 'Player',
         claimed: match.guestId !== null,
         expired: this.now() >= match.expiresAt,
         rounds: (await tx.select().from(rounds).where(eq(rounds.matchId, match.id))).length,
@@ -145,13 +151,14 @@ export class GameService {
   async claim(token: string, playerId: string) {
     const id = await this.db.transaction(async (tx) => {
       await lockGuestData(tx);
-      await requireActiveGuest(tx, playerId);
+      await requireGuest(tx, playerId);
       const [match] = await tx
         .select()
         .from(matches)
         .where(eq(matches.inviteToken, token))
         .for('update');
       if (!match) throw new AppError(404, 'Challenge not found.');
+      if (await restricted(tx, match.hostId) || !await pairAllowed(tx, playerId, [match.hostId, ...(match.guestId ? [match.guestId] : [])])) throw unavailable();
       if (match.hostId === playerId || match.guestId === playerId) return match.id;
       if (match.expiresAt <= this.now()) throw new AppError(410, 'This challenge has expired.');
       if (match.guestId) throw new AppError(409, 'Someone has already accepted this challenge.');
@@ -167,7 +174,7 @@ export class GameService {
   ) {
     return this.db.transaction(async (tx) => {
       await lockGuestData(tx);
-      await requireActiveGuest(tx, playerId);
+      await requireGuest(tx, playerId);
       const [match] = await tx.select().from(matches).where(eq(matches.id, id)).for('update');
       if (!match || (match.hostId !== playerId && match.guestId !== playerId))
         throw new AppError(404, 'Match not found.');
@@ -303,15 +310,16 @@ export class GameService {
       return this.project(tx, match, playerId);
     });
   }
-  async rematch(id: string, playerId: string) {
-    const old = await this.view(id, playerId);
-    if (!old.yoursComplete) throw new AppError(409, 'Finish your rounds before a rematch.');
-    return this.create(
-      playerId,
-      old.mode,
-      old.rounds.length === 10 ? 4 : RULES_VERSION,
-      old.rounds.length,
-    );
+  async rematch(id: string, playerId: string, key?: string) {
+    const next = await this.authorized(id, playerId, async (tx, match) => {
+      const old = await this.project(tx, match, playerId);
+      if (old.opponent && (!await pairAllowed(tx, playerId, [old.opponent.id]) || await restricted(tx, old.opponent.id)))
+        throw unavailable();
+      if (!old.yoursComplete) throw new AppError(409, 'Finish your rounds before a rematch.');
+      return allocate(tx, playerId, key, `match:rematch:${id}`, this.now(),
+        () => this.insertMatch(tx, playerId, old.mode, old.rounds.length === 10 ? 4 : RULES_VERSION, old.rounds.length));
+    });
+    return this.view(next, playerId);
   }
   private async project(tx: Tx, match: Match, playerId: string): Promise<MatchView> {
     const all = await tx.select().from(attempts).where(eq(attempts.matchId, match.id));
@@ -321,9 +329,9 @@ export class GameService {
       .select({ id: profiles.id, name: profiles.name, avatarId: profiles.avatarId })
       .from(profiles)
       .where(eq(profiles.id, playerId));
-    const [opponent] = otherId
+    const [other] = otherId
       ? await tx
-          .select({ id: profiles.id, name: profiles.name, avatarId: profiles.avatarId })
+          .select({ id: profiles.id, name: profiles.name, avatarId: profiles.avatarId, alias: profiles.isMatchAlias })
           .from(profiles)
           .where(eq(profiles.id, otherId))
       : [];
@@ -352,10 +360,7 @@ export class GameService {
         if (mine.deadline !== null) view.deadline = mine.deadline;
       }
       if (state === 'display') {
-        const [round] = await tx
-          .select()
-          .from(rounds)
-          .where(and(eq(rounds.matchId, match.id), eq(rounds.number, number)));
+        const round = storedRounds.find(round => round.number === number)!;
         view.puzzle = getGame(match.gameId, match.rulesVersion).generate(round.seed, number).puzzle;
       }
       if (done) view.attempt = attemptView(mine!);
@@ -383,8 +388,11 @@ export class GameService {
       mode: match.mode as MatchView['mode'],
       gameId: GAME_ID,
       rulesVersion: match.rulesVersion,
-      you,
-      opponent: opponent ?? null,
+      you: { ...you, name: visibleDisplayName(you.name) },
+      opponent: other ? {
+        id: other.id, name: visibleDisplayName(other.name), avatarId: other.avatarId,
+        ...(other.alias ? { matchAlias: true as const } : {}),
+      } : null,
       rounds: roundViews,
       expiresAt: match.expiresAt,
       complete,
@@ -392,7 +400,7 @@ export class GameService {
       total,
       serverNow: now,
     };
-    if (match.hostId === playerId && match.inviteToken)
+    if (match.hostId === playerId && match.inviteToken && now < match.expiresAt)
       result.inviteUrl = `${this.origin}/invite/${match.inviteToken}`;
     if (complete && match.mode === 'challenge') {
       const opponentTotal = roundViews.reduce((sum, r) => sum + (r.opponent?.score ?? 0), 0);

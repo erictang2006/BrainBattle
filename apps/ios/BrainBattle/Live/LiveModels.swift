@@ -1,6 +1,8 @@
 import Foundation
 
 struct LivePlayer: Decodable, Identifiable, Sendable {
+  var matchAlias: Bool? = nil
+  var departed: Bool? = nil
   let id: String
   let name: String
   var avatarId: String? = nil

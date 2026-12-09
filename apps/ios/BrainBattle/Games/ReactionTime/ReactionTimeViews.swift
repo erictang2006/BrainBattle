@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ReactionTimeMenuView: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   @State private var history: ReactionHistory?
   @State private var busy = false
@@ -9,9 +10,9 @@ struct ReactionTimeMenuView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
         GameArtwork(game: .reaction, size: 88)
-        Text("Reaction Time").font(.system(.largeTitle, design: .rounded, weight: .bold))
+        Text("Reaction Time").font(.system(.largeTitle, design: theme.displayDesign, weight: .bold))
         Text("Wait for green, then tap. Five attempts. Lowest average wins.").font(.subheadline)
-          .foregroundStyle(BattleTheme.muted)
+          .foregroundStyle(theme.muted)
         Button("Start Solo Practice") { startSolo() }.buttonStyle(BattleButtonStyle())
           .disabled(busy).accessibilityIdentifier("reactionSolo")
         Button("Play with Friends") { app.path.append(.reactionLiveMenu) }
@@ -36,18 +37,18 @@ struct ReactionTimeMenuView: View {
                       ?? "\(game.attempts)/5 attempts"
                   ).font(.subheadline)
                   Text(Date(timeIntervalSince1970: game.updatedAt / 1000), style: .date)
-                    .font(.caption).foregroundStyle(BattleTheme.muted)
+                    .font(.caption).foregroundStyle(theme.muted)
                 }
                 Spacer()
                 Text(game.completed ? "Results" : "Resume").font(.caption.bold())
                 Image(systemName: "chevron.right").font(.caption)
-              }.padding(18).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 20))
+              }.padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
             }.buttonStyle(.plain)
           }
         }
         if let error { ErrorNotice(message: error) }
       }.padding(22).frame(maxWidth: 560)
-    }.frame(maxWidth: .infinity).background(BattleTheme.paper).navigationBarTitleDisplayMode(
+    }.frame(maxWidth: .infinity).background(theme.paper).navigationBarTitleDisplayMode(
       .inline
     ).navigationTitle("Reaction Time")
       .task {
@@ -72,6 +73,7 @@ struct ReactionTimeMenuView: View {
 }
 
 struct ReactionTimeRoomContent: View {
+  @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Bindable var model: LiveRoomModel
@@ -92,7 +94,7 @@ struct ReactionTimeRoomContent: View {
             HStack(spacing: 6) {
               ForEach(0..<5) { index in
                 Circle().fill(
-                  index < player.completedAttempts ? BattleTheme.orange : BattleTheme.lavender
+                  index < player.completedAttempts ? theme.orange : theme.lavender
                 )
                 .frame(width: 12, height: 12)
               }
@@ -114,7 +116,7 @@ struct ReactionTimeRoomContent: View {
               if let next=room.reaction?.nextAt,let clock=model.clock {
                 SharedReviewCountdown(nextAt:next,clock:clock,destination:"Next attempt")
               }
-            }.padding(18).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius:22))
+            }.padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius:22))
           } else if let authorization = player.active {
             if active && model.connected && model.reactionArmedToken == authorization.token {
               ReactionTapArea(
@@ -122,7 +124,8 @@ struct ReactionTimeRoomContent: View {
                 scheduledGreenAt: authorization.greenAt.map {
                   ProcessInfo.processInfo.systemUptime
                     + ($0 - (model.clock?.milliseconds() ?? room.serverNow)) / 1000
-                }
+                },
+                remoteCue: authorization.remoteCue == true
               ) { outcome, ms in
                 model.submitReaction(outcome: outcome, milliseconds: ms)
               }.id(authorization.token)
@@ -149,7 +152,7 @@ struct ReactionTimeRoomContent: View {
                 }
               } else {
                 Image(systemName: "bolt.fill").font(.system(size: 56)).foregroundStyle(
-                  BattleTheme.orange)
+                  theme.orange)
                 Text("Ready for a quick five?").font(.title2.bold())
                 Text("Start below, wait for green, then tap the large area.")
                   .multilineTextAlignment(.center)
@@ -171,7 +174,7 @@ struct ReactionTimeRoomContent: View {
                 }
               }
             }.padding(24).frame(maxWidth: .infinity)
-              .background(BattleTheme.lavender, in: RoundedRectangle(cornerRadius: 28))
+              .background(theme.lavender, in: RoundedRectangle(cornerRadius: 28))
               .animation(
                 reduceMotion ? nil : .easeOut(duration: 0.15), value: player.completedAttempts)
           }
@@ -182,13 +185,13 @@ struct ReactionTimeRoomContent: View {
             Text("Average · \(Int((player.averageMs ?? 1000).rounded())) ms")
             Spacer()
             Text(player.fastestMs.map { "Fastest · \($0) ms" } ?? "No valid tap yet")
-          }.font(.caption).foregroundStyle(BattleTheme.muted)
+          }.font(.caption).foregroundStyle(theme.muted)
         }
         if model.reactionPending != nil {
           Button("Retry Saving") { Task { await model.flushReaction() } }
             .buttonStyle(BattleButtonStyle(secondary: true)).disabled(model.reactionSending)
         }
-        if room.reaction?.reveal == nil && ((room.mode != "solo" && !room.isHeadToHead) || (room.isHeadToHead && room.status != "completed")) {
+        if room.reaction?.reveal == nil && room.mode != "solo" && room.status != "completed" {
           leaderboard
         }
       }
@@ -214,8 +217,20 @@ struct ReactionTimeRoomContent: View {
   private func results(_ player: ReactionPlayer) -> some View {
     VStack(alignment: .leading, spacing: 18) {
       ResultHero(title: resultTitle, identifier: "reactionGameOver")
-      if room.isHeadToHead && room.status == "completed" {
-        LiveResultComparison(room: room, playerID: model.playerID)
+      if room.mode != "solo" && room.status == "completed" {
+        if room.isHeadToHead {
+          LiveResultComparison(room: room, playerID: model.playerID)
+        } else {
+          FinalRankings(room: room) { standing, participant in
+            let result = room.reaction?.players.first { $0.playerId == standing.playerId }
+            RankedResultRow(
+              standing: standing,
+              player: participant,
+              score: result?.averageMs.map { "\(Int($0.rounded())) ms" } ?? "—",
+              detail: result?.fastestMs.map { "Fastest · \($0) ms" } ?? "No valid reactions"
+            )
+          }
+        }
       }
       Text("\(Int((player.averageMs ?? 0).rounded())) ms")
         .font(.system(size: 58, weight: .bold, design: .rounded)).monospacedDigit()
@@ -237,7 +252,7 @@ struct ReactionTimeRoomContent: View {
         }
       }
       if let last = player.attempts?.last, !last.valid {
-        Text(penaltyMessage(last.outcome)).font(.caption).foregroundStyle(BattleTheme.muted)
+        Text(penaltyMessage(last.outcome)).font(.caption).foregroundStyle(theme.muted)
       }
       if let best {
         Label(
@@ -247,15 +262,11 @@ struct ReactionTimeRoomContent: View {
           systemImage: "star.fill"
         ).font(.headline)
       }
-      if room.status == "completed" {
-        Button(model.replayTitle) { rematch() }
-          .buttonStyle(BattleButtonStyle()).disabled(!model.connected || model.busy)
-          .accessibilityIdentifier("reactionPlayAgain")
-      } else {
+      if room.status != "completed" {
         Text(
           "Your friends are finishing. Your results are saved."
         )
-        .font(.subheadline).foregroundStyle(BattleTheme.muted)
+        .font(.subheadline).foregroundStyle(theme.muted)
       }
       ShareLink(
         item:
@@ -263,8 +274,6 @@ struct ReactionTimeRoomContent: View {
       ) {
         Label("Share Results", systemImage: "square.and.arrow.up")
       }.buttonStyle(BattleButtonStyle(secondary: true))
-      Button("Back to Games") { app.selectedTab = .games; app.path = [] }
-        .buttonStyle(BattleButtonStyle(secondary: true))
     }.frame(maxWidth: .infinity)
   }
   private var resultTitle: String {
@@ -292,7 +301,7 @@ struct ReactionTimeRoomContent: View {
           if room.status == "completed" {
             Text("\(standing.rank)").font(.title2.bold())
             if standing.rank == 1 {
-              Image(systemName: "crown.fill").foregroundStyle(BattleTheme.orange)
+              Image(systemName: "crown.fill").foregroundStyle(theme.orange)
             }
           }
           VStack(alignment: .leading) {
@@ -304,7 +313,7 @@ struct ReactionTimeRoomContent: View {
             if player?.finishReason == "left" { Text("Forfeited").font(.caption) }
             if room.status == "completed" {
               Text(player?.fastestMs.map { "Fastest · \($0) ms" } ?? "No valid reactions")
-                .font(.caption).foregroundStyle(BattleTheme.muted)
+                .font(.caption).foregroundStyle(theme.muted)
             }
           }
           Spacer()
@@ -315,9 +324,6 @@ struct ReactionTimeRoomContent: View {
           ).monospacedDigit().bold()
         }
       }
-    }.padding(20).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 24))
-  }
-  private func rematch() {
-    Task { await model.replay(app: app) }
+    }.padding(20).background(theme.surface, in: RoundedRectangle(cornerRadius: 24))
   }
 }

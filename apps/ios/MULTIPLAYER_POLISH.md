@@ -3,9 +3,50 @@
 Historical baseline implementation: November 24, 2026. Local changes only; nothing is
 committed, pushed, deployed to Render or uploaded to TestFlight automatically.
 
-## December 3 follow-up
+## December 9 responsiveness and room continuity
 
-Current new rooms use experience version 5; older clients receive an update message.
+Current Friends rooms and new Visual Memory and Number Memory runs use experience
+version 6. Existing rooms keep their stored timing and scoring. Older clients
+receive an update prompt when joining a v6 room. Ship the matching API before
+distributing a v6 native build. No schema migration is required.
+
+- Visual Memory batches ordered tile selections without delaying local feedback.
+  The last finisher starts one shared three-second countdown while tile feedback
+  completes. Earlier finishers see who is playing and how many have finished.
+  For a continuing shared round, the scheduled gap from the last tile to the next
+  pattern is 3.0 seconds. The v5 schedule was 7.15 seconds before any network or
+  scheduler overhead.
+- Number Memory starts the display clock at server release and allows up to
+  1.25 seconds for delivery. A local absolute cutoff preserves the nominal
+  digits-plus-one window within that allowance. The app reuses the cutoff after
+  a disconnect or relaunch. [Number Memory timing](../../docs/minigames/NUMBER_MEMORY.md#memorization-timing)
+- The bottom of results shows **Play Again**, **Choose Another Game**, and
+  **Leave Room** as applicable. Choosing a game opens the next lobby atomically
+  on the existing code. The server archives the completed match and advances the
+  match number in the same transaction. Remaining members keep their avatars
+  and identities, and readiness resets. Guests can finish reviewing results
+  before returning to the new lobby. Leaving transfers the host if necessary.
+  A finished room whose members all leave retains its result in history.
+
+The local Socket.IO fixtures use delays of up to 160 ms before a send and 420 ms
+before handling its acknowledgment. They exercise reordered and duplicate
+prefixes, heart loss, disconnection and reconnection, and stale matches. The
+Number Memory fixture delays server release by 875 ms and puzzle processing by
+380 ms. The room fixture finishes and cycles through all five games and Mixed
+Battle, replays one game, and verifies the code, roster, host succession and
+archives. See `tests/room-responsiveness.test.ts`.
+
+Verify native layout and actual rendering on small and large iPhones. On the
+smaller phone, check that the next-game actions are visible above the home
+indicator and that the Number Memory keyboard leaves Submit reachable for short
+and long entries. On two devices, verify the last tile's flip and wrong-tile
+shake under latency, the synchronized countdown, the offline waiting status, and
+number visibility during reconnect. Verify a prior signed TestFlight client on
+staging before rollout.
+
+## December 3 follow-up — historical
+
+That release introduced experience version 5.
 Existing v1–v4 records, room codes, profiles, avatars and history retain saved rules.
 
 - Home keeps its header/tabs and two primary choices. Play with Friends adds Create
@@ -233,3 +274,21 @@ replace, real-person usability testing.
    to Room. Confirm the code is unchanged, select another game and ready again.
 6. Repeat for all five games and Mixed Battle. Background/reopen one app during
    play and confirm it restores the shared phase. Add Simulators for larger parties.
+
+## Release candidate v7 puzzle delivery
+
+New v7 Counting Boxes rounds release geometry at the display boundary. Visual
+Memory patterns appear during display, including in Mixed Battle. Number Memory
+retains its 1.25-second delivery allowance and the first saved display cutoff.
+Shared Reaction Time sends an attempt authorization before green and withholds
+the wait, cue time and expiry until green. The client measures from its rendered
+green frame, with a fixed server acceptance window. A very delayed broadcast
+can reduce the usable reply time. The server can validate bounds and phase
+membership while accepting the client's elapsed duration for a casual score.
+Odd One Out continues to score from server receipt, so delivery and upload delay
+can influence rankings.
+
+The matching API and migration 0011 must be ready before distributing v7.
+Earlier rooms retain their existing preloaded-payload contracts. Validate the
+prior signed TestFlight build against staging, then check v7 across two networks,
+including reconnects, Mixed Battle and a process restart during a reveal.

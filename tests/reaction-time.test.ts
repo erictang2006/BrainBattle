@@ -285,7 +285,7 @@ it('ranks eight-player parties with shared ties, penalties and forfeits, then cr
 it('applies active-attempt timeouts once, preserves clocks through restart, and fills all missing attempts at the deadline', async () => {
   const s = await start();
   const active = mine(await begin(s.code)).active!;
-  now = active.expiresAt;
+  now = active.expiresAt!;
   let room = await service.view(s.code, ids[0]);
   expect(mine(room)).toMatchObject({
     completedAttempts: 1,

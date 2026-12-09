@@ -1,5 +1,16 @@
 import Foundation
 
+struct SafetyInteraction: Encodable, Sendable {
+  let targetId: String
+  let contextId: String
+  let contextKind: String
+}
+
+struct BlockedPlayer: Decodable, Identifiable, Sendable {
+  let id: String
+  let name: String
+}
+
 struct PendingGuestDeletion: Codable, Sendable {
   let receipt: UUID
   let playerID: String
@@ -19,6 +30,8 @@ protocol GuestDeletionAPI: Sendable {
 }
 
 protocol BrainAPI: Sendable {
+  func restoreGuest() async throws -> PlayerProfile
+  func createGuest(name: String) async throws -> PlayerProfile
   func session() async throws -> PlayerProfile
   func rename(_ name: String) async throws -> PlayerProfile
   func recentMatches() async throws -> [RecentMatch]
@@ -34,6 +47,12 @@ protocol BrainAPI: Sendable {
 }
 
 extension BrainAPI {
+  func restoreGuest() async throws -> PlayerProfile { try await session() }
+  func createGuest(name: String) async throws -> PlayerProfile {
+    _ = try await session()
+    return try await rename(name)
+  }
+
   func createMatch(mode: MatchMode, roundCount: Int) async throws -> BattleMatch {
     guard roundCount == 5 else {
       throw APIError(status: 400, message: "Ten rounds are unavailable with this connection.")
@@ -45,6 +64,7 @@ extension BrainAPI {
 struct APIError: LocalizedError, Sendable {
   let status: Int
   let message: String
+  var code: String? = nil
   var errorDescription: String? { message }
 }
 
@@ -60,16 +80,18 @@ final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sen
 }
 
 actor APIClient: BrainAPI, GuestDeletionAPI {
-  private struct ErrorBody: Decodable { let error: String }
+  private struct ErrorBody: Decodable { let error: String; let code: String? }
   let baseURL: URL
   private let transport: URLSession
   private let credentials: any SessionStoring
   private let deletionRecord: any SessionStoring
+  private let signupRecord: any SessionStoring
 
   init(baseURL: URL, credentials: (any SessionStoring)? = nil, transport: URLSession? = nil,
-    deletionRecord: (any SessionStoring)? = nil
+    deletionRecord: (any SessionStoring)? = nil, signupRecord: (any SessionStoring)? = nil
   ) {
     self.baseURL = baseURL
+    self.signupRecord = signupRecord ?? KeychainSessionStore(account: baseURL.absoluteString, service: "com.brainbattle.guest-signup")
     self.credentials = credentials ?? KeychainSessionStore(account: baseURL.absoluteString)
     self.deletionRecord = deletionRecord ?? KeychainSessionStore(
       account: baseURL.absoluteString, service: "com.brainbattle.account-deletion")
@@ -86,7 +108,8 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
   }
 
   private func request<T: Decodable & Sendable>(
-    _ path: String, method: String = "GET", body: Data? = nil, deleting: Bool = false
+    _ path: String, method: String = "GET", body: Data? = nil, deleting: Bool = false,
+    retryRotatedSession: Bool = true, allocationKey: String? = nil
   ) async throws -> T {
     if !deleting, try deletionRecord.read() != nil {
       throw APIError(status: 401, message: "Your account deletion is in progress.")
@@ -95,6 +118,7 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     var request = URLRequest(url: url)
     request.httpMethod = method
     request.httpBody = body
+    if let allocationKey { request.setValue(allocationKey, forHTTPHeaderField: "Idempotency-Key") }
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
     let token = try credentials.read()
@@ -106,14 +130,17 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     guard let http = response as? HTTPURLResponse else {
       throw APIError(status: 0, message: "The server returned an invalid response.")
     }
+    if http.statusCode == 401, path == "native/session", method == "GET", retryRotatedSession,
+      let current = try credentials.read(), current != token {
+      return try await self.request(path, method: method, body: body, retryRotatedSession: false)
+    }
     if !deleting, let rotated = http.value(forHTTPHeaderField: "X-Brain-Session"), try credentials.read() == token {
       try credentials.write(rotated)
     }
     guard (200..<300).contains(http.statusCode) else {
-      let message =
-        (try? JSONDecoder().decode(ErrorBody.self, from: data).error)
-        ?? "The server could not complete this request (\(http.statusCode))."
-      throw APIError(status: http.statusCode, message: message)
+      let error = try? JSONDecoder().decode(ErrorBody.self, from: data)
+      throw APIError(status: http.statusCode,
+        message: error?.error ?? "The server could not complete this request (\(http.statusCode)).", code: error?.code)
     }
     if path == "native/session", token == nil,
       http.value(forHTTPHeaderField: "X-Brain-Session") == nil
@@ -125,9 +152,77 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     return try JSONDecoder().decode(T.self, from: data)
   }
 
+  private struct PendingAllocation: Codable {
+    let operation: String
+    let key: String
+    let created: Date
+  }
+
+  private func allocate<T: Decodable & Sendable>(_ path: String, body: Data? = nil) async throws -> T {
+    let storeKey = "pendingAllocation.\(baseURL.absoluteString)"
+    let canonicalBody = body.flatMap { try? JSONSerialization.jsonObject(with: $0) }
+      .flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .sortedKeys) }
+    let operation = path + (canonicalBody.map { String(decoding: $0, as: UTF8.self) } ?? "")
+    let saved = UserDefaults.standard.data(forKey: storeKey)
+      .flatMap { try? JSONDecoder().decode(PendingAllocation.self, from: $0) }
+    let retry: PendingAllocation
+    if let saved, saved.operation == operation, Date().timeIntervalSince(saved.created) < 55 * 60 {
+      retry = saved
+    } else {
+      retry = PendingAllocation(operation: operation, key: UUID().uuidString, created: Date())
+      UserDefaults.standard.set(try JSONEncoder().encode(retry), forKey: storeKey)
+    }
+    let response: T = try await request(path, method: "POST", body: body, allocationKey: retry.key)
+    if let data = UserDefaults.standard.data(forKey: storeKey),
+      let current = try? JSONDecoder().decode(PendingAllocation.self, from: data),
+      current.key == retry.key {
+      UserDefaults.standard.removeObject(forKey: storeKey)
+    }
+    return response
+  }
+
   private func encode<T: Encodable>(_ body: T) throws -> Data { try JSONEncoder().encode(body) }
   func session() async throws -> PlayerProfile {
     try await request("native/session", method: "POST")
+  }
+  func restoreGuest() async throws -> PlayerProfile {
+    try await request("native/session")
+  }
+  func createGuest(name: String) async throws -> PlayerProfile {
+    let proof = try signupRecord.read() ?? UUID().uuidString
+    try signupRecord.write(proof)
+    let profile: PlayerProfile = try await request("native/session", method: "POST",
+      body: encode(["signupProof": proof, "name": name]))
+    try signupRecord.delete()
+    return profile
+  }
+  func accountIdentity() async throws -> String {
+    struct Identity: Decodable { let id: String }
+    let identity: Identity = try await request("profile/identity")
+    return identity.id
+  }
+  func reportPlayer(_ action: SafetyInteraction, category: String) async throws {
+    struct Report: Encodable {
+      let targetId: String
+      let contextId: String
+      let contextKind: String
+      let category: String
+    }
+    let _: SafetyResponse = try await request("safety/reports", method: "POST", body: encode(
+      Report(targetId: action.targetId, contextId: action.contextId, contextKind: action.contextKind, category: category)))
+  }
+  func blockPlayer(_ action: SafetyInteraction) async throws -> [String] {
+    let result: SafetyResponse = try await request("safety/blocks", method: "POST", body: encode(action))
+    return result.exitedRooms ?? []
+  }
+  func blockedPlayers() async throws -> [BlockedPlayer] {
+    try await request("safety/blocks")
+  }
+  func unblockPlayer(id: String) async throws {
+    let _: SafetyResponse = try await request("safety/blocks/\(id)", method: "DELETE")
+  }
+  private struct SafetyResponse: Decodable {
+    let exitedRooms: [String]?
   }
   func hasGuestSession() throws -> Bool { try credentials.read() != nil }
   func pendingDeletion() throws -> PendingGuestDeletion? {
@@ -144,7 +239,10 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
       body: encode(["receipt": receipt.uuidString]), deleting: true)
     return result.status
   }
-  func clearGuestSession() throws { try credentials.delete() }
+  func clearGuestSession() throws {
+    try credentials.delete()
+    try signupRecord.delete()
+  }
   func clearDeletionRecord() throws { try deletionRecord.delete() }
   func updateProfile(name: String, avatarId: String) async throws -> PlayerProfile {
     try await request("profile", method: "PATCH", body: encode(["name": name, "avatarId": avatarId]))
@@ -162,8 +260,8 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
       let mode: String
       let roundCount: Int
     }
-    return try await request(
-      "matches", method: "POST", body: encode(Body(mode: mode.rawValue, roundCount: roundCount)))
+    return try await allocate(
+      "matches", body: encode(Body(mode: mode.rawValue, roundCount: roundCount)))
   }
   func match(id: String) async throws -> BattleMatch { try await request("matches/\(id)") }
   func startRound(matchID: String, number: Int) async throws -> BattleMatch {
@@ -187,14 +285,14 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     try await request("invitations/\(token)/claim", method: "POST")
   }
   func rematch(id: String) async throws -> BattleMatch {
-    try await request("matches/\(id)/rematch", method: "POST")
+    try await allocate("matches/\(id)/rematch")
   }
 }
 
 // Live HTTP bootstrapping reuses the existing authenticated URLSession and Keychain.
 extension APIClient {
   func createLiveRoom(roundCount: Int = 5, mode: String = "duel", capacity: Int = 2,
-    format: String = "counting-boxes", experienceVersion:Int? = 5) async throws
+    format: String = "counting-boxes", experienceVersion:Int? = 7) async throws
     -> LiveSnapshot
   {
     struct Body: Encodable {
@@ -204,33 +302,33 @@ extension APIClient {
       let capacity: Int
       let format: String
     }
-    return try await request(
-      "live/rooms", method: "POST",
+    return try await allocate(
+      "live/rooms",
       body: encode(Body(experienceVersion:experienceVersion,roundCount: roundCount, mode: mode, capacity: capacity, format: format)))
   }
   struct BoxesHistory: Decodable { struct Game:Decodable { let code:String;let level:Int;let completed:Bool;let updatedAt:Double;let mode:String }; let bestLevel:Int;let games:[Game] }
   func boxesHistory() async throws -> BoxesHistory { try await request("counting-boxes/history") }
-  func createBoxesSolo() async throws -> LiveSnapshot { try await request("counting-boxes/solo", method:"POST", body:encode(["experienceVersion":5])) }
+  func createBoxesSolo() async throws -> LiveSnapshot { try await allocate("counting-boxes/solo", body:encode(["experienceVersion":7])) }
   func createOddSolo() async throws -> LiveSnapshot {
-    try await request("odd-one-out/solo", method: "POST", body: encode(["experienceVersion":4]))
+    try await allocate("odd-one-out/solo", body: encode(["experienceVersion":4]))
   }
   func oddHistory() async throws -> OddHistory { try await request("odd-one-out/history") }
   func oddCommand(code: String, command: OddCommand) async throws -> LiveSnapshot {
     try await request("live/rooms/\(code)/command", method: "POST", body: encode(command))
   }
   func createReactionSolo() async throws -> LiveSnapshot {
-    try await request("reaction-time/solo", method: "POST", body: encode([String: String]()))
+    try await allocate("reaction-time/solo", body: encode([String: String]()))
   }
   func reactionHistory() async throws -> ReactionHistory { try await request("reaction-time/history") }
   func reactionCommand(code: String, command: ReactionCommand) async throws -> LiveSnapshot {
     try await request("live/rooms/\(code)/command", method: "POST", body: encode(command))
   }
   func createNumberSolo() async throws -> LiveSnapshot {
-    try await request("number-memory/solo", method: "POST", body: encode([String: String]()))
+    try await allocate("number-memory/solo", body: encode(["experienceVersion":7]))
   }
   func numberHistory() async throws -> NumberMemoryHistory { try await request("number-memory/history") }
   func createMemorySolo() async throws -> LiveSnapshot {
-    try await request("visual-memory/solo", method: "POST", body: encode(["experienceVersion":5]))
+    try await allocate("visual-memory/solo", body: encode(["experienceVersion":7]))
   }
   func memoryHistory() async throws -> MemoryHistory { try await request("visual-memory/history") }
   func joinLiveRoom(code: String) async throws -> LiveSnapshot {
@@ -238,7 +336,7 @@ extension APIClient {
       throw APIError(status: 400, message: "Enter a six-character room code.")
     }
     return try await request(
-      "live/rooms/\(code)/join", method: "POST", body: encode(["experienceVersion":5]))
+      "live/rooms/\(code)/join", method: "POST", body: encode(["experienceVersion":7]))
   }
   func liveRoom(code: String) async throws -> LiveSnapshot {
     try await request("live/rooms/\(code)")

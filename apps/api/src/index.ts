@@ -1,11 +1,12 @@
+import { sql } from 'drizzle-orm';
 import { config } from 'dotenv';
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { databaseEnvironment, openDatabase, projectRoot } from '@brain/db';
+import { databaseEnvironment, openDatabase, projectRoot, readRows, requiredMigration } from '@brain/db';
 import { createApp, validateAppConfiguration } from './app.js';
 import { AccountDeletion, deletionLedger } from './account-deletion.js';
 import { LiveService } from './live-service.js';
-config({ path: `${projectRoot}.env` });
+config({ path: `${projectRoot}.env`, quiet: true });
 const { production, url, directory, tls } = databaseEnvironment(process.env);
 const appOptions = {
   secret: process.env.SESSION_SECRET ?? 'local-development-only-change-before-deploying',
@@ -27,7 +28,20 @@ const ledger = ledgerPath ? await readFile(ledgerPath, 'utf8').then((source) => 
   if (!parsed.success) throw new Error('The guest deletion ledger is invalid.');
   return parsed.data;
 }).catch(() => { throw new Error('The guest deletion ledger could not be loaded.'); }) : null;
-const database = await openDatabase({ url, tls, directory: resolve(projectRoot, directory) });
+const externalMigrations = process.env.DATABASE_MIGRATIONS === 'external';
+const database = await openDatabase({
+  url, tls, directory: resolve(projectRoot, directory), migrate: !externalMigrations,
+}).catch(() => { throw new Error('Database connection or migration failed. Check the endpoint, TLS, role and migration journal.'); });
+if (externalMigrations) {
+  try {
+    const [journal] = await readRows<{ version: number; applied: number }>(database.db,
+      sql`select max(version) as version, count(*)::int as applied from brain_migrations where version between 1 and ${requiredMigration}`);
+    if (journal.version !== requiredMigration || journal.applied !== requiredMigration) throw new Error();
+  } catch {
+    await database.close();
+    throw new Error('External database migrations are incomplete or the runtime role cannot read the journal.');
+  }
+}
 if (ledger) {
   try {
     await new AccountDeletion(database.db, new LiveService(database.db), undefined).reconcile(ledger.entries);
@@ -37,7 +51,12 @@ if (ledger) {
   }
 }
 const { app } = await createApp({ ...appOptions, db: database.db });
-await app.listen({ port: Number(process.env.PORT ?? 4000), host: process.env.HOST ?? '127.0.0.1' });
+await app.listen({ port: Number(process.env.PORT ?? 4000), host: process.env.HOST ?? '127.0.0.1' })
+  .catch(async () => {
+    await app.close();
+    await database.close();
+    throw new Error('API could not listen. Check the configured host and port.');
+  });
 for (const signal of ['SIGTERM', 'SIGINT'])
   process.once(signal, async () => {
     await app.close();

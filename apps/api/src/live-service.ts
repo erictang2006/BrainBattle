@@ -1,3 +1,4 @@
+import { allocate } from './allocation-retries.js';
 import {
   startBoxes,
   advanceBoxes,
@@ -9,8 +10,8 @@ import {
 import { startOdd, advanceOdd, submitOdd, oddView, oddRank, type OddState } from './odd-one-out.js';
 import type { OddHistory } from '@brain/shared';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
-import { liveRooms, lockGuestData, profiles, type Database } from '@brain/db';
+import { and, asc, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { liveRooms, lockGuestData, profiles, readRows, type Database } from '@brain/db';
 import {
   GAME_ID,
   RULES_VERSION,
@@ -23,6 +24,8 @@ import {
 } from '@brain/shared';
 import { getGame } from '@brain/games';
 import { AppError, requireActiveGuest } from './service.js';
+import { pairAllowed, restricted, unavailable } from './moderation.js';
+import { visibleDisplayName } from './display-names.js';
 import {
   advanceMemory,
   memoryView,
@@ -52,12 +55,12 @@ import {
   type ReactionState,
 } from './reaction-time.js';
 
-type Player = { avatarId?: string; id: string; name: string; ready: boolean; forfeited: boolean; matchAlias?: true };
+type Player = { avatarId?: string; id: string; name: string; ready: boolean; forfeited: boolean; matchAlias?: true; safetyExited?: true; departed?: true };
 type StoredResult = LiveResult & { submissionId: string | null };
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type History = { number: number; results: StoredResult[] };
 type State = {
-  experienceVersion?: 2 | 3 | 4 | 5;
+  experienceVersion?: LiveSnapshot['experienceVersion'];
   archived?: boolean;
   matchNumber?: number;
   survival?: BoxSurvival;
@@ -104,9 +107,6 @@ type State = {
 };
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const abandonedRoomMs = 24 * 60 * 60 * 1000;
-const waitingForUntimedAnswer = sql`${liveRooms.state}->'round' IS NOT NULL
-  AND ${liveRooms.state}#>>'{round,deadline}' IS NULL
-  AND ${liveRooms.state}->>'nextAt' IS NULL`;
 /** Equal integer placement steps avoid introducing a rounding tiebreak across games. */
 export function mixedBattlePoints(playerCount: number, rank: number) {
   return 100 * (playerCount - rank);
@@ -118,6 +118,8 @@ export class LiveService {
   private recoveryAvailable = new Set<string>();
   private offlineSince = new Map<string, number>();
   private nextPresenceCleanup = 0;
+  private excludedViewers = new WeakMap<LiveSnapshot, Set<string>>();
+  onWake: (deadline: number) => void = () => {};
   onChanged: (state: LiveSnapshot) => void = () => {};
   constructor(
     private db: Database,
@@ -140,15 +142,16 @@ export class LiveService {
         | 'odd-one-out'
         | 'mixed-battle';
       solo?: boolean;
-      experienceVersion?: 2 | 3 | 4 | 5;
+      experienceVersion?: LiveSnapshot['experienceVersion'];
     } = {},
+    key?: string,
   ) {
-    const state = await this.db.transaction(async (tx) => {
+    const code = await this.db.transaction(async (tx) => {
       await lockGuestData(tx);
       await requireActiveGuest(tx, playerId);
       const [profile] = await tx.select().from(profiles).where(eq(profiles.id, playerId));
       if (!profile) throw new AppError(401, 'Restore your guest profile first.');
-      return this.insertRoom(
+      return allocate(tx, playerId, key, `room:create:${JSON.stringify(input)}`, this.now(), async () => (await this.insertRoom(
         tx,
         profile,
         input.format === 'odd-one-out' || input.format === 'mixed-battle'
@@ -175,7 +178,7 @@ export class LiveService {
           if (version) {
             room.experienceVersion = version;
             if (version >= 3) room.matchNumber = 1;
-            if (room.format === 'counting-boxes') room.rulesVersion = version + 3;
+            if (room.format === 'counting-boxes') room.rulesVersion = Math.min(version + 3, 8);
           }
           if (!input.solo) return;
           const now = this.now();
@@ -184,13 +187,13 @@ export class LiveService {
             room.survival = startBoxes([playerId], now, true, room.rulesVersion);
           else if (room.format === 'odd-one-out') room.odd = startOdd([playerId], now, true, refined);
           else if (room.format === 'reaction-time') room.reaction = startReaction([playerId], now, true);
-          else if (room.format === 'number-memory') room.numberMemory = startNumberMemory([playerId], now, true);
-          else room.memory = startMemory([playerId], now, true, false, refined, version === 5);
+          else if (room.format === 'number-memory') room.numberMemory = startNumberMemory([playerId], now, true, false, false, (version ?? 0) >= 6);
+          else room.memory = startMemory([playerId], now, true, false, refined, (version ?? 0) >= 5, (version ?? 0) >= 6);
           room.status = 'running';
         },
-      );
+      )).code);
     });
-    return this.view(state.code, playerId);
+    return this.view(code, playerId);
   }
   private async insertRoom(
     db: Database | Transaction,
@@ -214,7 +217,8 @@ export class LiveService {
       // ON CONFLICT keeps a rematch transaction usable after a code collision.
       const inserted = await db
         .insert(liveRooms)
-        .values({ id: state.id, code: state.code, state, updatedAt: this.now() })
+        .values({ id: state.id, code: state.code, state, updatedAt: this.now(),
+          nextWakeAt: this.nextWake(state, this.now()) })
         .onConflictDoNothing({ target: liveRooms.code })
         .returning({ id: liveRooms.id });
       if (inserted.length) return state;
@@ -422,7 +426,7 @@ export class LiveService {
       // One alias per room/archive, shared by its internal stage and result references.
       const scrubbed = JSON.parse(JSON.stringify(state).replaceAll(JSON.stringify(id), JSON.stringify(randomUUID()))) as State;
       scrubbed.revision++;
-      await tx.update(liveRooms).set({ state: scrubbed }).where(eq(liveRooms.id, row.id));
+      await tx.update(liveRooms).set({ state: scrubbed, nextWakeAt: scrubbed.status === 'running' ? 0 : row.nextWakeAt }).where(eq(liveRooms.id, row.id));
       changed.push(row.code);
     }
     if (removed.length) {
@@ -434,8 +438,67 @@ export class LiveService {
     return [...new Set(changed)];
   }
 
+  private async membershipRows(tx: Transaction, id: string, activeOnly: boolean) {
+    const member = sql` ${liveRooms.state}->'players' @> ${JSON.stringify([{ id }])}::jsonb`;
+    return tx.select().from(liveRooms).where(and(member,
+      activeOnly ? sql`${liveRooms.state}->>'status' IN ('lobby', 'running')` : undefined));
+  }
+
+  async resetStoredName(tx: Transaction, id: string) {
+    for (const row of await this.membershipRows(tx, id, false)) {
+      const state = row.state as State;
+      for (const roster of [state.players, state.mixed?.stage?.players ?? []]) {
+        const player = roster.find((entry) => entry.id === id);
+        if (player) player.name = 'Player';
+      }
+      state.revision++;
+      await tx.update(liveRooms).set({ state }).where(eq(liveRooms.id, row.id));
+    }
+  }
+
+  async exitForSafety(tx: Transaction, id: string, peer?: string) {
+    const codes: string[] = [];
+    for (const row of await this.membershipRows(tx, id, true)) {
+      const state = row.state as State;
+      if (peer && !state.players.some((player) => player.id === peer)) continue;
+      const player = state.players.find((entry) => entry.id === id)!;
+      if (state.status === 'lobby') {
+        state.players = state.players.filter((entry) => entry.id !== id);
+        if (!state.players.length) state.status = 'closed';
+      } else if (!player.safetyExited) {
+        this.forfeit(state, player, this.now());
+        player.safetyExited = true;
+        const stage = state.mixed?.stage;
+        const staged = stage?.players.find((entry) => entry.id === id);
+        if (stage?.status === 'running' && staged) this.forfeit(stage, staged, this.now());
+      }
+      if (state.hostId === id) {
+        const remaining = state.players.find((entry) => entry.id !== id && !entry.forfeited);
+        if (remaining) state.hostId = remaining.id;
+      }
+      state.revision++;
+      await tx.update(liveRooms).set({ state, updatedAt: this.now(), nextWakeAt: state.status === 'closed' ? null : 0 }).where(eq(liveRooms.id, row.id));
+      codes.push(row.code);
+    }
+    return codes;
+  }
+
+  canWatch(snapshot: LiveSnapshot, id: string) {
+    return snapshot.players.some((player) => player.id === id) &&
+      !this.excludedViewers.get(snapshot)?.has(id);
+  }
+
+  private publicPlayers(state: State) {
+    return state.players.map(({ id, name, avatarId, ready, forfeited, matchAlias, departed }) => ({
+      id, name: visibleDisplayName(name), avatarId: avatarId ?? 'fox', ready, forfeited,
+      ...(matchAlias ? { matchAlias: true as const } : {}),
+      ...(departed ? { departed: true as const } : {}),
+      connected: this.connected(state.code, id),
+    }));
+  }
+
   async publishScrubbedRoom(code: string) {
-    await this.mutate(code, () => {});
+    await this.mutate(code, () => {}, true);
   }
   forgetGuestPresence(id: string) {
     for (const [socketId, rooms] of this.subscriptions) {
@@ -458,7 +521,8 @@ export class LiveService {
         if (this.connected(state.code, player.id)) this.offlineSince.delete(key);
         else if (!this.offlineSince.has(key)) this.offlineSince.set(key, now);
       }
-      if (state.players.some((p) => this.connected(state.code, p.id))) {
+      if (!((state.experienceVersion ?? 0) >= 6 && (state.matchNumber ?? 1) > 1) &&
+        state.players.some((p) => this.connected(state.code, p.id))) {
         state.players = state.players.filter(
           (p) =>
             this.connected(state.code, p.id) ||
@@ -486,7 +550,7 @@ export class LiveService {
       const host = state.players.find(p => p.id === state.hostId);
       if (host?.forfeited || (!this.connected(state.code, state.hostId) &&
         now - (this.offlineSince.get(`${state.code}:${state.hostId}`) ?? now) >= 30000)) {
-        const successor = state.players.find(p => !p.forfeited && this.connected(state.code, p.id));
+        const successor = state.players.find(p => !p.forfeited && !p.departed && this.connected(state.code, p.id));
         if (successor) state.hostId = successor.id;
       }
     }
@@ -562,7 +626,7 @@ export class LiveService {
         ...state,
         mixed: undefined,
         format,
-        rulesVersion: state.experienceVersion && format === 'counting-boxes' ? (state.experienceVersion === 5 ? 8 : (state.experienceVersion ?? 0) >= 4 ? 7 : (state.experienceVersion ?? 0) >= 3 ? 6 : 5) : 3,
+        rulesVersion: state.experienceVersion && format === 'counting-boxes' ? ((state.experienceVersion ?? 0) >= 5 ? 8 : (state.experienceVersion ?? 0) >= 4 ? 7 : (state.experienceVersion ?? 0) >= 3 ? 6 : 5) : 3,
         roundCount: format === 'odd-one-out' ? 5 : 1,
         history: [],
         players: state.players.map((p) => ({ ...p })),
@@ -577,10 +641,10 @@ export class LiveService {
         // A live-only cap keeps an absent answer from blocking the mixed match.
         stage.round!.deadline = stage.round!.displayUntil + 30_000;
       } else if (format === 'visual-memory') {
-        stage.memory = startMemory(ids, now, false, (state.experienceVersion ?? 0) >= 3, (state.experienceVersion ?? 0) >= 4, state.experienceVersion === 5);
+        stage.memory = startMemory(ids, now, false, (state.experienceVersion ?? 0) >= 3, (state.experienceVersion ?? 0) >= 4, (state.experienceVersion ?? 0) >= 5, (state.experienceVersion ?? 0) >= 6);
         stage.memory.endsAt = stage.memory.startsAt + 45_000;
       } else if (format === 'number-memory') {
-        stage.numberMemory = startNumberMemory(ids, now, false, !!state.experienceVersion, (state.experienceVersion ?? 0) >= 4);
+        stage.numberMemory = startNumberMemory(ids, now, false, !!state.experienceVersion, (state.experienceVersion ?? 0) >= 4, (state.experienceVersion ?? 0) >= 6);
         stage.numberMemory.endsAt = stage.numberMemory.startsAt + 45_000;
       } else if (format === 'reaction-time') {
         stage.reaction = startReaction(ids, now, false, !!state.experienceVersion, (state.experienceVersion ?? 0) >= 4);
@@ -668,7 +732,7 @@ export class LiveService {
       rematchCode: state.rematchCode,
       nextAt: state.nextAt ?? mixed.prepareUntil,
       standings,
-      players: state.players.map((p) => ({ ...p, connected: this.connected(state.code, p.id) })),
+      players: this.publicPlayers(state),
       mixed: {
         index: mixed.index + 1,
         total: 5,
@@ -686,14 +750,79 @@ export class LiveService {
       },
     };
   }
+  private nextWake(state: State, updatedAt: number): number | null {
+    const now = this.now();
+    const deadlines: number[] = [];
+    const add = (...values: (number | null | undefined)[]) => {
+      for (const value of values) if (value != null && value > now) deadlines.push(value);
+    };
+    if (state.status === 'lobby') add(state.expiresAt);
+    if (this.presence.has(state.code) && !state.archived && state.status !== 'closed') {
+      for (const p of state.players) {
+        const since = this.offlineSince.get(`${state.code}:${p.id}`);
+        if (since !== undefined) {
+          if (state.status === 'lobby' && state.hostId === p.id) add(since + 20_000);
+          add(since + 30_000);
+        }
+      }
+    }
+    if (state.status === 'running') {
+      const stage = state.mixed?.stage ?? state;
+      const { round, survival, memory, numberMemory, reaction, odd } = stage;
+      add(state.nextAt, state.mixed?.prepareUntil);
+      if (stage.status === 'running' && !state.nextAt) {
+        if (round) {
+          add(round.startsAt, round.deadline, stage.nextAt);
+          if (this.abandonedCandidate(state)) {
+            const end = updatedAt + abandonedRoomMs;
+            deadlines.push(end > now ? end : now);
+          }
+        }
+        if (survival)
+          add(survival.startsAt, survival.deadline, survival.nextAt, survival.readyDeadline,
+            survival.reviewUntil, survival.endsAt);
+        if (memory?.reveal) add(memory.reveal.nextAt);
+        else if (memory) {
+          add(memory.deadline, memory.endsAt);
+          for (const p of memory.players) {
+            if (p.phase === 'prepare') add(p.startsAt);
+            if (p.phase === 'display') add(p.displayUntil);
+            if (!memory.shared && (p.phase === 'cleared' || p.phase === 'lifeLost')) add(p.nextAt);
+          }
+        }
+        if (numberMemory?.reveal) add(numberMemory.reveal.nextAt);
+        else if (numberMemory) {
+          add(numberMemory.endsAt);
+          for (const p of numberMemory.players) {
+            if (p.phase === 'prepare') add(p.startsAt);
+            if (p.phase === 'display') add(p.displayUntil);
+            if (p.phase === 'recall') add(p.answerDeadline);
+            if (p.phase === 'cleared') add(p.nextAt);
+          }
+        }
+        if (reaction) {
+          add(reaction.endsAt, reaction.sharedNextAt);
+          for (const p of reaction.players) add(p.active?.greenAt, p.active?.expiresAt);
+        }
+        if (odd) add(odd.nextAt ?? (odd.visible ? odd.deadline : odd.startsAt));
+      }
+    }
+    return deadlines.length ? Math.min(...deadlines) : null;
+  }
+  private abandonedCandidate(state: State) {
+    return state.status === 'running' && !state.mixed && state.round?.deadline === null &&
+      !state.nextAt && !this.presence.has(state.code);
+  }
   private async mutate(
     code: string,
     operation: (state: State, tx: Transaction) => Promise<void> | void,
-    quiet = false,
+    force = false,
     viewerId?: string,
   ) {
     let changed = false;
     let recoveryChanged = false;
+    let due = false;
+    let wakeAt: number | null = null;
     const snapshot = await this.db.transaction(async (tx) => {
       await lockGuestData(tx);
       if (viewerId) await requireActiveGuest(tx, viewerId);
@@ -701,7 +830,7 @@ export class LiveService {
       if (!row) throw new AppError(404, 'Room not found.');
       const state = row.state as State;
       const before = JSON.stringify(state);
-      const currentProfiles = await tx
+      const currentProfiles = viewerId ? await tx
         .select()
         .from(profiles)
         .where(
@@ -709,7 +838,7 @@ export class LiveService {
             profiles.id,
             state.players.map((p) => p.id),
           ),
-        );
+        ) : [];
       for (const player of state.players) {
         const profile = currentProfiles.find((p) => p.id === player.id);
         if (profile) {
@@ -718,34 +847,41 @@ export class LiveService {
         }
       }
 
+      if (this.abandonedCandidate(state) && row.updatedAt <= this.now() - abandonedRoomMs)
+        state.status = 'closed';
       this.advance(state);
       await operation(state, tx);
       this.advance(state);
-      if (JSON.stringify(state) !== before) {
-        changed = true;
-        state.revision++;
-        await tx
-          .update(liveRooms)
-          .set({ state, updatedAt: this.now() })
-          .where(eq(liveRooms.id, row.id));
+      changed = JSON.stringify(state) !== before;
+      due = row.nextWakeAt !== null && row.nextWakeAt <= this.now();
+      const updatedAt = changed ? this.now() : row.updatedAt;
+      wakeAt = this.nextWake(state, updatedAt);
+      if (changed || due || wakeAt !== row.nextWakeAt) {
+        // Revisions also order a phase-only projection, such as a cue release.
+        if (changed || due) state.revision++;
+        await tx.update(liveRooms).set({ state, updatedAt, nextWakeAt: wakeAt }).where(eq(liveRooms.id, row.id));
       }
       const projected = this.publicState(state);
+      if (state.status === 'running')
+        this.excludedViewers.set(projected, new Set(state.players.filter((p) => p.safetyExited || p.departed).map((p) => p.id)));
       const recoverable = this.presence.has(code) && projected.canContinueWithoutOffline === true;
       recoveryChanged = this.recoveryAvailable.has(code) !== recoverable;
       if (recoverable) this.recoveryAvailable.add(code);
       else this.recoveryAvailable.delete(code);
       return projected;
     });
-    if (!quiet || changed || recoveryChanged) this.onChanged(snapshot);
+    if (wakeAt !== null) this.onWake(wakeAt);
+    if (force || changed || due || recoveryChanged) this.onChanged(snapshot);
     return this.forPlayer(snapshot, viewerId);
   }
-  async view(code: string, playerId: string) {
+  async view(code: string, playerId: string, force = false) {
     return this.mutate(
       code,
       (state) => {
-        this.member(state, playerId);
+        const member = this.member(state, playerId);
+        if (state.status === 'running' && (member.safetyExited || member.departed)) throw unavailable();
       },
-      false,
+      force,
       playerId,
     );
   }
@@ -763,7 +899,12 @@ export class LiveService {
           throw new AppError(409, 'Update Brain Battle to join this room.');
         if ((state.experienceVersion ?? 0) >= 3 && experienceVersion !== undefined && experienceVersion < state.experienceVersion!)
           throw new AppError(409, 'Update Brain Battle to join this room.');
-        if (state.players.some((p) => p.id === playerId)) return;
+        const member = state.players.find((p) => p.id === playerId);
+        if (member) {
+          if (state.status === 'running' && (member.safetyExited || member.departed)) throw unavailable();
+          return;
+        }
+        if (!await pairAllowed(tx, playerId, state.players.map((p) => p.id))) throw unavailable();
         if (state.mode === 'solo') throw new AppError(403, 'Solo games are private.');
         if (state.status === 'closed')
           throw new AppError(410, 'This room has expired or closed. Ask for a new code.');
@@ -783,11 +924,27 @@ export class LiveService {
       playerId,
     );
   }
+  private selectFormat(state: State, format: NonNullable<State['format']>) {
+    if (state.format === format) return;
+    state.format = format;
+    state.rulesVersion = format === 'counting-boxes' ? Math.min((state.experienceVersion ?? 3) + 3, 8) : 1;
+    state.roundCount = ['mixed-battle', 'odd-one-out'].includes(format) ? 5 : 1;
+    delete state.mixed;
+    if (format === 'mixed-battle') state.mixed = { index: 0, games: [] };
+    for (const player of state.players) player.ready = false;
+  }
   async command(code: string, id: string, command: LiveCommand) {
     return this.mutate(
       code,
       async (outer, tx) => {
         const membership = this.member(outer, id);
+        if (outer.status === 'running' && membership.safetyExited) throw unavailable();
+        if (membership.departed && command.action !== 'leave') throw unavailable();
+        if (command.action === 'rematch') {
+          const peers = outer.players.filter((p) => !p.matchAlias && p.id !== id);
+          if (membership.safetyExited || !await pairAllowed(tx, id, peers.map((p) => p.id))) throw unavailable();
+          for (const peer of peers) if (await restricted(tx, peer.id)) throw unavailable();
+        }
         if ((outer.experienceVersion ?? 0) >= 3 && !outer.archived && command.matchNumber !== outer.matchNumber)
           throw new AppError(409, 'This match has changed. Refresh the room and try again.');
         const gameplay = !['start', 'ready', 'rematch', 'select-game', 'next-ready'].includes(command.action);
@@ -795,9 +952,22 @@ export class LiveService {
           if (command.action === 'rematch') return;
           throw new AppError(409, 'This result is saved. Return to the room to play again.');
         }
-        if (outer.mixed && command.action === 'leave' && outer.status === 'running') {
-          membership.forfeited = true;
-          if (!outer.mixed.stage) return;
+        if (command.action === 'leave' && outer.status !== 'lobby') {
+          if (outer.status === 'running') {
+            this.forfeit(outer, membership, this.now());
+            const stage = outer.mixed?.stage;
+            if (stage?.status === 'running') this.forfeit(stage, this.member(stage, id), this.now());
+          }
+          if (outer.mode !== 'solo' && (outer.experienceVersion ?? 0) >= 3) {
+            membership.departed = true;
+            if (outer.hostId === id) {
+              const remaining = outer.players.filter(p => !p.departed && !p.safetyExited && !p.matchAlias &&
+                (!p.forfeited || (outer.experienceVersion ?? 0) >= 6));
+              const nextHost = remaining.find(p => this.connected(code, p.id)) ?? remaining[0];
+              if (nextHost) outer.hostId = nextHost.id;
+            }
+          }
+          return;
         }
         if (membership.forfeited && gameplay && command.action !== 'leave') return;
         if (
@@ -814,13 +984,7 @@ export class LiveService {
           if ((state.experienceVersion ?? 0) < 3 || state.status !== 'lobby')
             throw new AppError(409, 'Choose a game in the lobby.');
           if (state.hostId !== id) throw new AppError(403, 'Only the host can choose the game.');
-          if (state.format === command.format) return;
-          state.format = command.format;
-          state.rulesVersion = command.format === 'counting-boxes' ? state.experienceVersion === 5 ? 8 : (state.experienceVersion ?? 0) >= 4 ? 7 : 6 : 1;
-          state.roundCount = ['mixed-battle', 'odd-one-out'].includes(command.format) ? 5 : 1;
-          delete state.mixed;
-          if (command.format === 'mixed-battle') state.mixed = { index: 0, games: [] };
-          for (const p of state.players) p.ready = false;
+          this.selectFormat(state, command.format);
           return;
         }
         if (command.action === 'next-ready') {
@@ -885,19 +1049,21 @@ export class LiveService {
           );
           return;
         }
-        if (command.action === 'memory-tap' || command.action === 'memory-retry') {
+        if (command.action === 'memory-tap' || command.action === 'memory-taps' || command.action === 'memory-retry') {
           if (!state.memory) throw new AppError(409, 'Visual Memory has not started.');
           const p = state.memory.players.find((p) => p.playerId === id)!;
           if (state.status !== 'running' || player.forfeited) return;
           if (command.level !== p.level || command.attempt !== p.attempt) return;
           if (p.phase !== 'recall') return;
-          if (command.action === 'memory-tap') {
-            if (command.tile >= p.gridSize * p.gridSize)
-              throw new AppError(400, 'Tile is outside this grid.');
-            tapMemory(state.memory, id, command.tile, now);
-          } else {
+          if (command.action === 'memory-retry') {
             if (state.memory.refined) throw new AppError(409, 'Retry is no longer available. Tap the remembered tiles.');
             retryMemory(state.memory, id, now);
+          } else {
+            const tiles = command.action === 'memory-tap' ? [command.tile] : command.tiles;
+            if (tiles.some(tile => tile >= p.gridSize * p.gridSize))
+              throw new AppError(400, 'Tile is outside this grid.');
+            // Each batch is an ordered prefix. An overlapping retry changes only the new tiles.
+            for (const tile of tiles) tapMemory(state.memory, id, tile, now);
           }
           return;
         }
@@ -911,17 +1077,20 @@ export class LiveService {
               state.mode ?? 'party', state.capacity ?? 8, state.rulesVersion, state.format);
             const saved: State = { ...state, id: archive.id, code: archive.code,
               archived: true, rematchCode: state.code };
-            await tx.update(liveRooms).set({ state: saved }).where(eq(liveRooms.id, archive.id));
+            await tx.update(liveRooms).set({ state: saved, nextWakeAt: null }).where(eq(liveRooms.id, archive.id));
             const fresh = this.newRoom(player, state.roundCount ?? 1, 'party', 8,
               state.rulesVersion, state.format);
             const retained = { id: state.id, code: state.code, revision: state.revision,
               experienceVersion: state.experienceVersion, matchNumber: (state.matchNumber ?? 1) + 1,
-              players: state.players.filter(p => !p.forfeited && !p.matchAlias).map(p => ({ ...p, ready: false })) };
+              players: state.players.filter(p => !p.matchAlias && !p.departed && !p.safetyExited &&
+                (!p.forfeited || (state.experienceVersion ?? 0) >= 6))
+                .map(p => ({ ...p, ready: false, forfeited: false })) };
             // Transfer the host if the previous host explicitly left.
             fresh.hostId = retained.players.some(p => p.id === state.hostId)
               ? state.hostId : retained.players[0]?.id ?? id;
             for (const key of Object.keys(state)) Reflect.deleteProperty(state, key);
             Object.assign(state, fresh, retained);
+            if (command.format) this.selectFormat(state, command.format);
             return;
           }
           if (state.status !== 'completed')
@@ -946,6 +1115,7 @@ export class LiveService {
               state.format ?? 'counting-boxes',
             );
             next.experienceVersion = state.experienceVersion;
+            if ((next.experienceVersion ?? 0) >= 3) next.matchNumber = 1;
             await tx.update(liveRooms).set({ state: next }).where(eq(liveRooms.id, next.id));
             state.rematchCode = next.code;
             if (state.mode === 'solo') {
@@ -955,8 +1125,8 @@ export class LiveService {
               else if (next.format === 'reaction-time')
                 next.reaction = startReaction([id], now, true);
               else if (next.format === 'number-memory')
-                next.numberMemory = startNumberMemory([id], now, true);
-              else next.memory = startMemory([id], now, true, false, (next.experienceVersion ?? 0) >= 4, next.experienceVersion === 5);
+                next.numberMemory = startNumberMemory([id], now, true, false, false, (next.experienceVersion ?? 0) >= 6);
+              else next.memory = startMemory([id], now, true, false, (next.experienceVersion ?? 0) >= 4, (next.experienceVersion ?? 0) >= 5, (next.experienceVersion ?? 0) >= 6);
               next.status = 'running';
               await tx.update(liveRooms).set({ state: next }).where(eq(liveRooms.id, next.id));
             }
@@ -968,8 +1138,6 @@ export class LiveService {
             state.players = state.players.filter((p) => p.id !== id);
             if (!state.players.length) state.status = 'closed';
             else if (state.hostId === id) state.hostId = state.players[0].id;
-          } else if (state.status === 'running') {
-            this.forfeit(state, player, now);
           }
           return;
         }
@@ -1063,6 +1231,7 @@ export class LiveService {
             false,
             !!state.experienceVersion,
             (state.experienceVersion ?? 0) >= 4,
+            (state.experienceVersion ?? 0) >= 6,
           );
         else if (state.format === 'visual-memory')
           state.memory = startMemory(
@@ -1071,7 +1240,8 @@ export class LiveService {
             false,
             (state.experienceVersion ?? 0) >= 3,
             (state.experienceVersion ?? 0) >= 4,
-            state.experienceVersion === 5,
+            (state.experienceVersion ?? 0) >= 5,
+            (state.experienceVersion ?? 0) >= 6,
           );
         else this.startRound(state, 1);
         state.status = 'running';
@@ -1092,6 +1262,7 @@ export class LiveService {
       sockets = new Set();
       room.set(playerId, sockets);
     }
+    const firstPresence = sockets.size === 0;
     sockets.add(socketId);
     let subscription = this.subscriptions.get(socketId);
     if (!subscription) {
@@ -1101,7 +1272,7 @@ export class LiveService {
     subscription.set(code, playerId);
     this.offlineSince.delete(`${code}:${playerId}`);
     try {
-      return await this.view(code, playerId);
+      return await this.view(code, playerId, firstPresence);
     } catch (error) {
       this.unwatch(code, playerId, socketId);
       throw error;
@@ -1126,55 +1297,42 @@ export class LiveService {
   async disconnect(socketId: string) {
     const changed = [...(this.subscriptions.get(socketId) ?? [])]
       .filter(([code, id]) => this.unwatch(code, id, socketId));
-    for (const [code] of changed) await this.mutate(code, () => {});
+    for (const [code] of changed) await this.mutate(code, () => {}, true);
   }
   async tickRoom(code: string) {
-    await this.mutate(code, () => {}, true);
-  }
-  private async closeAbandonedRooms(now: number) {
-    const status = sql`${liveRooms.state}->>'status'`;
-    const eligible = sql`(${status} = 'lobby' AND (${liveRooms.state}->>'expiresAt')::bigint <= ${now}) OR (
-      ${status} = 'running' AND ${waitingForUntimedAnswer} AND ${liveRooms.updatedAt} <= ${now - abandonedRoomMs}
-    )`;
-    const excludesWatching = () => this.presence.size ? notInArray(liveRooms.code, [...this.presence.keys()]) : undefined;
-    const candidates = await this.db.select({ id: liveRooms.id }).from(liveRooms)
-      .where(and(sql`${status} IN ('lobby', 'running')`, eligible, excludesWatching()))
-      .orderBy(asc(liveRooms.updatedAt), asc(liveRooms.id))
-      .limit(50);
-    if (!candidates.length) return;
-    // Recheck eligibility after selecting the batch. Preserve the row, scores and membership.
-    await this.db.transaction(async (tx) => {
-      await lockGuestData(tx);
-      await tx.update(liveRooms).set({
-        state: sql`${liveRooms.state} || jsonb_build_object('status', 'closed'::text,
-          'revision', (${liveRooms.state}->>'revision')::bigint + 1)`,
-        updatedAt: now,
-      }).where(and(inArray(liveRooms.id, candidates.map(({ id }) => id)), eligible, excludesWatching()));
-    });
+    await this.mutate(code, () => {});
   }
   async tick() {
     const now = this.now();
-    const runHousekeeping = now >= this.nextPresenceCleanup;
-    if (runHousekeeping) {
+    if (now >= this.nextPresenceCleanup) {
       this.nextPresenceCleanup = now + 60_000;
       for (const [key, since] of this.offlineSince)
         if (now - since > 3 * 60 * 60 * 1000) this.offlineSince.delete(key);
     }
-    const watchedCodes = [...this.presence.keys()];
-    const watched = watchedCodes.length ? inArray(liveRooms.code, watchedCodes) : sql`false`;
-    const rows = await this.db
-      .select({ code: liveRooms.code })
-      .from(liveRooms)
-      .where(sql`(${liveRooms.state}->>'status' = 'running' AND (${watched} OR NOT (${waitingForUntimedAnswer}))) OR (${watched} AND (
-        ${liveRooms.state}->>'status' = 'lobby' OR (
-          ${liveRooms.state}->>'status' = 'completed' AND
-          ${liveRooms.state}->>'experienceVersion' IN ('3', '4', '5') AND
-          COALESCE(${liveRooms.state}->>'archived', 'false') <> 'true' AND
-          (${liveRooms.state}->>'expiresAt')::bigint > ${now}
-        )
-      ))`);
-    for (const row of rows) await this.mutate(row.code, () => {}, true);
-    if (runHousekeeping) await this.closeAbandonedRooms(now);
+    const rows = await this.db.select({ code: liveRooms.code, at: liveRooms.nextWakeAt }).from(liveRooms)
+      .where(isNotNull(liveRooms.nextWakeAt))
+      .orderBy(asc(liveRooms.nextWakeAt), asc(liveRooms.id)).limit(51);
+    let processed = 0;
+    let failed = 0;
+    const oldestDeadline = rows.find(row => row.at! > 0)?.at ?? now;
+    const lagMs = Math.max(0, now - oldestDeadline);
+    for (const row of rows) {
+      if (row.at! > now || processed === 50) {
+        this.onWake(row.at!);
+        break;
+      }
+      try {
+        await this.tickRoom(row.code);
+      } catch {
+        failed++;
+        const retry = now + 5000;
+        await this.db.update(liveRooms).set({ nextWakeAt: retry })
+          .where(and(eq(liveRooms.code, row.code), eq(liveRooms.nextWakeAt, row.at!)));
+        this.onWake(retry);
+      }
+      processed++;
+    }
+    return { processed, lagMs, failed };
   }
   private publicState(state: State): LiveSnapshot {
     const now = this.now();
@@ -1248,19 +1406,12 @@ export class LiveService {
           rank: 0,
         };
       }),
-      players: state.players.map((p) => ({
-        id: p.id,
-        name: p.name,
-        avatarId: p.avatarId ?? 'fox',
-        ready: p.ready,
-        forfeited: p.forfeited,
-        connected: this.connected(state.code, p.id),
-      })),
+      players: this.publicPlayers(state),
     };
     if (state.survival) {
       const s = state.survival;
       snapshot.survival = { level: s.level, endsAt: s.endsAt, players: s.players, reviewUntil: s.reviewUntil, revealDurationMs: s.revealDurationMs, ready: s.ready, manualProgression: s.rulesVersion === 8, readyDeadline: s.readyDeadline, inactive: s.inactive };
-      snapshot.round = boxesRound(s, now);
+      snapshot.round = boxesRound(s, now, (state.experienceVersion ?? 0) >= 7);
       snapshot.nextAt = s.nextAt;
       snapshot.lineup = [];
       snapshot.standings = s.players.map((p) => ({
@@ -1286,7 +1437,7 @@ export class LiveService {
       return snapshot;
     }
     if (state.reaction) {
-      snapshot.reaction = reactionView(state.reaction);
+      snapshot.reaction = reactionView(state.reaction, now, (state.experienceVersion ?? 0) >= 7 && state.reaction.shared === true);
       snapshot.standings = state.reaction.players.map((p) => ({
         playerId: p.playerId,
         points: 0,
@@ -1355,7 +1506,8 @@ export class LiveService {
         submitted: round.results.map((r) => r.playerId),
       };
       // Prewarm public geometry for a scheduled future display; private generation material stays server-only.
-      if (state.status === 'running' && now < round.displayUntil)
+      if (state.status === 'running' && now < round.displayUntil &&
+        ((state.experienceVersion ?? 0) < 7 || now >= round.startsAt))
         snapshot.round.puzzle = getGame(GAME_ID, state.rulesVersion).generate(
           round.seed,
           round.number ?? 1,
@@ -1428,170 +1580,86 @@ export class LiveService {
     };
   }
 
-  async boxesHistory(playerId: string) {
-    const rows = await this.db
-      .select()
-      .from(liveRooms)
-      .where(sql`${liveRooms.state}->'players' @> ${JSON.stringify([{ id: playerId }])}::jsonb`)
-      .orderBy(desc(liveRooms.updatedAt));
-    let bestLevel = 0;
-    const games: {
-      code: string;
-      level: number;
-      completed: boolean;
-      updatedAt: number;
-      mode: string;
-    }[] = [];
-    for (const row of rows) {
-      const s = row.state as State;
-      if (!s.survival) continue;
-      const p = s.survival.players.find((p) => p.playerId === playerId);
-      if (!p) continue;
-      if (!p.left) bestLevel = Math.max(bestLevel, p.completedLevel);
-      if (games.length < 20)
-        games.push({
-          code: s.code,
-          level: p.completedLevel,
-          completed: s.status === 'completed',
-          updatedAt: row.updatedAt,
-          mode: s.mode ?? 'duel',
-        });
-    }
-    return { bestLevel, games };
+  private async historyRows(playerId: string, game: 'survival' | 'odd' | 'reaction' | 'numberMemory' | 'memory') {
+    const participant = JSON.stringify([{ playerId }]);
+    const roster = JSON.stringify([{ id: playerId }]);
+    const path = sql`live_rooms.state -> ${game} -> 'players'`;
+    const membership = sql`live_rooms.state->'players' @> ${roster}::jsonb`;
+    const recent = this.db.select().from(liveRooms)
+      .where(and(membership, sql`${path} @> ${participant}::jsonb`))
+      .orderBy(desc(liveRooms.updatedAt), desc(liveRooms.id)).limit(20);
+    // Aggregate lifetime bests in SQL, without transferring old JSONB rooms or taking write locks.
+    const best = readRows<{ best: number | null; level: number | null }>(this.db, sql`
+      SELECT
+        CASE WHEN ${game} = 'reaction' THEN min((
+          SELECT avg((a->>'milliseconds')::double precision) FROM jsonb_array_elements(p->'attempts') AS a
+        )) FILTER (WHERE p->>'finishReason' = 'complete')
+        ELSE max((p->>'score')::integer) FILTER (WHERE ${game} = 'odd' AND
+             state->>'mode' = 'solo' AND state->>'status' = 'completed' AND NOT (p->>'left')::boolean)
+        END AS best,
+        max(CASE
+          WHEN ${game} = 'odd' AND state->>'mode' = 'solo' AND state->>'status' = 'completed'
+            AND NOT (p->>'left')::boolean THEN (p->>'level')::integer
+          WHEN ${game} = 'memory' THEN (p->>'level')::integer
+          WHEN ${game} = 'numberMemory' OR (${game} = 'survival' AND NOT (p->>'left')::boolean)
+            THEN (p->>'completedLevel')::integer
+        END) AS level
+      FROM live_rooms CROSS JOIN LATERAL jsonb_array_elements(${path}) AS p
+      WHERE ${membership} AND p->>'playerId' = ${playerId}
+    `);
+    const [rows, aggregate] = await Promise.all([recent, best]);
+    return { rows: rows.map(row => ({ ...row, state: row.state as State })), best: aggregate[0] };
   }
+
+  async boxesHistory(playerId: string) {
+    const { rows, best } = await this.historyRows(playerId, 'survival');
+    return { bestLevel: best.level ?? 0, games: rows.map(({ state: s, updatedAt }) => ({
+      code: s.code, mode: s.mode ?? 'duel', updatedAt, completed: s.status === 'completed',
+      level: s.survival!.players.find(p => p.playerId === playerId)!.completedLevel,
+    })) };
+  }
+
   async oddHistory(playerId: string): Promise<OddHistory> {
-    const rows = await this.db
-      .select()
-      .from(liveRooms)
-      .where(
-        and(
-          sql`${liveRooms.state}->>'format' = 'odd-one-out'`,
-          sql`${liveRooms.state}->'players' @> ${JSON.stringify([{ id: playerId }])}::jsonb`,
-        ),
-      )
-      .orderBy(desc(liveRooms.updatedAt));
-    const history: OddHistory = { bestScore: 0, bestLevel: 0, games: [] };
-    for (const row of rows) {
-      const s = await this.view(row.code, playerId);
-      const p = s.odd?.players.find((p) => p.playerId === playerId);
-      if (!p) continue;
-      if (s.mode === 'solo' && s.status === 'completed' && !p.left) {
-        history.bestScore = Math.max(history.bestScore, p.score);
-        history.bestLevel = Math.max(history.bestLevel, p.level);
-      }
-      if (history.games.length < 20)
-        history.games.push({
-          code: s.code,
-          mode: s.mode,
-          updatedAt: row.updatedAt,
-          completed: s.status === 'completed',
-          score: p.score,
-          level: p.level,
-          correct: p.correct,
-          rank: s.standings.find((s) => s.playerId === playerId)!.rank,
-        });
-    }
-    return history;
+    const { rows, best } = await this.historyRows(playerId, 'odd');
+    return { bestScore: best.best ?? 0, bestLevel: best.level ?? 0, games: rows.map(({ state, updatedAt }) => {
+      const s = this.publicState(state);
+      const p = s.odd!.players.find(p => p.playerId === playerId)!;
+      return { code: s.code, mode: s.mode, updatedAt, completed: s.status === 'completed',
+        score: p.score, level: p.level, correct: p.correct,
+        rank: s.standings.find(entry => entry.playerId === playerId)!.rank };
+    }) };
   }
 
   async reactionHistory(playerId: string): Promise<ReactionHistory> {
-    const rows = await this.db
-      .select()
-      .from(liveRooms)
-      .where(
-        and(
-          sql`${liveRooms.state}->>'format' = 'reaction-time'`,
-          sql`${liveRooms.state}->'players' @> ${JSON.stringify([{ id: playerId }])}::jsonb`,
-        ),
-      )
-      .orderBy(desc(liveRooms.updatedAt));
-    const games: ReactionHistory['games'] = [];
-    let bestAverageMs: number | null = null;
-    for (const row of rows) {
-      const s = await this.view(row.code, playerId);
-      const p = s.reaction?.players.find((p) => p.playerId === playerId);
-      if (!p) continue;
-      const complete = p.phase === 'finished';
-      if (p.finishReason === 'complete' && p.averageMs !== undefined)
-        bestAverageMs = Math.min(bestAverageMs ?? Infinity, p.averageMs);
-      if (games.length < 20)
-        games.push({
-          code: s.code,
-          mode: s.mode,
-          updatedAt: row.updatedAt,
-          completed: complete,
-          averageMs: complete ? p.averageMs! : null,
-          fastestMs: p.fastestMs ?? null,
-          rank: s.standings.find((s) => s.playerId === playerId)!.rank,
-          attempts: p.completedAttempts,
-        });
-    }
-    return { bestAverageMs, games };
+    const { rows, best } = await this.historyRows(playerId, 'reaction');
+    return { bestAverageMs: best.best, games: rows.map(({ state, updatedAt }) => {
+      const s = this.publicState(state);
+      const p = s.reaction!.players.find(p => p.playerId === playerId)!;
+      return { code: s.code, mode: s.mode, updatedAt, completed: p.phase === 'finished',
+        averageMs: p.phase === 'finished' ? p.averageMs ?? null : null,
+        fastestMs: p.fastestMs ?? null, rank: s.standings.find(entry => entry.playerId === playerId)!.rank,
+        attempts: p.completedAttempts };
+    }) };
   }
 
   async numberHistory(playerId: string): Promise<NumberMemoryHistory> {
-    const rows = await this.db
-      .select()
-      .from(liveRooms)
-      .where(
-        and(
-          sql`${liveRooms.state}->>'format' = 'number-memory'`,
-          sql`${liveRooms.state}->'players' @> ${JSON.stringify([{ id: playerId }])}::jsonb`,
-        ),
-      )
-      .orderBy(desc(liveRooms.updatedAt));
-    const games: NumberMemoryHistory['games'] = [];
-    let bestLevel = 0;
-    for (const row of rows) {
-      // Lazily finalize original clocks, including rooms recovered after a server restart.
-      const snapshot = await this.view(row.code, playerId);
-      const p = snapshot.numberMemory?.players.find((p) => p.playerId === playerId);
-      if (!p) continue;
-      bestLevel = Math.max(bestLevel, p.completedLevel);
-      if (games.length < 20)
-        games.push({
-          code: snapshot.code,
-          mode: snapshot.mode,
-          updatedAt: row.updatedAt,
-          completed: snapshot.status === 'completed',
-          level: p.completedLevel,
-          score: p.score,
-          rank: snapshot.standings.find((s) => s.playerId === playerId)!.rank,
-        });
-    }
-    return { bestLevel, games };
+    const { rows, best } = await this.historyRows(playerId, 'numberMemory');
+    return { bestLevel: best.level ?? 0, games: rows.map(({ state, updatedAt }) => {
+      const s = this.publicState(state);
+      const p = s.numberMemory!.players.find(p => p.playerId === playerId)!;
+      return { code: s.code, mode: s.mode, updatedAt, completed: s.status === 'completed',
+        level: p.completedLevel, score: p.score, rank: s.standings.find(entry => entry.playerId === playerId)!.rank };
+    }) };
   }
 
   async memoryHistory(playerId: string): Promise<MemoryHistory> {
-    const rows = await this.db
-      .select()
-      .from(liveRooms)
-      .where(
-        and(
-          sql`${liveRooms.state}->>'format' = 'visual-memory'`,
-          sql`${liveRooms.state}->'players' @> ${JSON.stringify([{ id: playerId }])}::jsonb`,
-        ),
-      )
-      .orderBy(desc(liveRooms.updatedAt));
-    const games: MemoryHistory['games'] = [];
-    let bestLevel = 0;
-    for (const row of rows) {
-      const state = row.state as State;
-      const p = state.memory?.players.find((p) => p.playerId === playerId);
-      if (!p) continue;
-      bestLevel = Math.max(bestLevel, p.level);
-      if (games.length < 20)
-        games.push({
-          code: state.code,
-          mode: state.mode ?? 'duel',
-          updatedAt: row.updatedAt,
-          completed: state.status === 'completed',
-          level: p.level,
-          score: p.score,
-          lives: p.lives,
-          rank: this.publicState(state).standings.find((s) => s.playerId === playerId)!.rank,
-        });
-    }
-    return { bestLevel, games };
+    const { rows, best } = await this.historyRows(playerId, 'memory');
+    return { bestLevel: best.level ?? 0, games: rows.map(({ state, updatedAt }) => {
+      const s = this.publicState(state);
+      const p = s.memory!.players.find(p => p.playerId === playerId)!;
+      return { code: s.code, mode: s.mode, updatedAt, completed: s.status === 'completed',
+        level: p.level, score: p.score, lives: p.lives,
+        rank: s.standings.find(entry => entry.playerId === playerId)!.rank };
+    }) };
   }
 }

@@ -30,10 +30,7 @@ export const profileInput = z
     avatarId: z.enum(avatarIds).optional(),
     name: z
       .string()
-      .trim()
-      .min(2)
-      .max(24)
-      .regex(/^[\p{L}\p{N} _-]+$/u, 'Use letters, numbers, spaces, _ or -'),
+      .max(96),
   })
   .strict();
 export const createMatchInput = z
@@ -59,7 +56,7 @@ export type RoundRules = {
   feedbackMs: number;
   gridSize?: number;
 };
-export type Profile = { id: string; name: string; avatarId?: string };
+export type Profile = { id: string; name: string; avatarId?: string; matchAlias?: true };
 export type AttemptView = { score: number; correct: boolean; timedOut: boolean };
 export type AnswerReveal = {
   puzzle: Puzzle;

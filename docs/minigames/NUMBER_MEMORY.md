@@ -2,7 +2,7 @@
 
 ## Native shared elimination — November 24, 2026
 
-Current Play with Friends rooms use experience version 4 and retain shared elimination mechanics. Active players share one
+Current Play with Friends rooms use experience version 6 and retain the shared elimination mechanics introduced in version 4. Active players share one
 level and the existing digits-plus-one-second display. Answers allow 30 seconds.
 The server withholds even an early failed player's solution until every current
 submission locks or expires. A shared reveal shows the correct string, every submitted string, and advance/elimination status: 2s when every active player succeeds, 6s when someone fails or times out, then 1s preparation. Older v2/v3 rooms retain their saved 4s reveal. Digits are compared
@@ -52,7 +52,16 @@ fresh run at level 1.
 
 The formula continues at higher levels. Numbers remain strings throughout the
 system, preserving every digit beyond integer precision limits. Longer numbers
-use smaller typography and multiple rows on compact iPhones.
+use smaller typography and multiple rows on compact iPhones. Recall centers the
+entry field and shows a wrapped preview once more than 12 digits are entered.
+
+In v6 the API anchors the window when it releases the display phase. It keeps
+the number available for up to 1.25 seconds beyond the nominal window to allow
+for delivery. The iOS app counts the original duration from the first authorized
+delivery, capped at the server deadline, and saves only the timing for that turn.
+Reconnect or relaunch keeps the same cutoff. Delays beyond the allowance can still
+shorten display. The API accepts an answer after the nominal display duration and
+keeps the existing match and stage caps. New numbers stay private until release.
 
 ## Modes and scoring
 
@@ -73,7 +82,7 @@ ends the player's run, and a match finishes early when everyone has finished.
 - Duplicate and stale submissions cannot advance a level twice or change its result.
 - During answering, players receive only their own number/feedback; opponents' answers remain private until the shared level closes.
 - Backgrounding hides the number. Reconnecting restores the original deadlines
-  without replaying a missed display or extending answer time.
+  without granting a new display or submission window.
 - Existing profiles, room codes, readiness, leaderboards, and rematches are reused.
 - State and history use the existing `live_rooms` storage; no migration is required.
 
