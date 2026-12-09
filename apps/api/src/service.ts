@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, desc, eq, isNull, lte, or, sql } from 'drizzle-orm';
-import { attempts, matches, profiles, rounds, type Database } from '@brain/db';
+import { attempts, isGuestDeleted, lockGuestData, matches, profiles, rounds, type Database } from '@brain/db';
 import { getGame } from '@brain/games';
 import {
   DEFAULT_ROUNDS,
@@ -22,6 +22,9 @@ export class AppError extends Error {
 type Match = typeof matches.$inferSelect;
 type Attempt = typeof attempts.$inferSelect;
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
+export async function requireActiveGuest(db: Database | Tx, id: string) {
+  if (await isGuestDeleted(db, id)) throw new AppError(401, 'This guest account was deleted.');
+}
 const attemptView = (a: Attempt): AttemptView => ({
   score: a.score ?? 0,
   correct: a.correct ?? false,
@@ -35,9 +38,16 @@ export class GameService {
     private now = Date.now,
   ) {}
   async profile(id: string) {
-    let [profile] = await this.db.select().from(profiles).where(eq(profiles.id, id));
+    return this.db.transaction(async (tx) => {
+      await lockGuestData(tx);
+      await requireActiveGuest(tx, id);
+      return this.ensureProfile(tx, id);
+    });
+  }
+  private async ensureProfile(tx: Tx, id: string) {
+    let [profile] = await tx.select().from(profiles).where(eq(profiles.id, id));
     if (!profile) {
-      await this.db
+      await tx
         .insert(profiles)
         .values({
           id,
@@ -45,16 +55,19 @@ export class GameService {
           createdAt: this.now(),
         })
         .onConflictDoNothing();
-      [profile] = await this.db.select().from(profiles).where(eq(profiles.id, id));
+      [profile] = await tx.select().from(profiles).where(eq(profiles.id, id));
     }
+    if (profile.isMatchAlias) throw new AppError(401, 'Restore your guest profile first.');
     return { id: profile.id, name: profile.name, avatarId: profile.avatarId };
   }
   async rename(id: string, name: string, avatarId?: string) {
-    await this.db
-      .update(profiles)
-      .set({ name, ...(avatarId ? { avatarId } : {}) })
-      .where(eq(profiles.id, id));
-    return this.profile(id);
+    return this.db.transaction(async (tx) => {
+      await lockGuestData(tx);
+      await requireActiveGuest(tx, id);
+      await tx.update(profiles).set({ name, ...(avatarId ? { avatarId } : {}) })
+        .where(eq(profiles.id, id));
+      return this.ensureProfile(tx, id);
+    });
   }
   async profileSummary(id: string) {
     const [result] = await this.db.select({ played: sql<number>`
@@ -93,6 +106,8 @@ export class GameService {
     rulesVersion = roundCount === 10 ? 4 : rulesVersion;
     const id = randomUUID();
     await this.db.transaction(async (tx) => {
+      await lockGuestData(tx);
+      await requireActiveGuest(tx, playerId);
       await tx.insert(matches).values({
         id,
         hostId: playerId,
@@ -114,18 +129,23 @@ export class GameService {
     return this.view(id, playerId);
   }
   async invitation(token: string) {
-    const [match] = await this.db.select().from(matches).where(eq(matches.inviteToken, token));
-    if (!match) throw new AppError(404, 'Challenge not found.');
-    const [host] = await this.db.select().from(profiles).where(eq(profiles.id, match.hostId));
-    return {
-      hostName: host.name,
-      claimed: match.guestId !== null,
-      expired: this.now() >= match.expiresAt,
-      rounds: (await this.db.select().from(rounds).where(eq(rounds.matchId, match.id))).length,
-    };
+    return this.db.transaction(async (tx) => {
+      await lockGuestData(tx);
+      const [match] = await tx.select().from(matches).where(eq(matches.inviteToken, token));
+      if (!match) throw new AppError(404, 'Challenge not found.');
+      const [host] = await tx.select().from(profiles).where(eq(profiles.id, match.hostId));
+      return {
+        hostName: host.name,
+        claimed: match.guestId !== null,
+        expired: this.now() >= match.expiresAt,
+        rounds: (await tx.select().from(rounds).where(eq(rounds.matchId, match.id))).length,
+      };
+    });
   }
   async claim(token: string, playerId: string) {
     const id = await this.db.transaction(async (tx) => {
+      await lockGuestData(tx);
+      await requireActiveGuest(tx, playerId);
       const [match] = await tx
         .select()
         .from(matches)
@@ -146,6 +166,8 @@ export class GameService {
     work: (tx: Tx, match: Match) => Promise<T>,
   ) {
     return this.db.transaction(async (tx) => {
+      await lockGuestData(tx);
+      await requireActiveGuest(tx, playerId);
       const [match] = await tx.select().from(matches).where(eq(matches.id, id)).for('update');
       if (!match || (match.hostId !== playerId && match.guestId !== playerId))
         throw new AppError(404, 'Match not found.');

@@ -6,6 +6,8 @@
 	<string>$(BRAIN_API_ORIGIN)</string>
 	<key>BrainWebOrigin</key>
 	<string>$(BRAIN_WEB_ORIGIN)</string>
+	<key>BrainLegalOrigin</key>
+	<string>$(BRAIN_LEGAL_ORIGIN)</string>
 	<key>CFBundleDisplayName</key>
 	<string>Brain Battle</string>
 	<key>CFBundleExecutable</key>

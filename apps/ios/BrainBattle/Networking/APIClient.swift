@@ -1,5 +1,23 @@
 import Foundation
 
+struct PendingGuestDeletion: Codable, Sendable {
+  let receipt: UUID
+  let playerID: String
+}
+
+enum GuestDeletionStatus: String, Decodable, Sendable {
+  case pending, deleted
+}
+
+protocol GuestDeletionAPI: Sendable {
+  func hasGuestSession() async throws -> Bool
+  func pendingDeletion() async throws -> PendingGuestDeletion?
+  func recordDeletion(_ pending: PendingGuestDeletion) async throws
+  func deleteAccount(receipt: UUID) async throws -> GuestDeletionStatus
+  func clearGuestSession() async throws
+  func clearDeletionRecord() async throws
+}
+
 protocol BrainAPI: Sendable {
   func session() async throws -> PlayerProfile
   func rename(_ name: String) async throws -> PlayerProfile
@@ -41,15 +59,20 @@ final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sen
   }
 }
 
-actor APIClient: BrainAPI {
+actor APIClient: BrainAPI, GuestDeletionAPI {
   private struct ErrorBody: Decodable { let error: String }
   let baseURL: URL
   private let transport: URLSession
   private let credentials: any SessionStoring
+  private let deletionRecord: any SessionStoring
 
-  init(baseURL: URL, credentials: (any SessionStoring)? = nil, transport: URLSession? = nil) {
+  init(baseURL: URL, credentials: (any SessionStoring)? = nil, transport: URLSession? = nil,
+    deletionRecord: (any SessionStoring)? = nil
+  ) {
     self.baseURL = baseURL
     self.credentials = credentials ?? KeychainSessionStore(account: baseURL.absoluteString)
+    self.deletionRecord = deletionRecord ?? KeychainSessionStore(
+      account: baseURL.absoluteString, service: "com.brainbattle.account-deletion")
     let config = URLSessionConfiguration.ephemeral
     config.httpCookieStorage = nil
     config.httpShouldSetCookies = false
@@ -63,8 +86,11 @@ actor APIClient: BrainAPI {
   }
 
   private func request<T: Decodable & Sendable>(
-    _ path: String, method: String = "GET", body: Data? = nil
+    _ path: String, method: String = "GET", body: Data? = nil, deleting: Bool = false
   ) async throws -> T {
+    if !deleting, try deletionRecord.read() != nil {
+      throw APIError(status: 401, message: "Your account deletion is in progress.")
+    }
     let url = baseURL.appendingPathComponent("api").appendingPathComponent(path)
     var request = URLRequest(url: url)
     request.httpMethod = method
@@ -74,10 +100,13 @@ actor APIClient: BrainAPI {
     let token = try credentials.read()
     if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
     let (data, response) = try await transport.data(for: request)
+    if !deleting, try deletionRecord.read() != nil || (token != nil && credentials.read() == nil) {
+      throw APIError(status: 401, message: "Your guest session has ended.")
+    }
     guard let http = response as? HTTPURLResponse else {
       throw APIError(status: 0, message: "The server returned an invalid response.")
     }
-    if let rotated = http.value(forHTTPHeaderField: "X-Brain-Session") {
+    if !deleting, let rotated = http.value(forHTTPHeaderField: "X-Brain-Session"), try credentials.read() == token {
       try credentials.write(rotated)
     }
     guard (200..<300).contains(http.statusCode) else {
@@ -100,6 +129,23 @@ actor APIClient: BrainAPI {
   func session() async throws -> PlayerProfile {
     try await request("native/session", method: "POST")
   }
+  func hasGuestSession() throws -> Bool { try credentials.read() != nil }
+  func pendingDeletion() throws -> PendingGuestDeletion? {
+    guard let record = try deletionRecord.read() else { return nil }
+    return try JSONDecoder().decode(PendingGuestDeletion.self, from: Data(record.utf8))
+  }
+  func recordDeletion(_ pending: PendingGuestDeletion) throws {
+    let data = try JSONEncoder().encode(pending)
+    try deletionRecord.write(String(decoding: data, as: UTF8.self))
+  }
+  func deleteAccount(receipt: UUID) async throws -> GuestDeletionStatus {
+    struct Result: Decodable { let status: GuestDeletionStatus }
+    let result: Result = try await request("profile", method: "DELETE",
+      body: encode(["receipt": receipt.uuidString]), deleting: true)
+    return result.status
+  }
+  func clearGuestSession() throws { try credentials.delete() }
+  func clearDeletionRecord() throws { try deletionRecord.delete() }
   func updateProfile(name: String, avatarId: String) async throws -> PlayerProfile {
     try await request("profile", method: "PATCH", body: encode(["name": name, "avatarId": avatarId]))
   }

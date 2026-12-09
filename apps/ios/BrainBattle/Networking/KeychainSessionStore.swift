@@ -4,14 +4,16 @@ import Security
 protocol SessionStoring: Sendable {
   func read() throws -> String?
   func write(_ token: String) throws
+  func delete() throws
 }
 
 struct KeychainSessionStore: SessionStoring {
   let account: String
+  var service = "com.brainbattle.native-session"
   private var query: [String: Any] {
     [
       kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "com.brainbattle.native-session",
+      kSecAttrService as String: service,
       kSecAttrAccount as String: account,
     ]
   }
@@ -36,6 +38,12 @@ struct KeychainSessionStore: SessionStoring {
       status = SecItemAdd(item as CFDictionary, nil)
     }
     guard status == errSecSuccess else { throw KeychainError(status: status) }
+  }
+  func delete() throws {
+    let status = SecItemDelete(query as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else {
+      throw KeychainError(status: status)
+    }
   }
 }
 

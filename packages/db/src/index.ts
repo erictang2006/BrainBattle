@@ -2,6 +2,8 @@ import { PGlite } from '@electric-sql/pglite';
 import { drizzle as embeddedDrizzle, type PgliteDatabase } from 'drizzle-orm/pglite';
 import { drizzle as postgresDrizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
+import { createHash } from 'node:crypto';
+import { eq, sql } from 'drizzle-orm';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { checkServerIdentity, type PeerCertificate } from 'node:tls';
@@ -10,6 +12,25 @@ import * as schema from './schema.js';
 import { lockDirectory } from './directory-lock.js';
 export * from './schema.js';
 export type Database = PgliteDatabase<typeof schema>;
+export type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+
+export function guestDigest(id: string) {
+  return createHash('sha256').update(id.toLowerCase()).digest('hex');
+}
+
+export async function isGuestDeleted(db: Database | Transaction, id: string) {
+  const [entry] = await db.select({ id: schema.guestDeletions.guestDigest })
+    .from(schema.guestDeletions).where(eq(schema.guestDeletions.guestDigest, guestDigest(id)));
+  return !!entry;
+}
+
+// Acquire before taking any row lock or reading data that a write may copy.
+// Normal writes run concurrently. A deletion takes the exclusive lock.
+export async function lockGuestData(tx: Transaction, exclusive = false) {
+  await tx.execute(exclusive
+    ? sql`select pg_advisory_xact_lock(184051, 1)`
+    : sql`select pg_advisory_xact_lock_shared(184051, 1)`);
+}
 export const projectRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const journal =
   'CREATE TABLE IF NOT EXISTS brain_migrations (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())';
@@ -35,6 +56,7 @@ export async function openDatabase(options: { url?: string; directory?: string; 
       '0006_private_tables.sql',
       '0007_running_room_index.sql',
       '0008_room_housekeeping_index.sql',
+      '0009_guest_deletions.sql',
     ].map(async (file, index) => ({
       version: index + 1,
       sql: await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'),

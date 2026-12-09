@@ -7,7 +7,7 @@ import {
   type ReactionView,
   type ReactionSubmit,
 } from '@brain/shared';
-import { reactionStats, compareReaction } from '@brain/games';
+import { reactionStats } from '@brain/games';
 
 type ReactionPlayer = {
   playerId: string;
@@ -22,6 +22,7 @@ type ReactionPlayer = {
   };
   nextAt: number;
   finishReason?: 'complete' | 'deadline' | 'left';
+  anonymousStats?: ReturnType<typeof reactionStats>;
 };
 export type ReactionState = {
   refined?: boolean;
@@ -77,6 +78,19 @@ function record(
 export function finishReaction(p: ReactionPlayer, reason: 'deadline' | 'left', now: number) {
   while (p.attempts.length < REACTION_ATTEMPTS) record(p, reason, now);
   p.finishReason = reason;
+}
+export function anonymizeReaction(p: ReactionPlayer) {
+  const finishedStats = p.finishReason === 'left' ? undefined : reactionStats(p.attempts);
+  p.attempts = p.attempts.map(({ attempt }) => ({
+    attempt, milliseconds: REACTION_PENALTY_MS, outcome: 'left',
+  }));
+  p.anonymousStats = finishedStats ?? reactionStats(p.attempts);
+  p.nextAt = 0;
+  delete p.active;
+}
+
+function statsFor(p: ReactionPlayer) {
+  return p.anonymousStats ?? reactionStats(p.attempts);
 }
 export function advanceReaction(state: ReactionState, now: number) {
   for (const p of state.players) {
@@ -135,10 +149,16 @@ export function submitReaction(
 export function reactionRank(state: ReactionState, id: string) {
   const p = state.players.find((p) => p.playerId === id)!;
   if (p.finishReason === 'left') return state.players.length;
+  const mine = statsFor(p);
   return (
     1 +
     state.players.filter(
-      (other) => other.finishReason !== 'left' && compareReaction(other.attempts, p.attempts) < 0,
+      (other) => {
+        if (other.finishReason === 'left') return false;
+        const theirs = statsFor(other);
+        return (theirs.totalMs - mine.totalMs ||
+          (theirs.fastestMs ?? REACTION_PENALTY_MS + 1) - (mine.fastestMs ?? REACTION_PENALTY_MS + 1)) < 0;
+      },
     ).length
   );
 }
@@ -146,7 +166,7 @@ export function reactionView(state: ReactionState): ReactionView {
   const settled = state.shared && state.players.every(p => !p.active);
   const attempt = Math.min(...state.players.map(p => p.attempts.length));
   return {
-    reveal: settled && attempt > 0 ? { attempt, players: state.players.map(p => {
+    reveal: settled && attempt > 0 ? { attempt, players: state.players.filter(p => !p.anonymousStats).map(p => {
       const result = p.attempts[attempt - 1];
       return { playerId: p.playerId, milliseconds: result.milliseconds, outcome: result.outcome };
     }) } : undefined,
@@ -163,9 +183,9 @@ export function reactionView(state: ReactionState): ReactionView {
           : p.attempts.length
             ? 'result'
             : 'ready',
-      attempts: p.attempts,
-      averageMs: reactionStats(p.attempts).averageMs,
-      fastestMs: reactionStats(p.attempts).fastestMs,
+      attempts: p.anonymousStats ? undefined : p.attempts,
+      averageMs: statsFor(p).averageMs,
+      fastestMs: statsFor(p).fastestMs,
       active: p.active
         ? {
             attempt: p.active.attempt,

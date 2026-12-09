@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { MatchView, RoundView } from '@brain/shared';
 import { ANSWER_MS, DISPLAY_MS } from '@brain/shared';
-import { api, ensureSession } from '../../../lib/api';
+import { api, browserDeletion, ensureSession } from '../../../lib/api';
 import { Header, Footer } from '../../../components/shell';
 import { gameRenderers } from '../../../components/game-stage';
 
@@ -80,13 +80,24 @@ export default function MatchPage() {
     const visible = () => {
       if (document.visibilityState === 'visible') void refresh();
     };
+    const accountChanged = () => {
+      const deletion = browserDeletion();
+      if (!deletion.pending && !deletion.deleted) return;
+      alive = false;
+      requestVersion.current++;
+      setMatch(null);
+      socket?.disconnect();
+      router.replace('/');
+    };
     document.addEventListener('visibilitychange', visible);
+    window.addEventListener('storage', accountChanged);
     return () => {
       alive = false;
       socket?.disconnect();
       clearInterval(timer);
       clearInterval(poll);
       document.removeEventListener('visibilitychange', visible);
+      window.removeEventListener('storage', accountChanged);
     };
   }, [id]);
   const currentNumber = focused ?? match?.rounds.find((r) => r.state !== 'done')?.number ?? 5;
@@ -105,6 +116,8 @@ export default function MatchPage() {
     }
   }, [draftKey]);
   const changeAnswer = (value: string) => {
+    const deletion = browserDeletion();
+    if (deletion.pending || deletion.deleted) return;
     if (!/^\d{0,3}$/.test(value) || Number(value) > 100) return;
     setAnswer(value);
     if (draftKey)

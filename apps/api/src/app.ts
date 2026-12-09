@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { Server } from 'socket.io';
 import { z } from 'zod';
-import { type Database } from '@brain/db';
+import { guestDigest, type Database } from '@brain/db';
 import {
   attemptInput,
   createMatchInput,
@@ -17,7 +17,8 @@ import {
   type ClientToServerEvents,
   type ServerToClientEvents,
 } from '@brain/shared';
-import { AppError, GameService } from './service.js';
+import { AppError, GameService, requireActiveGuest } from './service.js';
+import { AccountDeletion } from './account-deletion.js';
 import { LiveService } from './live-service.js';
 import { liveCode, liveCommand, createLiveInput } from '@brain/shared/live';
 import type { LiveAck } from '@brain/shared';
@@ -29,11 +30,13 @@ type Options = {
   production?: boolean;
   supabaseUrl?: string;
   supabaseKey?: string;
+  supabaseAdminKey?: string;
   now?: () => number;
   logger?: boolean;
 };
 type Session = {
   localId?: string;
+  guestId?: string;
   access?: string;
   refresh?: string;
   transport?: 'native';
@@ -41,17 +44,21 @@ type Session = {
 };
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 
-function isPublicSupabaseKey(key: string) {
-  if (key.startsWith('sb_publishable_')) return true;
+function legacySupabaseRole(key: string) {
   try {
     const [header, payload, signature, extra] = key.split('.');
-    return Boolean(
-      header && payload && signature && !extra &&
-      JSON.parse(Buffer.from(payload, 'base64url').toString()).role === 'anon',
-    );
-  } catch {
-    return false;
-  }
+    if (header && payload && signature && !extra)
+      return JSON.parse(Buffer.from(payload, 'base64url').toString()).role as string | undefined;
+  } catch { /* Invalid legacy key. */ }
+}
+
+function sessionId(session: Session | null) {
+  if (!session) return;
+  if (session.localId || session.guestId) return session.localId ?? session.guestId;
+  try {
+    const subject = JSON.parse(Buffer.from(session.access!.split('.')[1], 'base64url').toString()).sub;
+    if (z.uuid().safeParse(subject).success) return subject as string;
+  } catch { /* Legacy credentials may have no readable subject. */ }
 }
 
 function isHttpsOrigin(value: string) {
@@ -87,8 +94,12 @@ export function validateAppConfiguration(options: Omit<Options, 'db'>) {
     throw new Error('SESSION_SECRET must contain at least 32 characters.');
   if (!!options.supabaseUrl !== !!options.supabaseKey)
     throw new Error('Configure both SUPABASE_URL and SUPABASE_ANON_KEY.');
-  if (options.supabaseKey && !isPublicSupabaseKey(options.supabaseKey))
+  if (options.supabaseKey && !options.supabaseKey.startsWith('sb_publishable_') &&
+      legacySupabaseRole(options.supabaseKey) !== 'anon')
     throw new Error('SUPABASE_ANON_KEY must be a publishable or legacy anon key.');
+  if (options.supabaseAdminKey && (!options.supabaseUrl ||
+    (!options.supabaseAdminKey.startsWith('sb_secret_') && legacySupabaseRole(options.supabaseAdminKey) !== 'service_role')))
+    throw new Error('Configure a separate Supabase backend key for account deletion.');
   if (
     options.production &&
     (!options.supabaseUrl || !isHttpsOrigin(options.supabaseUrl) ||
@@ -136,6 +147,16 @@ export async function createApp(options: Options) {
         });
       } },
     });
+  const adminClient = options.supabaseAdminKey ? createClient(options.supabaseUrl!, options.supabaseAdminKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: (input, init) => fetch(input, {
+      ...init, redirect: 'error', signal: AbortSignal.timeout(5000),
+    }) },
+  }) : null;
+  const deletion = new AccountDeletion(options.db, live, adminClient ? async (id) => {
+    const { error } = await adminClient.auth.admin.deleteUser(id, false);
+    if (error && error.code !== 'user_not_found') throw error;
+  } : options.supabaseUrl ? undefined : async () => {}, now);
   let pendingAuth = 0;
   async function providerCall<T>(operation: () => Promise<T>): Promise<T> {
     if (pendingAuth >= 64) throw new AppError(503, 'Guest sign-in is busy. Please retry.');
@@ -239,21 +260,27 @@ export async function createApp(options: Options) {
     req: FastifyRequest,
     reply?: FastifyReply,
     create = false,
+    rotate = true,
   ): Promise<string> {
     const session = readSession(req);
+    const enrolledId = sessionId(session);
+    if (enrolledId) await requireActiveGuest(options.db, enrolledId);
     if (req.headers.authorization !== undefined && !session)
       throw new AppError(401, 'Your native session is invalid or expired.');
     if (options.supabaseUrl) {
       if (session?.access) {
         const id = await verifyAccess(session.access);
         if (id) {
-          if (reply && session.expiresAt === undefined) writeSession(req, reply, session);
+          if (id !== enrolledId) await requireActiveGuest(options.db, id);
+          if (rotate && reply && session.expiresAt === undefined) writeSession(req, reply, { ...session, guestId: id });
           return id;
         }
         if (session.refresh && reply) {
           const { data: refreshed } = await refreshAccess(session.refresh);
           if (refreshed.session && refreshed.user) {
-            writeSession(req, reply, {
+            await requireActiveGuest(options.db, refreshed.user.id);
+            if (rotate) writeSession(req, reply, {
+              guestId: refreshed.user.id,
               access: refreshed.session.access_token,
               refresh: refreshed.session.refresh_token,
             });
@@ -281,6 +308,7 @@ export async function createApp(options: Options) {
             'Guest sign-in is unavailable. Check Supabase anonymous sign-ins.',
           );
         writeSession(req, reply, {
+          guestId: data.user.id,
           access: data.session.access_token,
           refresh: data.session.refresh_token,
         });
@@ -434,8 +462,22 @@ export async function createApp(options: Options) {
     }
   }, 500);
   ticker.unref();
+  let retryingDeletions = false;
+  const deletionTimer = setInterval(async () => {
+    if (retryingDeletions) return;
+    retryingDeletions = true;
+    try {
+      await deletion.retryPending();
+    } catch {
+      app.log.error('Account deletion retry failed');
+    } finally {
+      retryingDeletions = false;
+    }
+  }, 15_000);
+  deletionTimer.unref();
   app.addHook('onClose', async () => {
     clearInterval(ticker);
+    clearInterval(deletionTimer);
     for (const timer of numberTimers.values()) clearTimeout(timer);
     numberTimers.clear();
   });
@@ -478,7 +520,7 @@ export async function createApp(options: Options) {
         await verify();
         if (!socket.connected) return;
         const result = await action();
-        if (typeof ack === 'function') ack(result);
+        if (socket.connected && typeof ack === 'function') ack(result);
       } catch (error) {
         const message =
           error instanceof z.ZodError
@@ -676,6 +718,30 @@ export async function createApp(options: Options) {
     const id = await identify(req, reply);
     const input = profileInput.parse(req.body);
     return service.rename(id, input.name, input.avatarId);
+  });
+  app.delete('/api/profile', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const { receipt } = z.object({ receipt: z.uuidv4() }).strict().parse(req.body);
+    let entry = await deletion.receipt(receipt);
+    let id = sessionId(readSession(req));
+    if (!entry && id) entry = await deletion.revokedSession(id);
+    if (!entry) {
+      id = await identify(req, reply, false, false);
+      const result = await deletion.begin(id, receipt);
+      entry = result.entry;
+      for (const socket of io.sockets.sockets.values())
+        if (socket.data.playerId === id) socket.disconnect(true);
+      for (const [key, access] of verifiedAccess)
+        if (access.id === id) verifiedAccess.delete(key);
+      live.forgetGuestPresence(id);
+      // A slow or disconnected opponent can refresh the committed state independently.
+      for (const code of result.rooms)
+        void live.publishScrubbedRoom(code).catch(() => app.log.error('Could not publish updated room'));
+    }
+    const complete = await deletion.process(entry);
+    if (complete && id && guestDigest(id) === entry.guestDigest && !isNative(req))
+      reply.clearCookie('bb-session', { path: '/', httpOnly: true, secure: options.production ?? false, sameSite: 'lax' });
+    if (!complete) reply.code(202).header('Retry-After', '60');
+    return { status: complete ? 'deleted' : 'pending' };
   });
   app.get('/api/matches', async (req, reply) => service.list(await identify(req, reply)));
   app.post('/api/matches', async (req, reply) => {

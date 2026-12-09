@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -23,8 +23,9 @@ import {
 } from 'lucide-react';
 import type { MatchSummary, MatchView, Profile } from '@brain/shared';
 import { Header, Footer } from '../components/shell';
+import { LegalLinks } from '../components/legal-links';
 import { CubeArt } from '../components/cubes';
-import { api, ensureSession } from '../lib/api';
+import { api, browserDeletion, ensureSession, finishBrowserDeletion, recordBrowserDeletion, type BrowserDeletion } from '../lib/api';
 
 export default function Home() {
   const router = useRouter();
@@ -34,22 +35,73 @@ export default function Home() {
   const [error, setError] = useState('');
   const [modal, setModal] = useState<'live' | 'profile' | null>(null);
   const [name, setName] = useState('');
-  async function connect() {
+  const [pending, setPending] = useState<BrowserDeletion | null>(null);
+  const [deleted, setDeleted] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [confirmDeletion, setConfirmDeletion] = useState(false);
+  const deletionRequest = useRef(false);
+  async function connect(startFresh = false) {
     try {
-      const p = await ensureSession();
+      const p = await ensureSession(startFresh);
+      const deletion = browserDeletion();
+      if (deletion.pending || deletion.deleted) return;
       setProfile(p);
       setName(p.name);
-      setRecent(await api<MatchSummary[]>('/matches'));
+      const history = await api<MatchSummary[]>('/matches');
+      if (browserDeletion().pending || browserDeletion().deleted) return;
+      setRecent(history);
+      setDeleted(false);
       setError('');
     } catch (e) {
       setError((e as Error).message);
     }
   }
+  async function checkDeletion(record: BrowserDeletion) {
+    if (deletionRequest.current) return;
+    deletionRequest.current = true;
+    setDeleting(true);
+    setError('');
+    setPending(record);
+    setProfile(null);
+    setRecent([]);
+    setName('');
+    setModal(null);
+    try {
+      if (await finishBrowserDeletion(record)) {
+        setPending(null);
+        setDeleted(true);
+      } else {
+        setError('Your account is locked while deletion finishes. Check again in a minute.');
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setDeleting(false);
+      deletionRequest.current = false;
+    }
+  }
   useEffect(() => {
-    void connect();
+    const sync = () => {
+      const state = browserDeletion();
+      if (state.pending || state.deleted) {
+        setProfile(null);
+        setRecent([]);
+        setName('');
+        setModal(null);
+        setPending(state.pending);
+        setDeleted(state.deleted);
+      }
+      return state;
+    };
+    const state = sync();
+    if (state.pending) void checkDeletion(state.pending);
+    else if (!state.deleted) void connect();
+    const onStorage = () => { sync(); };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
   async function create(mode: 'challenge' | 'solo') {
-    if (busy) return;
+    if (busy || pending || deleted) return;
     setBusy(true);
     setError('');
     try {
@@ -63,8 +115,26 @@ export default function Home() {
   }
   return (
     <>
-      <Header profile={profile} onProfile={() => setModal('profile')} />
+      <Header profile={profile} onProfile={profile ? () => {
+        setConfirmDeletion(false);
+        setModal('profile');
+      } : undefined} />
       <main className="home-main">
+        {pending && (
+          <div className="error-banner" role="status">
+            <span>{deleting ? 'Deleting your guest account…' : 'Account deletion is awaiting confirmation.'}</span>
+            <button disabled={deleting} onClick={() => void checkDeletion(pending)}>Check deletion</button>
+          </div>
+        )}
+        {deleted && (
+          <div className="error-banner" role="status">
+            <span>Your guest account was deleted.</span>
+            <button disabled={busy} onClick={async () => {
+              setBusy(true);
+              try { await connect(true); } finally { setBusy(false); }
+            }}>Create Guest Profile</button>
+          </div>
+        )}
         <section className="hero">
           <div className="hero-copy">
             <div className="eyebrow">
@@ -209,7 +279,7 @@ export default function Home() {
         {error && (
           <div className="error-banner" role="alert">
             {error}
-            <button onClick={connect}>Reconnect</button>
+            <button onClick={() => void connect()}>Reconnect</button>
           </div>
         )}
         {recent.length > 0 && (
@@ -343,11 +413,15 @@ export default function Home() {
                 </button>
               </>
             ) : (
+              <>
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
                   try {
-                    setProfile(await api<Profile>('/profile', 'PATCH', { name }));
+                    const updated = await api<Profile>('/profile', 'PATCH', { name });
+                    const deletion = browserDeletion();
+                    if (deletion.pending || deletion.deleted) return;
+                    setProfile(updated);
                     setModal(null);
                   } catch (e) {
                     setError((e as Error).message);
@@ -356,7 +430,7 @@ export default function Home() {
               >
                 <h2 id="modal-title">Make a name for yourself.</h2>
                 <p>
-                  Your guest profile stays with this browser. Pick a name your friends will
+                  Your guest profile is saved online. Pick a name your friends will
                   recognize.
                 </p>
                 <label className="field-label" htmlFor="player-name">
@@ -375,6 +449,21 @@ export default function Home() {
                   Save player name <Check size={17} />
                 </button>
               </form>
+              <LegalLinks label="Guest profile legal links" />
+              {confirmDeletion ? (
+                <section aria-label="Confirm account deletion">
+                  <p>Your guest profile, solo history and saved answers will be deleted. Shared results may remain under an anonymous label so friends can keep their scores. This cannot be undone.</p>
+                  <button className="button" disabled={deleting || !profile} onClick={async () => {
+                    if (!profile || deletionRequest.current) return;
+                    try { await checkDeletion(await recordBrowserDeletion(profile.id)); }
+                    catch { setError('Allow browser storage before trying to delete your account again.'); }
+                  }}>Permanently Delete Account</button>
+                  <button className="button" onClick={() => setConfirmDeletion(false)}>Cancel</button>
+                </section>
+              ) : (
+                <button className="button" onClick={() => setConfirmDeletion(true)}>Delete Account</button>
+              )}
+              </>
             )}
           </section>
         </div>

@@ -14,6 +14,7 @@ export const profiles = pgTable('profiles', {
   name: text('name').notNull(),
   avatarId: text('avatar_id').notNull().default('fox'),
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  isMatchAlias: boolean('is_match_alias').notNull().default(false),
 });
 export const matches = pgTable('matches', {
   id: uuid('id').primaryKey(),
@@ -71,4 +72,13 @@ export const liveRooms = pgTable('live_rooms', {
   code: text('code').notNull().unique(),
   state: jsonb('state').notNull(),
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+});
+
+export const guestDeletions = pgTable('guest_deletions', {
+  guestDigest: text('guest_digest').primaryKey(),
+  receiptDigest: text('receipt_digest').unique(),
+  pendingUserId: uuid('pending_user_id'),
+  requestedAt: bigint('requested_at', { mode: 'number' }).notNull(),
+  nextAttemptAt: bigint('next_attempt_at', { mode: 'number' }).notNull(),
+  completedAt: bigint('completed_at', { mode: 'number' }),
 });

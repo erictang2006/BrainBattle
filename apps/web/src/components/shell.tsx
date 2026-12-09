@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { ArrowUpRight, Brain, ChevronRight, Sparkles } from 'lucide-react';
+import { LegalLinks } from './legal-links';
 import type { Profile } from '@brain/shared';
 export function Header({
   profile,
@@ -24,7 +25,7 @@ export function Header({
         </Link>
         <span className="beta-tag">EARLY ACCESS</span>
         <button className="profile-button" onClick={onProfile} disabled={!onProfile}>
-          <span className="avatar">{profile?.name[0]?.toUpperCase() ?? 'G'}</span>
+          <span className="avatar" aria-hidden="true">{profile?.name[0]?.toUpperCase() ?? 'G'}</span>
           <span>{profile?.name ?? 'Guest player'}</span>
           <ChevronRight size={15} />
         </button>
@@ -44,6 +45,7 @@ export function Footer() {
       <a href="https://humanbenchmark.com" target="_blank" rel="noreferrer">
         Inspired by brain-training classics <ArrowUpRight size={13} />
       </a>
+      <LegalLinks label="Footer legal links" />
     </footer>
   );
 }

@@ -8,6 +8,7 @@ final class MemoryCredentials: SessionStoring, @unchecked Sendable {
   private var value: String?
   func read() throws -> String? { lock.withLock { value } }
   func write(_ token: String) throws { lock.withLock { value = token } }
+  func delete() throws { lock.withLock { value = nil } }
 }
 
 final class StubProtocol: URLProtocol, @unchecked Sendable {
@@ -27,12 +28,24 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class NetworkingTests: XCTestCase {
+  func testLegalLinksUseDedicatedPublicOrigin() throws {
+    let origin = try XCTUnwrap(AppConfiguration.validOrigin("https://legal.example.invalid/"))
+    XCTAssertEqual(LegalPage.allCases.compactMap { $0.url(origin: origin)?.absoluteString }, [
+      "https://legal.example.invalid/privacy",
+      "https://legal.example.invalid/terms",
+      "https://legal.example.invalid/support",
+    ])
+    XCTAssertNil(LegalPage.privacy.url(origin: nil))
+    XCTAssertNil(AppConfiguration.validOrigin("https://legal.example.invalid/?guest=private"))
+    XCTAssertNil(AppConfiguration.validOrigin("https://user@legal.example.invalid/"))
+  }
+
   private func client(store: MemoryCredentials) -> APIClient {
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [StubProtocol.self]
     return APIClient(
       baseURL: URL(string: "https://api.example")!, credentials: store,
-      transport: URLSession(configuration: config))
+      transport: URLSession(configuration: config), deletionRecord: MemoryCredentials())
   }
   override func tearDown() {
     StubProtocol.handler = nil
@@ -95,5 +108,76 @@ final class NetworkingTests: XCTestCase {
     XCTAssertEqual(try store.read(), "one")
     try store.write("two")
     XCTAssertEqual(try store.read(), "two")
+    try store.delete()
+    try store.delete()
+    XCTAssertNil(try store.read())
+  }
+
+  @MainActor
+  func testAccountDeletionResumesAfterRelaunchAndWaitsForExplicitOnboarding() async throws {
+    let apiOrigin = URL(string: "https://\(UUID().uuidString).example.invalid")!
+    let scope = "\(apiOrigin.absoluteString).old-guest"
+    let values = [
+      "liveRoom.\(scope)", "activeLive.\(scope)", "countDraft.\(scope).match.pending.1",
+      "liveDraft.\(scope).ROOMXX.reaction", "lastMatch.\(apiOrigin.absoluteString)",
+    ]
+    let unrelated = "countDraft.\(apiOrigin.absoluteString).other-guest.match.1"
+    let dismissedKey = "dismissedBattles.\(scope)"
+    let defaults = UserDefaults.standard
+    for key in values + [unrelated, dismissedKey] { defaults.set("fixture", forKey: key) }
+    defer {
+      for key in values + [unrelated, dismissedKey, "onboarded.\(apiOrigin.absoluteString)"] {
+        defaults.removeObject(forKey: key)
+      }
+    }
+    let session = MemoryCredentials(), receiptStore = MemoryCredentials()
+    try session.write("prior-session")
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StubProtocol.self]
+    let transport = URLSession(configuration: config)
+    let api = APIClient(baseURL: apiOrigin, credentials: session, transport: transport, deletionRecord: receiptStore)
+    let configuration = AppConfiguration(apiURL: apiOrigin, webURL: apiOrigin)
+    let first = AppModel(configuration: configuration, api: api, deletionAPI: api)
+    first.profile = PlayerProfile(id: "old-guest", name: "Old Guest")
+    StubProtocol.handler = { request in
+      XCTAssertEqual(request.httpMethod, "DELETE")
+      throw URLError(.networkConnectionLost)
+    }
+    await first.requestAccountDeletion()
+    XCTAssertTrue(first.deletionPending)
+    XCTAssertNotNil(try receiptStore.read())
+    XCTAssertEqual(try session.read(), "prior-session")
+
+    StubProtocol.handler = { request in
+      XCTAssertEqual(request.httpMethod, "DELETE")
+      return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+        Data(#"{"status":"deleted"}"#.utf8))
+    }
+    let relaunched = AppModel(configuration: configuration, api: api, deletionAPI: api)
+    await relaunched.connect()
+    XCTAssertTrue(relaunched.deletionFinished)
+    XCTAssertTrue(relaunched.needsOnboarding)
+    XCTAssertNil(relaunched.profile)
+    XCTAssertNil(try session.read())
+    XCTAssertNil(try receiptStore.read())
+    for key in values + [dismissedKey] { XCTAssertNil(defaults.object(forKey: key)) }
+    XCTAssertEqual(defaults.string(forKey: unrelated), "fixture")
+    let subsequentLaunch = AppModel(configuration: configuration, api: api, deletionAPI: api)
+    StubProtocol.handler = { _ in
+      XCTFail("Launching after a deletion must not create a guest")
+      throw URLError(.badServerResponse)
+    }
+    await subsequentLaunch.connect()
+    XCTAssertTrue(subsequentLaunch.needsOnboarding)
+    StubProtocol.handler = { request in
+      let creating = request.url?.path == "/api/native/session"
+      XCTAssertEqual(request.httpMethod, creating ? "POST" : "PATCH")
+      return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+        headerFields: creating ? ["X-Brain-Session": "fresh-session"] : nil)!,
+        Data(#"{"id":"new-guest","name":"New Guest"}"#.utf8))
+    }
+    await subsequentLaunch.onboard(name: "New Guest")
+    XCTAssertEqual(subsequentLaunch.profile?.id, "new-guest")
+    XCTAssertFalse(subsequentLaunch.needsOnboarding)
   }
 }

@@ -10,7 +10,7 @@ import { startOdd, advanceOdd, submitOdd, oddView, oddRank, type OddState } from
 import type { OddHistory } from '@brain/shared';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
-import { liveRooms, profiles, type Database } from '@brain/db';
+import { liveRooms, lockGuestData, profiles, type Database } from '@brain/db';
 import {
   GAME_ID,
   RULES_VERSION,
@@ -22,7 +22,7 @@ import {
   type ReactionHistory,
 } from '@brain/shared';
 import { getGame } from '@brain/games';
-import { AppError } from './service.js';
+import { AppError, requireActiveGuest } from './service.js';
 import {
   advanceMemory,
   memoryView,
@@ -43,6 +43,7 @@ import {
 import {
   startReaction,
   advanceReaction,
+  anonymizeReaction,
   beginReaction,
   submitReaction,
   finishReaction,
@@ -51,7 +52,7 @@ import {
   type ReactionState,
 } from './reaction-time.js';
 
-type Player = { avatarId?: string; id: string; name: string; ready: boolean; forfeited: boolean };
+type Player = { avatarId?: string; id: string; name: string; ready: boolean; forfeited: boolean; matchAlias?: true };
 type StoredResult = LiveResult & { submissionId: string | null };
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type History = { number: number; results: StoredResult[] };
@@ -142,49 +143,53 @@ export class LiveService {
       experienceVersion?: 2 | 3 | 4 | 5;
     } = {},
   ) {
-    const [profile] = await this.db.select().from(profiles).where(eq(profiles.id, playerId));
-    if (!profile) throw new AppError(401, 'Restore your guest profile first.');
-    const state = await this.insertRoom(
-      this.db,
-      profile,
-      input.format === 'odd-one-out' || input.format === 'mixed-battle'
-        ? 5
-        : input.format === 'visual-memory' ||
-            input.format === 'number-memory' ||
-            input.format === 'reaction-time'
+    const state = await this.db.transaction(async (tx) => {
+      await lockGuestData(tx);
+      await requireActiveGuest(tx, playerId);
+      const [profile] = await tx.select().from(profiles).where(eq(profiles.id, playerId));
+      if (!profile) throw new AppError(401, 'Restore your guest profile first.');
+      return this.insertRoom(
+        tx,
+        profile,
+        input.format === 'odd-one-out' || input.format === 'mixed-battle'
+          ? 5
+          : input.format === 'visual-memory' ||
+              input.format === 'number-memory' ||
+              input.format === 'reaction-time'
+            ? 1
+            : (input.roundCount ?? 5),
+        input.solo ? 'solo' : (input.experienceVersion ?? 0) >= 3 ? 'party' : (input.mode ?? 'duel'),
+        (input.experienceVersion ?? 0) >= 3 && !input.solo ? 8 : input.capacity ?? (input.mode === 'party' ? 8 : 2),
+        input.format === 'visual-memory' ||
+          input.format === 'number-memory' ||
+          input.format === 'reaction-time' ||
+          input.format === 'odd-one-out' ||
+          input.format === 'mixed-battle'
           ? 1
-          : (input.roundCount ?? 5),
-      input.solo ? 'solo' : (input.experienceVersion ?? 0) >= 3 ? 'party' : (input.mode ?? 'duel'),
-      (input.experienceVersion ?? 0) >= 3 && !input.solo ? 8 : input.capacity ?? (input.mode === 'party' ? 8 : 2),
-      input.format === 'visual-memory' ||
-        input.format === 'number-memory' ||
-        input.format === 'reaction-time' ||
-        input.format === 'odd-one-out' ||
-        input.format === 'mixed-battle'
-        ? 1
-        : input.roundCount === 10
-          ? 4
-          : (input.rulesVersion ?? RULES_VERSION),
-      input.format ?? 'counting-boxes',
-      (room) => {
-        const version = input.experienceVersion;
-        if (version) {
-          room.experienceVersion = version;
-          if (version >= 3) room.matchNumber = 1;
-          if (room.format === 'counting-boxes') room.rulesVersion = version + 3;
-        }
-        if (!input.solo) return;
-        const now = this.now();
-        const refined = (version ?? 0) >= 4;
-        if (room.format === 'counting-boxes' && version)
-          room.survival = startBoxes([playerId], now, true, room.rulesVersion);
-        else if (room.format === 'odd-one-out') room.odd = startOdd([playerId], now, true, refined);
-        else if (room.format === 'reaction-time') room.reaction = startReaction([playerId], now, true);
-        else if (room.format === 'number-memory') room.numberMemory = startNumberMemory([playerId], now, true);
-        else room.memory = startMemory([playerId], now, true, false, refined, version === 5);
-        room.status = 'running';
-      },
-    );
+          : input.roundCount === 10
+            ? 4
+            : (input.rulesVersion ?? RULES_VERSION),
+        input.format ?? 'counting-boxes',
+        (room) => {
+          const version = input.experienceVersion;
+          if (version) {
+            room.experienceVersion = version;
+            if (version >= 3) room.matchNumber = 1;
+            if (room.format === 'counting-boxes') room.rulesVersion = version + 3;
+          }
+          if (!input.solo) return;
+          const now = this.now();
+          const refined = (version ?? 0) >= 4;
+          if (room.format === 'counting-boxes' && version)
+            room.survival = startBoxes([playerId], now, true, room.rulesVersion);
+          else if (room.format === 'odd-one-out') room.odd = startOdd([playerId], now, true, refined);
+          else if (room.format === 'reaction-time') room.reaction = startReaction([playerId], now, true);
+          else if (room.format === 'number-memory') room.numberMemory = startNumberMemory([playerId], now, true);
+          else room.memory = startMemory([playerId], now, true, false, refined, version === 5);
+          room.status = 'running';
+        },
+      );
+    });
     return this.view(state.code, playerId);
   }
   private async insertRoom(
@@ -304,6 +309,142 @@ export class LiveService {
     const player = state.players.find((p) => p.id === id);
     if (!player) throw new AppError(403, 'You are not a member of this room.');
     return player;
+  }
+  private forfeit(state: State, player: Player, now: number) {
+    const id = player.id;
+    player.forfeited = true;
+    if (state.survival) {
+      state.survival.players.find((p) => p.playerId === id)!.left = true;
+      return;
+    }
+    if (state.odd) {
+      state.odd.players.find((p) => p.playerId === id)!.left = true;
+      return;
+    }
+    if (state.reaction) {
+      finishReaction(
+        state.reaction.players.find((p) => p.playerId === id)!,
+        'left',
+        now,
+      );
+      return;
+    }
+    if (state.numberMemory) {
+      const p = state.numberMemory.players.find((p) => p.playerId === id)!;
+      if (p.phase !== 'finished') {
+        p.phase = 'finished';
+        p.finishReason = 'left';
+        delete p.nextAt;
+      }
+      return;
+    }
+    if (state.memory) {
+      const p = state.memory.players.find((p) => p.playerId === id)!;
+      p.phase = 'finished';
+      p.finishReason = 'left';
+      delete p.nextAt;
+      return;
+    }
+    if (!state.round?.results.some((r) => r.playerId === id))
+      state.round?.results.push({
+        playerId: id,
+        score: 0,
+        correct: false,
+        timedOut: false,
+        forfeited: true,
+        submissionId: null,
+      });
+  }
+  private scrubPlayer(state: State, id: string, now: number) {
+    const player = state.players.find((p) => p.id === id);
+    const remaining = state.players.filter((p) => p.id !== id && !p.matchAlias);
+    if (state.hostId === id && remaining.length)
+      state.hostId = (remaining.find((p) => !p.forfeited && this.connected(state.code, p.id)) ??
+        remaining.find((p) => !p.forfeited) ?? remaining[0]).id;
+    if (state.status === 'lobby') {
+      state.players = state.players.filter((p) => p.id !== id);
+      return;
+    }
+    if (player) {
+      if (state.status === 'running') this.forfeit(state, player, now);
+      player.matchAlias = true;
+      player.name = 'Deleted player';
+      delete player.avatarId;
+    }
+    const cubeResults = [
+      ...state.history?.flatMap((round) => round.results) ?? [],
+      ...state.round?.results ?? [],
+      ...state.survival?.results ?? [],
+    ];
+    for (const result of cubeResults.filter((r) => r.playerId === id)) {
+      delete result.submittedAnswer;
+      if ('submissionId' in result) result.submissionId = null;
+    }
+    const survival = state.survival;
+    if (survival?.ready) survival.ready = survival.ready.filter((guest) => guest !== id);
+    const number = state.numberMemory?.players.find((p) => p.playerId === id);
+    if (number) {
+      delete number.submittedAnswer;
+      delete number.submissionId;
+    }
+    const numberReveal = state.numberMemory?.reveal?.players.find((p) => p.playerId === id);
+    if (numberReveal) numberReveal.answer = null;
+    const memory = state.memory?.players.find((p) => p.playerId === id);
+    if (memory) {
+      memory.correct = [];
+      memory.wrong = [];
+      delete memory.highlighted;
+    }
+    const reaction = state.reaction?.players.find((p) => p.playerId === id);
+    if (reaction) anonymizeReaction(reaction);
+    const oddResults = [...state.odd?.history.flat() ?? [], ...state.odd?.results ?? []];
+    for (const result of oddResults.filter((r) => r.playerId === id)) {
+      result.tile = null;
+      result.elapsedMs = 0;
+    }
+    if (state.mixed?.stage) this.scrubPlayer(state.mixed.stage, id, now);
+  }
+
+  // Called in the exclusive deletion transaction, including when restoring a backup.
+  async scrubGuest(tx: Transaction, id: string) {
+    const rows = await tx.select().from(liveRooms)
+      .where(sql`strpos(${liveRooms.state}::text, ${JSON.stringify(id)}) > 0`);
+    const changed: string[] = [];
+    const removed: string[] = [];
+    for (const row of rows) {
+      const state = row.state as State;
+      if (!state.players.some((p) => p.id !== id && !p.matchAlias)) {
+        await tx.delete(liveRooms).where(eq(liveRooms.id, row.id));
+        removed.push(row.code);
+        continue;
+      }
+      this.scrubPlayer(state, id, this.now());
+      // One alias per room/archive, shared by its internal stage and result references.
+      const scrubbed = JSON.parse(JSON.stringify(state).replaceAll(JSON.stringify(id), JSON.stringify(randomUUID()))) as State;
+      scrubbed.revision++;
+      await tx.update(liveRooms).set({ state: scrubbed }).where(eq(liveRooms.id, row.id));
+      changed.push(row.code);
+    }
+    if (removed.length) {
+      const cleared = await tx.update(liveRooms).set({
+        state: sql`(${liveRooms.state} - 'rematchCode') || jsonb_build_object('revision', (${liveRooms.state}->>'revision')::bigint + 1)`,
+      }).where(inArray(sql`${liveRooms.state}->>'rematchCode'`, removed)).returning({ code: liveRooms.code });
+      changed.push(...cleared.map((row) => row.code));
+    }
+    return [...new Set(changed)];
+  }
+
+  async publishScrubbedRoom(code: string) {
+    await this.mutate(code, () => {});
+  }
+  forgetGuestPresence(id: string) {
+    for (const [socketId, rooms] of this.subscriptions) {
+      for (const [code, playerId] of rooms) {
+        if (playerId === id) this.unwatch(code, id, socketId);
+      }
+    }
+    for (const key of this.offlineSince.keys())
+      if (key.endsWith(`:${id}`)) this.offlineSince.delete(key);
   }
   private connected(code: string, id: string) {
     return !!this.presence.get(code)?.get(id)?.size;
@@ -554,6 +695,8 @@ export class LiveService {
     let changed = false;
     let recoveryChanged = false;
     const snapshot = await this.db.transaction(async (tx) => {
+      await lockGuestData(tx);
+      if (viewerId) await requireActiveGuest(tx, viewerId);
       const [row] = await tx.select().from(liveRooms).where(eq(liveRooms.code, code)).for('update');
       if (!row) throw new AppError(404, 'Room not found.');
       const state = row.state as State;
@@ -607,11 +750,11 @@ export class LiveService {
     );
   }
   async join(code: string, playerId: string, experienceVersion?: number) {
-    const [profile] = await this.db.select().from(profiles).where(eq(profiles.id, playerId));
-    if (!profile) throw new AppError(401, 'Restore your guest profile first.');
     return this.mutate(
       code,
-      (state) => {
+      async (state, tx) => {
+        const [profile] = await tx.select().from(profiles).where(eq(profiles.id, playerId));
+        if (!profile) throw new AppError(401, 'Restore your guest profile first.');
         if (
           state.experienceVersion === 2 &&
           experienceVersion === 0 &&
@@ -773,7 +916,7 @@ export class LiveService {
               state.rulesVersion, state.format);
             const retained = { id: state.id, code: state.code, revision: state.revision,
               experienceVersion: state.experienceVersion, matchNumber: (state.matchNumber ?? 1) + 1,
-              players: state.players.filter(p => !p.forfeited).map(p => ({ ...p, ready: false })) };
+              players: state.players.filter(p => !p.forfeited && !p.matchAlias).map(p => ({ ...p, ready: false })) };
             // Transfer the host if the previous host explicitly left.
             fresh.hostId = retained.players.some(p => p.id === state.hostId)
               ? state.hostId : retained.players[0]?.id ?? id;
@@ -826,48 +969,7 @@ export class LiveService {
             if (!state.players.length) state.status = 'closed';
             else if (state.hostId === id) state.hostId = state.players[0].id;
           } else if (state.status === 'running') {
-            player.forfeited = true;
-            if (state.survival) {
-              state.survival.players.find((p) => p.playerId === id)!.left = true;
-              return;
-            }
-            if (state.odd) {
-              state.odd.players.find((p) => p.playerId === id)!.left = true;
-              return;
-            }
-            if (state.reaction) {
-              finishReaction(
-                state.reaction.players.find((p) => p.playerId === id)!,
-                'left',
-                now,
-              );
-              return;
-            }
-            if (state.numberMemory) {
-              const p = state.numberMemory.players.find((p) => p.playerId === id)!;
-              if (p.phase !== 'finished') {
-                p.phase = 'finished';
-                p.finishReason = 'left';
-                delete p.nextAt;
-              }
-              return;
-            }
-            if (state.memory) {
-              const p = state.memory.players.find((p) => p.playerId === id)!;
-              p.phase = 'finished';
-              p.finishReason = 'left';
-              delete p.nextAt;
-              return;
-            }
-            if (!state.round!.results.some((r) => r.playerId === id))
-              state.round!.results.push({
-                playerId: id,
-                score: 0,
-                correct: false,
-                timedOut: false,
-                forfeited: true,
-                submissionId: null,
-              });
+            this.forfeit(state, player, now);
           }
           return;
         }
@@ -1041,11 +1143,14 @@ export class LiveService {
       .limit(50);
     if (!candidates.length) return;
     // Recheck eligibility after selecting the batch. Preserve the row, scores and membership.
-    await this.db.update(liveRooms).set({
-      state: sql`${liveRooms.state} || jsonb_build_object('status', 'closed'::text,
-        'revision', (${liveRooms.state}->>'revision')::bigint + 1)`,
-      updatedAt: now,
-    }).where(and(inArray(liveRooms.id, candidates.map(({ id }) => id)), eligible, excludesWatching()));
+    await this.db.transaction(async (tx) => {
+      await lockGuestData(tx);
+      await tx.update(liveRooms).set({
+        state: sql`${liveRooms.state} || jsonb_build_object('status', 'closed'::text,
+          'revision', (${liveRooms.state}->>'revision')::bigint + 1)`,
+        updatedAt: now,
+      }).where(and(inArray(liveRooms.id, candidates.map(({ id }) => id)), eligible, excludesWatching()));
+    });
   }
   async tick() {
     const now = this.now();

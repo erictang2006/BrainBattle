@@ -1,10 +1,10 @@
 # Brain Battle production release runbook
 
-December 6, 2026. The candidate is ready for staged verification. Keep the public rollout on hold until the blocking checks below pass. The detailed provider settings are in the [hosted configuration checklist](SECURITY_RELEASE.md).
+December 8, 2026. Guest account deletion is implemented in this workspace. Keep public submission on hold pending the signed-device and disposable hosted checks in this runbook and the readiness audit. The detailed provider settings are in the [hosted configuration checklist](SECURITY_RELEASE.md).
 
 ## P0 · Release blockers
 
-- **Identify the deployed revision.** GitHub `main` was read remotely and still points to `03414f8a3da80eb42c4aa0450bc3a46eb6cb228c`. The security changes, migration files 0005–0008, workflow, and current gameplay code are local. The public health route does not disclose its revision. Record the actual live commit from Render before choosing a rollback target.
+- **Identify the deployed revision.** The prior audit found GitHub `main` at `2b1995e`. Record the exact proposed deletion candidate and independently check the current GitHub and Render revisions. The public health route does not disclose its revision. Record the actual live commit from Render before choosing a rollback target.
 - **Verify real provider protection and availability.** Both read-only requests to the documented public `/api/health` timed out, at 20 and 70 seconds, without an HTTP response. This does not establish the cause or demonstrate an outage from other networks. Check Render Events and Logs and verify health from another network. Complete the Supabase, TLS, and burst checks on a disposable staging environment using the exact candidate. A local PostgreSQL or mocked Auth test does not prove hosted settings.
 - **Have a verified backup and recovery point.** Record the database migration journal, backup location, restore verification, and last known working backend revision. Review the old and new client gates below before production changes.
 - **Publish only a reviewed candidate with green checks.** Confirm the commit includes the new migration and workflow files, the pending gameplay changes are intentionally included, GitHub Actions passes, and production Auto-Deploy cannot release it before approval.
@@ -21,7 +21,7 @@ December 6, 2026. The candidate is ready for staged verification. Keep the publi
 
 ## Pending migration inventory
 
-The repository includes 0001–0008. Run this **read-only** in **Supabase → SQL Editor → New query** on the intended project. Expected after deployment is one row per version from 1 through 8. If the table is missing or the list has unexpected gaps, resolve the database target and migration history before starting the new API.
+The repository includes 0001–0009. Run this **read-only** in **Supabase → SQL Editor → New query** on the intended project. Expected after deployment is one row per version from 1 through 9. If the table is missing or the list has unexpected gaps, resolve the database target and migration history before starting the new API.
 
 ```sql
 select version, applied_at from public.brain_migrations order by version;
@@ -33,18 +33,19 @@ select version, applied_at from public.brain_migrations order by version;
 | `0002_live_rooms.sql` | Baseline live room store with RLS. Confirm entry 2. |
 | `0003_untimed_answers.sql` | Allows a null answer deadline. Existing deadlines remain. Confirm entry 3. |
 | `0004_ten_rounds.sql` | Widens the round-number constraint to 10. Existing rounds remain. Confirm entry 4. |
-| `0005_avatars.sql` | Adds a non-null avatar with the `fox` default. Existing names, IDs, and history remain. First migration absent from the remote branch. |
+| `0005_avatars.sql` | Adds a non-null avatar with the `fox` default. Existing names, IDs, and history remain. |
 | `0006_private_tables.sql` | Enables RLS on the journal and revokes client and public grants on private tables. The API database role must still be able to migrate and read/write directly. |
 | `0007_running_room_index.sql` | Adds a partial index on running rooms. |
 | `0008_room_housekeeping_index.sql` | Adds a partial index for bounded housekeeping. The migration itself deletes or updates no rows. |
+| `0009_guest_deletions.sql` | Adds the private deletion ledger, an alias marker on profiles, and host/guest indexes. Applying the migration does not delete player data. |
 
 The actual unapplied list is the difference between that journal and the repository inventory. Startup applies missing migrations transactionally. PostgreSQL index builds and schema changes can wait on locks, so verify migration time on staging and use a quiet deployment window.
 
 ## Operator checklist before deployment
 
 1. **GitHub.** On [the repository](https://github.com/erictang2006/BrainBattle), open **Code → Commits** and record `main`. On Render, pause Auto-Deploy before pushing the release candidate. In **GitHub → Actions → Security checks**, confirm the exact release commit passed with no skipped security job. On this public repository, private-repository opt-in is unnecessary. Under **Settings → Rules → Rulesets**, you can require the `local-security` status check on `main` once it has run and is selectable. [GitHub rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
-2. **Supabase.** Use **Authentication → Sign In / Providers** to confirm anonymous sign-ins and **Authentication → Rate Limits** to inspect the anonymous signup limit. Use **Integrations → Data API** and **Database → Settings → SSL Configuration** as described in the [hosted checklist](SECURITY_RELEASE.md). Run its RLS and grant query after staging migration. It should return no client grants or unprotected app tables. Keep CAPTCHA off until both clients can supply a challenge token. [Supabase anonymous sign-ins](https://supabase.com/docs/guides/auth/auth-anonymous) · [Auth rate limits](https://supabase.com/docs/guides/auth/rate-limits)
-3. **Render.** In **API service → Deploys** (or the deploy entry in **Events**), open the current live deploy and record its commit and deploy time. In **Settings**, verify the repo, branch, commands, `/api/health`, and Auto-Deploy setting. Check **Environment** against the hosted checklist and use **Compute → Manual Scaling** to verify one instance with autoscaling off. Confirm the previous deploy is available as a recovery point before relying on it. [Render deploys](https://render.com/docs/deploys) · [Render rollbacks](https://render.com/docs/rollbacks)
+2. **Supabase.** Use **Authentication → Sign In / Providers** to confirm anonymous sign-ins and **Authentication → Rate Limits** to inspect the anonymous signup limit. Use **Integrations → Data API** and **Database → Settings → SSL Configuration** as described in the [hosted checklist](SECURITY_RELEASE.md). Run its RLS and grant query after staging migration and include `guest_deletions` alongside the six existing tables. Expect no client grants or unprotected app tables. Keep CAPTCHA off until both clients can supply a challenge token. [Supabase anonymous sign-ins](https://supabase.com/docs/guides/auth/auth-anonymous) · [Auth rate limits](https://supabase.com/docs/guides/auth/rate-limits)
+3. **Render.** In **API service → Deploys** (or the deploy entry in **Events**), open the current live deploy and record its commit and deploy time. In **Settings**, verify the repo, branch, commands, `/api/health`, and Auto-Deploy setting. Check **Environment** against the hosted checklist and use **Compute → Manual Scaling** to verify one instance with autoscaling off. Confirm a recovery deployment that honors the deletion ledger before relying on it. [Render deploys](https://render.com/docs/deploys) · [Render rollbacks](https://render.com/docs/rollbacks)
 4. **App Store Connect.** Open **Apps → Brain Battle → TestFlight → iOS Builds**, then check the build assigned to each internal and external group. Record the oldest installed build you intend to support. Confirm an existing guest can resume on it after the candidate backend changes. Verify the current build in staging separately, using a debug build or isolated build configuration that points at staging. Keep the existing Release API origin for the distributed version. [Apple TestFlight testing](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/)
 5. **Cost and alarms.** In **Render Dashboard → Billing**, confirm the current service plan, usage and included bandwidth/build limits. Set a notification threshold if the workspace offers one. In **Supabase organization → Billing → Usage**, record the current database size, egress and Auth usage, and keep the Spend Cap enabled where the plan offers it. Check what the cap covers on that plan before treating it as a hard budget. In **GitHub account or organization → Settings → Billing and licensing → Budgets and alerts**, check Actions spending for private or otherwise billable workloads. Keep one API instance and avoid paying for extra infrastructure unless staged traffic shows a need. [Render billing](https://render.com/docs/billing) · [Supabase Spend Cap](https://supabase.com/docs/guides/platform/spend-cap) · [GitHub budgets](https://docs.github.com/en/billing/managing-your-billing/using-budgets-to-control-spending)
 
@@ -68,7 +69,7 @@ Expect HTTP `200` for the first 12 and `429` with `Retry-After` for the last, pr
 
 ### Backup and restore rehearsal
 
-1. Check **Supabase → Database → Backups**. Record the latest available restore point and coverage. Prefer a built-in backup already included on the plan. On plans without a suitable downloadable backup, take an encrypted logical copy of the app tables. Keep it outside Git and shared folders. The logical dump below leaves Supabase Auth identities, Storage and provider settings in the original project. It is appropriate for this schema release because this release does not change those services. For a disaster that loses the project, use a verified project-wide recovery plan. [Supabase backups](https://supabase.com/docs/guides/platform/backups)
+1. Check **Supabase → Database → Backups**. Record the latest available restore point and coverage. Prefer a built-in backup already included on the plan. On plans without a suitable downloadable backup, take an encrypted logical copy of the app tables. Keep it outside Git and shared folders. The logical dump below leaves Supabase Auth identities, Storage and provider settings in the original project. A project recovery that restores Supabase Auth must also reconcile deleted Auth users before opening traffic. For a disaster that loses the project, use a verified project-wide recovery plan. [Supabase backups](https://supabase.com/docs/guides/platform/backups)
 2. From a private operator machine, set `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE` from the **Connect** panel in the intended project. Use the verified direct or session pooler endpoint and CA. Use a `pg_dump` client compatible with the server version. At the password prompt, enter the database password locally. Do not put it in the command or in a shell export. Use separate shells for backup and restore.
 
 ```sh
@@ -79,7 +80,8 @@ export PGSSLROOTCERT=/absolute/path/to/supabase-ca.pem
 backup="brain-battle-$(date -u +%Y%m%dT%H%M%SZ).dump"
 pg_dump --password --format=custom --strict-names --file="$backup" \
   --table=public.profiles --table=public.matches --table=public.rounds \
-  --table=public.attempts --table=public.live_rooms --table=public.brain_migrations
+  --table=public.attempts --table=public.live_rooms --table=public.brain_migrations \
+  --table=public.guest_deletions
 pg_restore --list "$backup"
 shasum -a 256 "$backup"
 ```
@@ -89,9 +91,9 @@ shasum -a 256 "$backup"
 ### Deployment and rollback
 
 1. Keep production Auto-Deploy off. Test the exact Git commit on staging with the intended database role and CA. Save evidence of the journal, grants, Auth quota behavior, old-client restore, and smoke tests. Commit and push only the approved candidate. Recheck backups and the rollback artifact before release approval.
-2. Once production deployment is explicitly approved, deploy the API first using **Render → API service → Deploys → Manual Deploy → Deploy a specific commit**. Enter the reviewed SHA and click **Deploy Commit**. Wait for the service to show live. Use `curl --proto '=https' --max-time 60 -fsS https://brain-battle-api.onrender.com/api/health` and expect HTTP `200` with `{"ok":true,"auth":"supabase"}`. Confirm the exact commit in Deploys and versions 1–8 in the journal. Keep the existing cloud project, signing secret and mobile API hostname.
+2. Once production deployment is explicitly approved, deploy the API first using **Render → API service → Deploys → Manual Deploy → Deploy a specific commit**. Enter the reviewed SHA and click **Deploy Commit**. Wait for the service to show live. Use `curl --proto '=https' --max-time 60 -fsS https://brain-battle-api.onrender.com/api/health` and expect HTTP `200` with `{"ok":true,"auth":"supabase"}`. Confirm the exact commit in Deploys and versions 1–9 in the journal. Keep the existing cloud project, signing secret and mobile API hostname.
 3. Run the post-deploy smoke test. Defer distributing the new iOS build until these checks pass. Already installed clients can keep using their supported room contracts. Experience-v5 rooms require a v5-capable app. An older app should get an update message when it attempts to join one.
-4. If the service will not start, check the logs for database TLS and role or migration errors before retrying. For a failed release with no dependency on newer room state, use **Render → API service → Deploys → previous successful deploy → Rollback → Rollback to this deploy** if the artifact remains available. Render can reuse the older deploy's environment variables and instance count. Verify the settings on the resulting deploy, then repeat health, guest restore and grant checks. Leave additive migration entries in place. Hold public rollout if the rollback would reintroduce security gaps.
+4. If the service will not start, check the logs for database TLS and role or migration errors before retrying. For a failed release with a compatible, deletion-aware recovery build, use **Render → API service → Deploys → previous successful deploy → Rollback → Rollback to this deploy** if the artifact remains available. Render can reuse the older deploy's environment variables and instance count. Verify the settings on the resulting deploy, then repeat health, guest restore and grant checks. Leave additive migration entries in place. Hold public rollout if the rollback would reintroduce security gaps.
 5. Old server releases do not understand all newly stored game types or rules. Before rolling back, check the shared database for room versions and formats newer than that artifact. If newer rooms or clients are in use, prefer a forward fix that preserves their data and state. Repair or restore production data only under separate approval after assessing data loss since the backup. Do not run down migrations or delete new rooms as a rollback shortcut. [Render rollbacks](https://render.com/docs/rollbacks)
 
 ```sql
@@ -114,6 +116,68 @@ group by 1, 2, 3, 4 order by 1, 2, 3, 4;
 
 ## Remaining risks and optional improvements
 
-- The release includes gradual logical closure of abandoned rooms, not physical deletion. Closed records and guest profiles still occupy storage. There is no automatic purge of anonymous accounts or saved games. Review aggregate Auth user counts and database growth in **Supabase → Authentication → Users** and **Database → Reports**. Agree on a retention and account-deletion policy before removing any existing data. Use aggregate-only reporting for that review.
+- The release includes gradual logical closure of abandoned rooms, not physical deletion. Closed records and guest profiles still occupy storage. User-requested deletion removes or anonymizes associated data. Automatic retention purges are outside this release. Review aggregate Auth user counts and database growth in **Supabase → Authentication → Users** and **Database → Reports**. Agree on a retention and account-deletion policy before removing any existing data. Use aggregate-only reporting for that review.
 - In-memory budgets reset on restart and group users behind the same immediate proxy. Single-instance operation is appropriate here. Add distributed limits or a trusted edge control only if measured volume or sustained abuse justifies it. Add a client-compatible CAPTCHA only if direct anonymous signup abuse persists.
 - A room code can be shared and clients can automate taps or share puzzles. Keep scores informal. These limits do not block a casual release after staged checks pass.
+
+## P0-01 guest account deletion
+
+Local verification passed 187 backend tests, the production web build, three Chrome scenarios, and disposable PostgreSQL 17.12 checks for migration 0009, private grants, a two-connection race, and restore. The provider failure and hard-delete cases used a mock. Signed-device tests and real Supabase and Render verification remain open.
+
+### Configure and stage the deployment
+
+1. In the disposable Supabase project, confirm anonymous sign-in and create or select a **server-only** secret API key under **Project Settings → API Keys**. The API also supports a legacy service-role key. Keep it separate from the publishable key. In the staging Render API service, set `SUPABASE_AUTH_ADMIN_KEY` through **Environment**. Keep it out of web builds, iOS settings, support tickets, logs and CI. Hosted startup requires the value. The key grants broad Supabase privileges, although the app uses it only for Auth hard deletion. [Supabase admin deletion](https://supabase.com/docs/reference/javascript/auth-admin-deleteuser)
+2. Apply migration 0009 through normal backend startup on the disposable staging database. Keep the existing PostgreSQL role, verified TLS, Supabase project, API origin, and app session signing key for that environment. Verify the migration journal and effective denies for `anon`, `authenticated`, and `PUBLIC` on `guest_deletions`, including direct and indirect Data API or Realtime access. Inspect only aggregate status in operational dashboards. The API holds an exclusive database lock while scrubbing an account. Measure deletion with a large fixture and confirm unrelated match traffic recovers within the staging service target.
+3. Stage the new backend before distributing native or web clients with the deletion button. The endpoints and response shapes used by older clients remain available for active guests. Test the oldest supported signed build and the new build against 0009. Once any deletion has been accepted, every serving API version must enforce the deletion ledger. For rollback, use a deletion-aware artifact or hold traffic until a forward fix is ready. Keep the additive migration.
+4. Check the production key, migration sequence and rollout plan only after staging passes. Production deployments, migration application, provider configuration and changes to real guests require separate approval.
+
+### Exercise the exact signed candidate
+
+- [ ] Start two disposable guests and one unrelated guest, with separate devices or browser sessions. Build solo progress, an owned and a joined lobby, running and completed Friends games, a Mixed stage, a rematch archive, and async invites and scores.
+- [ ] In Settings, select Delete Account. Cancel once, then confirm. Verify loading, confirmation wording, remaining players' scores, updated host and lobby state, anonymous results, removed invites and closed sockets. Inspect SQL and old/current API projections using test identities. Verify Supabase Auth contains no deleted test user and the old credentials cannot refresh or read/write app data.
+- [ ] Interrupt a request and relaunch the same signed build. In disposable staging, exercise a provider failure and a backend restart. Confirm that progress is shown, the worker eventually finishes, and another request using the same receipt returns completion. Give the worker up to one minute between provider attempts, plus its scheduling interval. Use the aggregate pending count to detect jobs that are stuck.
+- [ ] Confirm Keychain and account-specific resume/draft/history cleanup with the app relaunched. Verify that normal gameplay preferences survive. Wait on the onboarding screen and confirm no guest is created. Select Create Guest Profile and confirm a new identity. Exercise the web confirmation and stale tabs if the web app is deployed.
+- [ ] Document support handling for people who lost the guest credential and deletion receipt. Staff must establish account ownership through the approved support process. A display name, public game code, or claim to be a guest does not establish ownership.
+
+Use the following read-only aggregate when diagnosing worker backlog. Keep user IDs, session headers, receipt values, and invitation paths out of metrics and shared logs.
+
+```sql
+select count(*) as pending,
+       count(*) filter (
+         where requested_at < extract(epoch from now()) * 1000 - 120000
+       ) as overdue
+from public.guest_deletions
+where completed_at is null;
+```
+
+### Recover a backup containing deleted guests
+
+**Keep the destination isolated from app traffic, the public Data API, Realtime, and operator exports until reconciliation completes.** A database backup can predate a deletion. The current game database alone cannot attest to events that happened after its own snapshot.
+
+1. Take a final ledger checkpoint from the authoritative live environment after writes are paused and pending deletion jobs have finished. Retain encrypted, access-controlled copies outside the database backup and its restore boundary. Store them as private files. Include all completed entries since the oldest retained backup, and record the covered cutoff and project. Update checkpoints as part of recovery planning and after deletion activity. If the authoritative store is lost and the most recent independently retained checkpoint cannot cover all accepted deletions, keep the restore isolated until the missing interval can be reconciled. An older or empty file cannot establish coverage.
+2. Export the following JSON in a read-only transaction to the private checkpoint file. The query returns no row when work remains. Keep this file and any digest fields out of logs and tickets. It carries revocation/receipt digests and has no raw guest identifiers or credentials.
+
+```sql
+select jsonb_build_object(
+  'version', 1,
+  'entries', coalesce(
+    jsonb_agg(jsonb_build_object('guestDigest', guest_digest, 'receiptDigest', receipt_digest)),
+    '[]'::jsonb
+  )
+)
+from public.guest_deletions
+where completed_at is not null
+having not exists (select 1 from public.guest_deletions where completed_at is null);
+```
+
+3. On the isolated restore set `GUEST_DELETION_RESTORE_MODE=true` and mount the reviewed checkpoint as a private file, then set `GUEST_DELETION_RESTORE_LEDGER_FILE` to that path. Start the deletion-aware API while the environment is still isolated. It applies migrations and imports revocations, re-scrubs matching profile and match data, and only then binds its listener. A missing, invalid, or failed ledger import stops startup. Retain any tombstones already newer than the backup; choose the checkpoint so the imported ledger covers every deletion up to the isolated restore cutoff.
+4. If recovering Supabase Auth itself, verify or remove deleted Auth identities there as well. The database reconciliation step handles app records and does not operate on a restored provider copy. Verify this separately against the checkpoint with restricted tooling before exposing any traffic. Complete pending rows found in the restored database, including Auth hard deletion, and verify there are none before releasing the environment.
+5. On disposable fixtures, restore a snapshot from before a deletion and verify the deleted profile, pending submissions, invite ownership, and names are absent from the restored read surfaces. Confirm tombstoned credentials remain unauthorized, the old receipt reports completion, and other players retain their results. Verify backend health and signed-device flows before directing traffic to the recovered service.
+
+## P0-02 public privacy and support pages
+
+1. Review and approve the drafts against [the App Store privacy disclosures](APP_STORE_PRIVACY_DISCLOSURES.md). Confirm the privacy operator identity, intended audience, storefront obligations, provider protections, logging and retention, and the policy effective date. Verify a monitored public support mailbox and its handling for privacy, account ownership, abuse and security requests.
+2. On the approved **web** host, set `BRAIN_SUPPORT_EMAIL` and `BRAIN_PRIVACY_EFFECTIVE_DATE` (ISO calendar date) before building the existing `@brain/web` workspace with `npm run build -w @brain/web`. Publish the resulting Next.js app under the owner-approved HTTPS origin. These routes are statically rendered with build-time configuration. Rebuild to change the address or effective date. Keep the legal pages routable directly to the web app when the gameplay API is down. If gameplay is also hosted there, configure its existing API rewrite separately. The legal pages do not require an API URL, credentials, or a guest account.
+3. Set the iOS Release build setting `BRAIN_LEGAL_ORIGIN` to that HTTPS origin. Keep the API origin and existing web invitation compatibility origin independently configured. For an xcconfig assignment use Xcode's existing slash convention, `https:/$()/` followed by the approved hostname. Inspect `BrainLegalOrigin` in the signed archive's Info.plist.
+4. On the signed device, open Privacy Policy, Terms of Use and Support and Contact before creating a guest and from Settings afterward. Verify URLs and browser behavior on a clean network and verify that the browser shows a recoverable offline state. Test an actual support message to the monitored inbox. Confirm the Privacy and Support URLs in an unsigned-in browser, including after interrupting access to the gameplay API.
+5. Once approved, use the public `/privacy` and `/support` URLs in App Store Connect. Review the archived privacy report against the proposed questionnaire and actual provider settings before submitting. Publication and App Store Connect edits require separate authorization.

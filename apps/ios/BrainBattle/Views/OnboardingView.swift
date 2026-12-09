@@ -3,12 +3,17 @@ import SwiftUI
 struct OnboardingView: View {
   @Environment(AppModel.self) private var app
   @State private var name = ""
+  @State private var showSettings = false
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 24) {
         Label("Brain Battle", systemImage: "cube.fill")
           .font(.system(.title2, design: .rounded, weight: .heavy))
           .foregroundStyle(BattleTheme.ink).padding(.top, 12)
+        if app.deletionFinished {
+          Label("Your guest account was deleted.", systemImage: "checkmark.circle")
+            .accessibilityIdentifier("accountDeletionComplete")
+        }
         RivalryCubeIllustration()
           .frame(height: 160).accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 12) {
@@ -33,7 +38,7 @@ struct OnboardingView: View {
           Task { await app.onboard(name: name) }
         } label: {
           HStack {
-            Text(app.busy ? "Saving your name…" : "Let’s play")
+            Text(app.busy ? "Setting up your profile…" : app.profile == nil ? "Create Guest Profile" : "Let’s play")
             Image(systemName: "arrow.right")
           }
         }
@@ -42,9 +47,17 @@ struct OnboardingView: View {
             || name.count > 24
         )
         .accessibilityIdentifier("onboardingContinue")
-        Label("No sign-up. Your guest profile stays on this iPhone.", systemImage: "lock.shield")
+        Label("Brain Battle saves your guest profile and game history online. You can delete your account in Settings.", systemImage: "lock.shield")
           .font(.caption).foregroundStyle(BattleTheme.muted).frame(maxWidth: .infinity)
+        VStack(alignment: .leading, spacing: 12) { LegalPageButtons() }
+        if app.profile != nil {
+          Button("Settings") { showSettings = true }
+        }
+        #if DEBUG
+          if app.profile == nil { Button("Development server settings") { showSettings = true } }
+        #endif
       }.padding(24)
     }.background(BattleTheme.paper).scrollDismissesKeyboard(.interactively)
+      .sheet(isPresented: $showSettings) { SettingsView() }
   }
 }

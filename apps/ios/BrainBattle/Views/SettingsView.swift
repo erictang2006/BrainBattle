@@ -8,6 +8,7 @@ struct SettingsView: View {
   @State private var collection = "Characters"
   @State private var busy = false
   @State private var error: String?
+  @State private var confirmDeletion = false
   @AppStorage("soundEffectsEnabled") private var soundEffectsEnabled = true
   #if DEBUG
     @State private var apiOrigin = ""
@@ -16,6 +17,7 @@ struct SettingsView: View {
   var body: some View {
     NavigationStack {
       Form {
+        if app.profile != nil && !app.deletionPending {
         Section("Your guest profile") {
           TextField("Player name", text: $name).textContentType(.nickname).autocorrectionDisabled()
           VStack(spacing: 16) {
@@ -61,13 +63,24 @@ struct SettingsView: View {
             }
           }.disabled(busy || name.count < 2 || name.count > 24)
           Text(
-            "Your guest identity is kept securely on this iPhone. Registration and cross-device recovery are coming later."
+            "Your sign-in credential is kept securely on this iPhone. Your guest profile and game history are saved online."
           )
           .font(.footnote).foregroundStyle(BattleTheme.muted)
+        }
         }
         Section("Game preferences") {
           Toggle("Sound Effects",isOn:$soundEffectsEnabled).accessibilityIdentifier("soundEffectsToggle")
             .onChange(of:soundEffectsEnabled){_,enabled in if !enabled {SoundEffects.shared.stop()}}
+        }
+        Section("Privacy, Support and Account") {
+          LegalPageButtons()
+          if app.profile != nil && !app.deletionPending {
+            Button("Delete Account", role: .destructive) { confirmDeletion = true }
+              .disabled(busy || app.deletingAccount)
+              .accessibilityIdentifier("deleteAccount")
+            if app.deletingAccount { ProgressView("Deleting your guest account…") }
+            if let message = app.deletionMessage { ErrorNotice(message: message) }
+          }
         }
         #if DEBUG
           Section("Development servers") {
@@ -97,6 +110,15 @@ struct SettingsView: View {
         "Edit Profile"
       )
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+      .confirmationDialog("Permanently delete your guest account?", isPresented: $confirmDeletion, titleVisibility: .visible) {
+        Button("Permanently Delete Account", role: .destructive) {
+          Task { await app.requestAccountDeletion() }
+        }.accessibilityIdentifier("confirmAccountDeletion")
+        Button("Cancel", role: .cancel) {}
+      } message: {
+        Text("Your guest profile, solo history and saved answers will be deleted. Shared results may remain under an anonymous label so friends can keep their scores. This cannot be undone.")
+      }
+      .onChange(of: app.deletionPending) { _, pending in if pending { dismiss() } }
       .onAppear {
         name = app.profile?.name ?? ""
         avatarId = app.profile?.avatarId ?? "fox"
@@ -106,5 +128,32 @@ struct SettingsView: View {
         #endif
       }
     }
+  }
+}
+
+struct LegalPageButtons: View {
+  @Environment(\.openURL) private var openURL
+  @State private var linkProblem: String?
+
+  var body: some View {
+    ForEach(LegalPage.allCases) { page in
+      Button {
+        guard let url = page.url(origin: LegalPage.configuredOrigin) else {
+          linkProblem = "The Brain Battle support website has not been configured for this build."
+          return
+        }
+        linkProblem = nil
+        openURL(url) { accepted in
+          if !accepted { linkProblem = "Check your internet connection and try opening the page again." }
+        }
+      } label: {
+        Label(page.title, systemImage: "arrow.up.right.square")
+      }
+      .accessibilityIdentifier("legal.\(page.rawValue)")
+    }
+    Text("Opens in your browser. An internet connection is required.")
+      .font(.footnote)
+      .foregroundStyle(BattleTheme.muted)
+    if let linkProblem { ErrorNotice(message: linkProblem) }
   }
 }

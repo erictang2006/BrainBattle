@@ -25,7 +25,7 @@ extension AppModel {
     return (boxes + extraActivities).sorted { $0.date > $1.date }
   }
   func refreshGameActivity() async {
-    guard let api = self.api as? APIClient else { return }
+    guard !deletionPending, let playerID = profile?.id, let api = self.api as? APIClient else { return }
     let origin = configuration.apiURL
     var items: [BattleActivity] = []
     var failed: [String] = []
@@ -69,7 +69,7 @@ extension AppModel {
           date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code))
       }
     } catch { failed.append("Odd One Out"); items += extraActivities.filter { $0.game == .odd } }
-    guard origin == configuration.apiURL, !Task.isCancelled else { return }
+    guard origin == configuration.apiURL, profile?.id == playerID, !deletionPending, !Task.isCancelled else { return }
     extraActivities = items
     gameActivityIssue = failed.isEmpty ? nil : "Some game history couldn’t be refreshed. Pull down to retry."
   }

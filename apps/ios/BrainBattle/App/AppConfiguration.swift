@@ -1,5 +1,29 @@
 import Foundation
 
+enum LegalPage: String, CaseIterable, Identifiable {
+  case privacy, terms, support
+
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .privacy: "Privacy Policy"
+    case .terms: "Terms of Use"
+    case .support: "Support and Contact"
+    }
+  }
+
+  static var configuredOrigin: URL? {
+    guard let value = Bundle.main.object(forInfoDictionaryKey: "BrainLegalOrigin") as? String else {
+      return nil
+    }
+    return AppConfiguration.validOrigin(value)
+  }
+
+  func url(origin: URL?) -> URL? {
+    origin?.appendingPathComponent(rawValue)
+  }
+}
+
 struct AppConfiguration {
   let apiURL: URL
   let webURL: URL

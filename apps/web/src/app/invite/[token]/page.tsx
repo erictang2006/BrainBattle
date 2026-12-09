@@ -4,7 +4,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowRight, Clock3, LoaderCircle, Swords } from 'lucide-react';
 import type { InvitationView, MatchView, Profile } from '@brain/shared';
-import { api, ensureSession } from '../../../lib/api';
+import { api, browserDeletion, ensureSession } from '../../../lib/api';
 import { Header, Footer } from '../../../components/shell';
 import { CubeArt } from '../../../components/cubes';
 export default function InvitationPage() {
@@ -15,12 +15,27 @@ export default function InvitationPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
+    let active = true;
     void Promise.all([api<InvitationView>(`/invitations/${token}`), ensureSession()])
       .then(([i, p]) => {
+        if (!active) return;
         setInvitation(i);
         setProfile(p);
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => { if (active) setError(e.message); });
+    const accountChanged = () => {
+      const deletion = browserDeletion();
+      if (!deletion.pending && !deletion.deleted) return;
+      active = false;
+      setProfile(null);
+      setInvitation(null);
+      router.replace('/');
+    };
+    window.addEventListener('storage', accountChanged);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', accountChanged);
+    };
   }, [token]);
   return (
     <>
