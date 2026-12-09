@@ -1,3 +1,4 @@
+import { OBJECT_MEMORY_EXPERIENCE, QUICK_MATH_EXPERIENCE } from '@brain/shared';
 import { inArray, sql } from 'drizzle-orm';
 import Fastify, { LogController, type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
@@ -130,6 +131,8 @@ export async function createApp(options: Options) {
   });
   const service = new GameService(options.db, options.origin, options.now);
   const live = new LiveService(options.db, options.now);
+  const liveCapability = (value: unknown) => value === String(OBJECT_MEMORY_EXPERIENCE)
+    ? OBJECT_MEMORY_EXPERIENCE : value === String(QUICK_MATH_EXPERIENCE) ? QUICK_MATH_EXPERIENCE : 0;
   const moderation = new ModerationService(options.db, live, options.now);
   const enrollment = new GuestEnrollment(options.db, service, options.secret, options.now);
   await app.register(cookie, { secret: options.secret });
@@ -473,7 +476,7 @@ export async function createApp(options: Options) {
   });
   let roomBroadcasts = 0;
   let publication = 0;
-  live.onChanged = (state) => {
+  live.onChanged = (state, compact) => {
     const order = ++publication;
     const room = `live:${state.code}`;
     const recipients: Socket<ClientToServerEvents, ServerToClientEvents>[] = [];
@@ -501,7 +504,12 @@ export async function createApp(options: Options) {
                 (last.revision === state.revision && last.order >= order))) continue;
             sent.set(room, { revision: state.revision, order });
             roomBroadcasts++;
-            client.emit('room:state', live.forPlayer(state, client.data.playerId));
+            const projection = live.forPlayer(state, client.data.playerId);
+            const quickMath = compact === 'quick-math' ? live.quickMathUpdate(projection) : undefined;
+            const objectMemory = compact === 'object-memory' ? live.objectMemoryUpdate(projection) : undefined;
+            if (objectMemory) client.emit('room:object-memory', objectMemory);
+            else if (quickMath) client.emit('room:quick-math', quickMath);
+            else client.emit('room:state', projection);
           }
         }
       }).catch(() => recipients.forEach(client => client.disconnect(true)));
@@ -645,7 +653,7 @@ export async function createApp(options: Options) {
         void handle(ack, async () => {
           const { code } = z.object({ code: liveCode }).strict().parse(payload);
           return subscribe(`live:${code}`, async () => {
-            const state = await live.watch(code, playerId, socket.id);
+            const state = await live.watch(code, playerId, socket.id, liveCapability(socket.request.headers['x-brain-live-experience']));
             if (!socket.connected) {
               live.unwatch(code, playerId, socket.id);
               throw new AppError(409, 'Reconnect to watch this room.');
@@ -665,7 +673,13 @@ export async function createApp(options: Options) {
             .parse(payload);
           limitGameplay(playerId);
           if (command.action === 'rematch') limitAdmission(playerId, 'create');
-          return { ok: true, state: await live.command(code, playerId, command) };
+          const state = await live.command(code, playerId, command, liveCapability(socket.request.headers['x-brain-live-experience']));
+          if (command.action === 'object-memory-submit') {
+            const objectMemoryUpdate = live.objectMemoryUpdate(state);
+            return objectMemoryUpdate ? { ok: true, objectMemoryUpdate } : { ok: true, state };
+          }
+          const quickMathUpdate = command.action === 'quick-math-submit' ? live.quickMathUpdate(state) : undefined;
+          return quickMathUpdate ? { ok: true, quickMathUpdate } : { ok: true, state };
         }),
     );
     socket.on(
@@ -711,6 +725,23 @@ export async function createApp(options: Options) {
     return createRoom(req, reply, {
       format: 'counting-boxes', solo: true, experienceVersion: input.experienceVersion ?? 2,
     });
+  });
+  app.post('/api/object-memory/solo', async (req, reply) => {
+    z.object({}).strict().parse(req.body ?? {});
+    return createRoom(req, reply, { format: 'object-memory', solo: true, capacity: 1,
+      experienceVersion: OBJECT_MEMORY_EXPERIENCE });
+  });
+  app.get('/api/object-memory/history', async (req, reply) =>
+    live.objectMemoryHistory(await identify(req, reply)),
+  );
+  app.post('/api/quick-math/solo', async (req, reply) => {
+    z.object({}).strict().parse(req.body ?? {});
+    return createRoom(req, reply, { format: 'quick-math', solo: true, capacity: 1,
+      experienceVersion: QUICK_MATH_EXPERIENCE });
+  });
+  app.get('/api/quick-math/history', async (req, reply) => {
+    const { excluding } = z.object({ excluding: liveCode.optional() }).strict().parse(req.query);
+    return live.quickMathHistory(await identify(req, reply), excluding);
   });
   app.post('/api/odd-one-out/solo', async (req, reply) => {
     const input = z.object({experienceVersion:z.literal(4).optional()}).strict().parse(req.body ?? {});
@@ -772,7 +803,7 @@ export async function createApp(options: Options) {
       limitGameplay(id);
       const command = liveCommand.parse(req.body);
       if (command.action === 'rematch') limitAdmission(id, 'create');
-      return live.command(liveCode.parse(req.params.code), id, command);
+      return live.command(liveCode.parse(req.params.code), id, command, liveCapability(req.headers['x-brain-live-experience']));
     },
   );
   app.post<{ Params: { code: string } }>('/api/live/rooms/:code/join', async (req, reply) => {
@@ -788,14 +819,14 @@ export async function createApp(options: Options) {
       return await live.join(liveCode.parse(req.params.code), id, input.experienceVersion ?? 0);
     } catch (error) {
       // Older clients retain their existing room errors and upgrade prompt.
-      if ((input.experienceVersion ?? 0) >= 7 && error instanceof AppError &&
+      if ((input.experienceVersion ?? 0) >= 7 && error instanceof AppError && error.publicCode !== 'client_update_required' &&
           [403, 404, 409, 410].includes(error.statusCode))
         throw new AppError(404, 'This room is unavailable. Check the code with your host.');
       throw error;
     }
   });
   app.get<{ Params: { code: string } }>('/api/live/rooms/:code', async (req, reply) =>
-    live.view(liveCode.parse(req.params.code), await identify(req, reply)),
+    live.view(liveCode.parse(req.params.code), await identify(req, reply), false, liveCapability(req.headers['x-brain-live-experience'])),
   );
   let databaseProbe: Promise<boolean> | undefined;
   app.get('/api/ready', async (_req, reply) => {

@@ -319,6 +319,15 @@ struct BattleIllustration: View {
         cube(78, 49, scale: 0.82, fill: theme.cubesGame)
         cube(59, 26, scale: 0.88, fill: theme.cubesGame)
         sparkle(101, 19, radius: 8, fill: theme.onHero)
+      case .objectMemory:
+        ObjectMemoryArtwork.draw(MemoryObject(category: .robot, color: 0, detail: 1),
+          in: context, origin: CGPoint(x: 13, y: 7), size: 56)
+        ObjectMemoryArtwork.draw(MemoryObject(category: .camera, color: 1, detail: 2),
+          in: context, origin: CGPoint(x: 51, y: 17), size: 56)
+      case .quickMath:
+        bolt(46, 4, fill: theme.accent)
+        mathMark("+", x: 33, y: 32, fill: theme.onHero)
+        mathMark("×", x: 81, y: 47, fill: theme.numberGame)
       case .odd:
         for row in 0..<2 {
           for column in 0..<3 {
@@ -369,6 +378,17 @@ struct BattleIllustration: View {
         cube(57, 24, scale: 0.94, fill: theme.accent)
         line([(27, 54), (33, 57)])
         line([(87, 47), (92, 44)])
+      case .objectMemory:
+        let first = rotated(x: 45, y: 38, degrees: -12)
+        ObjectMemoryArtwork.draw(MemoryObject(category: .plant, color: 0, detail: 3),
+          in: first.context, origin: CGPoint(x: -27, y: -27), size: 54)
+        let second = rotated(x: 76, y: 40, degrees: 10)
+        ObjectMemoryArtwork.draw(MemoryObject(category: .camera, color: 3, detail: 0),
+          in: second.context, origin: CGPoint(x: -27, y: -27), size: 54)
+      case .quickMath:
+        numberedCard("7", x: 43, y: 36, degrees: -13, fill: theme.onHero)
+        numberedCard("×", x: 77, y: 42, degrees: 14, fill: theme.accent)
+        sparkle(98, 13, radius: 7, fill: theme.visualGame)
       case .odd:
         for row in 0..<2 {
           for column in 0..<3 {
@@ -409,6 +429,14 @@ struct BattleIllustration: View {
       sparkle(59, 31, radius: 8, fill: theme.onHero)
       sparkle(18, 33, radius: 8, fill: theme.terracotta)
       sparkle(100, 47, radius: 10, fill: theme.numberGame)
+    }
+
+    private func mathMark(_ mark: String, x: CGFloat, y: CGFloat, fill: Color) {
+      circle(x, y, radius: 16, fill: fill)
+      context.draw(
+        Text(mark).font(.system(size: 22, weight: .heavy, design: .monospaced))
+          .foregroundStyle(theme.printInk), at: CGPoint(x: x, y: y)
+      )
     }
 
     private func numberedCard(_ number: String, x: CGFloat, y: CGFloat, degrees: Double, fill: Color) {

@@ -44,6 +44,8 @@ enum SocketIOWire {
   private var sequence = 0
   private var pending: [Int: CheckedContinuation<LiveAck, Error>] = [:]
   private var timeouts: [Int: Task<Void, Never>] = [:]
+  var objectMemoryReceived: (ObjectMemoryUpdate) -> Void = { _ in }
+  var quickMathReceived: (QuickMathUpdate) -> Void = { _ in }
   var stateReceived: (LiveSnapshot) -> Void = { _ in }
   var connected: () -> Void = {}
 
@@ -63,6 +65,7 @@ enum SocketIOWire {
     ]
     var request = URLRequest(url: url.url!)
     request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
+    request.setValue(String(LiveExperience.current), forHTTPHeaderField: LiveExperience.header)
     let socket = session.webSocketTask(with: request)
     task = socket
     socket.resume()
@@ -94,6 +97,10 @@ enum SocketIOWire {
       case .event(let name, let data):
         if name == "room:state" {
           stateReceived(try JSONDecoder().decode(LiveSnapshot.self, from: data))
+        } else if name == "room:object-memory" {
+          objectMemoryReceived(try JSONDecoder().decode(ObjectMemoryUpdate.self, from: data))
+        } else if name == "room:quick-math" {
+          quickMathReceived(try JSONDecoder().decode(QuickMathUpdate.self, from: data))
         }
       case .ack(let id, let data):
         let ack = try JSONDecoder().decode(LiveAck.self, from: data)

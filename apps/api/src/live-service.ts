@@ -1,3 +1,5 @@
+import { OBJECT_MEMORY_EXPERIENCE, type ObjectMemoryHistory, type ObjectMemoryUpdate } from '@brain/shared';
+import { advanceObjectMemory, leaveObjectMemory, objectMemoryPrivate, objectMemoryProgress, objectMemoryWakeTimes, startObjectMemory, submitObjectMemory, type ObjectMemoryState } from './object-memory.js';
 import { allocate } from './allocation-retries.js';
 import {
   startBoxes,
@@ -8,7 +10,8 @@ import {
   type BoxSurvival,
 } from './box-survival.js';
 import { startOdd, advanceOdd, submitOdd, oddView, oddRank, type OddState } from './odd-one-out.js';
-import type { OddHistory } from '@brain/shared';
+import { QUICK_MATH_EXPERIENCE, type OddHistory, type QuickMathHistory, type QuickMathUpdate } from '@brain/shared';
+import { quickMathPlayer, quickMathProgress, startQuickMath, submitQuickMath, type QuickMathState } from './quick-math.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { liveRooms, lockGuestData, profiles, readRows, type Database } from '@brain/db';
@@ -64,17 +67,13 @@ type State = {
   archived?: boolean;
   matchNumber?: number;
   survival?: BoxSurvival;
-  format?:
-    | 'counting-boxes'
-    | 'visual-memory'
-    | 'number-memory'
-    | 'reaction-time'
-    | 'odd-one-out'
-    | 'mixed-battle';
+  format?: LiveSnapshot['format'];
   memory?: MemoryState;
   numberMemory?: NumberState;
   reaction?: ReactionState;
   odd?: OddState;
+  quickMath?: QuickMathState;
+  objectMemory?: ObjectMemoryState;
   mixed?: {
     index: number;
     stage?: State;
@@ -118,9 +117,11 @@ export class LiveService {
   private recoveryAvailable = new Set<string>();
   private offlineSince = new Map<string, number>();
   private nextPresenceCleanup = 0;
+  private objectMemoryStates = new WeakMap<LiveSnapshot, ObjectMemoryState>();
+  private quickMathStates = new WeakMap<LiveSnapshot, QuickMathState>();
   private excludedViewers = new WeakMap<LiveSnapshot, Set<string>>();
   onWake: (deadline: number) => void = () => {};
-  onChanged: (state: LiveSnapshot) => void = () => {};
+  onChanged: (state: LiveSnapshot, compact?: 'quick-math' | 'object-memory') => void = () => {};
   constructor(
     private db: Database,
     private now: () => number = Date.now,
@@ -134,18 +135,20 @@ export class LiveService {
       mode?: 'duel' | 'party';
       capacity?: number;
       rulesVersion?: number;
-      format?:
-        | 'counting-boxes'
-        | 'visual-memory'
-        | 'number-memory'
-        | 'reaction-time'
-        | 'odd-one-out'
-        | 'mixed-battle';
+      format?: State['format'];
       solo?: boolean;
       experienceVersion?: LiveSnapshot['experienceVersion'];
     } = {},
     key?: string,
   ) {
+    const format = input.format ?? 'counting-boxes';
+    this.requireFormat(format, input.experienceVersion);
+    const roundCount = format === 'mixed-battle' ? this.mixedFormats(input.experienceVersion).length
+      : format === 'odd-one-out' ? 5
+        : format === 'counting-boxes' ? (input.roundCount ?? 5) : 1;
+    const rulesVersion = format === 'counting-boxes'
+      ? input.roundCount === 10 ? 4 : (input.rulesVersion ?? RULES_VERSION)
+      : 1;
     const code = await this.db.transaction(async (tx) => {
       await lockGuestData(tx);
       await requireActiveGuest(tx, playerId);
@@ -154,25 +157,11 @@ export class LiveService {
       return allocate(tx, playerId, key, `room:create:${JSON.stringify(input)}`, this.now(), async () => (await this.insertRoom(
         tx,
         profile,
-        input.format === 'odd-one-out' || input.format === 'mixed-battle'
-          ? 5
-          : input.format === 'visual-memory' ||
-              input.format === 'number-memory' ||
-              input.format === 'reaction-time'
-            ? 1
-            : (input.roundCount ?? 5),
+        roundCount,
         input.solo ? 'solo' : (input.experienceVersion ?? 0) >= 3 ? 'party' : (input.mode ?? 'duel'),
         (input.experienceVersion ?? 0) >= 3 && !input.solo ? 8 : input.capacity ?? (input.mode === 'party' ? 8 : 2),
-        input.format === 'visual-memory' ||
-          input.format === 'number-memory' ||
-          input.format === 'reaction-time' ||
-          input.format === 'odd-one-out' ||
-          input.format === 'mixed-battle'
-          ? 1
-          : input.roundCount === 10
-            ? 4
-            : (input.rulesVersion ?? RULES_VERSION),
-        input.format ?? 'counting-boxes',
+        rulesVersion,
+        format,
         (room) => {
           const version = input.experienceVersion;
           if (version) {
@@ -185,6 +174,8 @@ export class LiveService {
           const refined = (version ?? 0) >= 4;
           if (room.format === 'counting-boxes' && version)
             room.survival = startBoxes([playerId], now, true, room.rulesVersion);
+          else if (room.format === 'object-memory') room.objectMemory = startObjectMemory([playerId], now, 'solo');
+          else if (room.format === 'quick-math') room.quickMath = startQuickMath([playerId], now);
           else if (room.format === 'odd-one-out') room.odd = startOdd([playerId], now, true, refined);
           else if (room.format === 'reaction-time') room.reaction = startReaction([playerId], now, true);
           else if (room.format === 'number-memory') room.numberMemory = startNumberMemory([playerId], now, true, false, false, (version ?? 0) >= 6);
@@ -202,13 +193,7 @@ export class LiveService {
     mode: 'solo' | 'duel' | 'party',
     capacity: number,
     rulesVersion: number = RULES_VERSION,
-    format:
-      | 'counting-boxes'
-      | 'visual-memory'
-      | 'number-memory'
-      | 'reaction-time'
-      | 'odd-one-out'
-      | 'mixed-battle' = 'counting-boxes',
+    format: NonNullable<State['format']> = 'counting-boxes',
     initialize?: (state: State) => void,
   ) {
     for (let attempt = 0; attempt < 8; attempt++) {
@@ -231,13 +216,7 @@ export class LiveService {
     mode: 'solo' | 'duel' | 'party' = 'duel',
     capacity = 2,
     rulesVersion: number = RULES_VERSION,
-    format:
-      | 'counting-boxes'
-      | 'visual-memory'
-      | 'number-memory'
-      | 'reaction-time'
-      | 'odd-one-out'
-      | 'mixed-battle' = 'counting-boxes',
+    format: NonNullable<State['format']> = 'counting-boxes',
   ): State {
     const code = this.codeFactory();
     return {
@@ -321,6 +300,16 @@ export class LiveService {
       state.survival.players.find((p) => p.playerId === id)!.left = true;
       return;
     }
+    if (state.objectMemory) {
+      leaveObjectMemory(state.objectMemory, id);
+      return;
+    }
+    if (state.quickMath) {
+      const runner = state.quickMath.players.find(p => p.playerId === id)!;
+      runner.left = true;
+      delete runner.receipt;
+      return;
+    }
     if (state.odd) {
       state.odd.players.find((p) => p.playerId === id)!.left = true;
       return;
@@ -401,6 +390,10 @@ export class LiveService {
     }
     const reaction = state.reaction?.players.find((p) => p.playerId === id);
     if (reaction) anonymizeReaction(reaction);
+    const remembered = state.objectMemory?.players.find(p => p.playerId === id);
+    if (remembered) delete remembered.feedback;
+    const runner = state.quickMath?.players.find(p => p.playerId === id);
+    if (runner) delete runner.receipt;
     const oddResults = [...state.odd?.history.flat() ?? [], ...state.odd?.results ?? []];
     for (const result of oddResults.filter((r) => r.playerId === id)) {
       result.tile = null;
@@ -563,6 +556,17 @@ export class LiveService {
       this.advanceMixed(state);
       return;
     }
+    if (state.status === 'running' && state.objectMemory) {
+      if (advanceObjectMemory(state.objectMemory, now)) state.status = 'completed';
+      return;
+    }
+    if (state.status === 'running' && state.quickMath) {
+      if (now >= state.quickMath.endsAt || state.quickMath.players.every(p => p.left)) {
+        state.status = 'completed';
+        for (const p of state.quickMath.players) delete p.receipt;
+      }
+      return;
+    }
     if (state.status === 'running' && state.odd) {
       if (advanceOdd(state.odd, now)) state.status = 'completed';
       return;
@@ -611,7 +615,13 @@ export class LiveService {
     'reaction-time',
     'odd-one-out',
   ] as const;
+  private mixedFormats(version?: number): readonly NonNullable<State['format']>[] {
+    if ((version ?? 0) >= OBJECT_MEMORY_EXPERIENCE) return [...this.mixedGames, 'quick-math', 'object-memory'];
+    if ((version ?? 0) >= QUICK_MATH_EXPERIENCE) return [...this.mixedGames, 'quick-math'];
+    return this.mixedGames;
+  }
   private advanceMixed(state: State) {
+    const formats = this.mixedFormats(state.experienceVersion);
     const mixed = state.mixed!;
     const now = this.now();
     if (state.nextAt && now >= state.nextAt) {
@@ -621,12 +631,12 @@ export class LiveService {
       mixed.prepareUntil = now + ((state.experienceVersion ?? 0) >= 4 ? 5000 : 2500);
     }
     if (!mixed.stage && now >= (mixed.prepareUntil ?? Infinity)) {
-      const format = this.mixedGames[mixed.index];
+      const format = formats[mixed.index];
       const stage: State = {
         ...state,
         mixed: undefined,
         format,
-        rulesVersion: state.experienceVersion && format === 'counting-boxes' ? ((state.experienceVersion ?? 0) >= 5 ? 8 : (state.experienceVersion ?? 0) >= 4 ? 7 : (state.experienceVersion ?? 0) >= 3 ? 6 : 5) : 3,
+        rulesVersion: format === 'quick-math' || format === 'object-memory' ? 1 : state.experienceVersion && format === 'counting-boxes' ? ((state.experienceVersion ?? 0) >= 5 ? 8 : (state.experienceVersion ?? 0) >= 4 ? 7 : (state.experienceVersion ?? 0) >= 3 ? 6 : 5) : 3,
         roundCount: format === 'odd-one-out' ? 5 : 1,
         history: [],
         players: state.players.map((p) => ({ ...p })),
@@ -649,6 +659,10 @@ export class LiveService {
       } else if (format === 'reaction-time') {
         stage.reaction = startReaction(ids, now, false, !!state.experienceVersion, (state.experienceVersion ?? 0) >= 4);
         stage.reaction.endsAt = now + 60_000;
+      } else if (format === 'object-memory') {
+        stage.objectMemory = startObjectMemory(ids, now, 'mixed');
+      } else if (format === 'quick-math') {
+        stage.quickMath = startQuickMath(ids, now);
       } else stage.odd = startOdd(ids, now, false, (state.experienceVersion ?? 0) >= 4);
       mixed.stage = stage;
       delete mixed.prepareUntil;
@@ -671,12 +685,18 @@ export class LiveService {
       if (reaction && !reaction.finishReason) finishReaction(reaction, 'left', now);
       const odd = stage.odd?.players.find((x) => x.playerId === p.id);
       if (odd) odd.left = true;
+      if (stage.objectMemory) leaveObjectMemory(stage.objectMemory, p.id);
+      const runner = stage.quickMath?.players.find(x => x.playerId === p.id);
+      if (runner) {
+        runner.left = true;
+        delete runner.receipt;
+      }
     }
     this.advance(stage);
     if (stage.status === 'completed' && mixed.games.length === mixed.index) {
       const standings = this.publicState(stage).standings;
       mixed.games.push({
-        game: this.mixedGames[mixed.index],
+        game: formats[mixed.index],
         results: standings.map((s) => ({
           playerId: s.playerId,
           rank: s.rank,
@@ -685,7 +705,7 @@ export class LiveService {
             : mixedBattlePoints(state.players.length, s.rank),
         })),
       });
-      if (mixed.games.length === this.mixedGames.length) state.status = 'completed';
+      if (mixed.games.length === formats.length) state.status = 'completed';
       else {
         const cubeMs = stage.format === 'counting-boxes' && (state.experienceVersion ?? 0) >= 4
           ? Math.min(3500,Math.max(1200,stage.round!.results.length ? getGame(GAME_ID,stage.rulesVersion).generate(stage.round!.seed,1).answer * 100 : 1200)) + 5000 : 8000;
@@ -695,6 +715,7 @@ export class LiveService {
   }
   private mixedSnapshot(state: State): LiveSnapshot {
     const mixed = state.mixed!;
+    const formats = this.mixedFormats(state.experienceVersion);
     const base = this.publicState(
       mixed.stage ?? { ...state, mixed: undefined, format: 'counting-boxes', roundCount: 1 },
     );
@@ -721,22 +742,22 @@ export class LiveService {
               !state.players.find((p) => p.id === o.playerId)!.forfeited &&
               o.totalScore > s.totalScore,
           ).length;
-    return {
+    const snapshot: LiveSnapshot = {
       ...base,
       format: 'mixed-battle',
       rulesVersion: state.rulesVersion,
       status: state.status,
       revision: state.revision,
       hostId: state.hostId,
-      roundCount: 5,
+      roundCount: formats.length,
       rematchCode: state.rematchCode,
       nextAt: state.nextAt ?? mixed.prepareUntil,
       standings,
       players: this.publicPlayers(state),
       mixed: {
         index: mixed.index + 1,
-        total: 5,
-        game: this.mixedGames[mixed.index],
+        total: formats.length,
+        game: formats[mixed.index],
         phase:
           state.status === 'completed'
             ? 'completed'
@@ -749,6 +770,11 @@ export class LiveService {
         games: mixed.games,
       },
     };
+    const quickMath = this.quickMathStates.get(base);
+    if (quickMath) this.quickMathStates.set(snapshot, quickMath);
+    const objectMemory = this.objectMemoryStates.get(base);
+    if (objectMemory) this.objectMemoryStates.set(snapshot, objectMemory);
+    return snapshot;
   }
   private nextWake(state: State, updatedAt: number): number | null {
     const now = this.now();
@@ -768,7 +794,7 @@ export class LiveService {
     }
     if (state.status === 'running') {
       const stage = state.mixed?.stage ?? state;
-      const { round, survival, memory, numberMemory, reaction, odd } = stage;
+      const { round, survival, memory, numberMemory, reaction, odd, quickMath, objectMemory } = stage;
       add(state.nextAt, state.mixed?.prepareUntil);
       if (stage.status === 'running' && !state.nextAt) {
         if (round) {
@@ -805,6 +831,11 @@ export class LiveService {
           for (const p of reaction.players) add(p.active?.greenAt, p.active?.expiresAt);
         }
         if (odd) add(odd.nextAt ?? (odd.visible ? odd.deadline : odd.startsAt));
+        if (objectMemory) add(...objectMemoryWakeTimes(objectMemory));
+        if (quickMath) {
+          add(quickMath.startsAt, quickMath.endsAt);
+          for (const runner of quickMath.players) add(runner.receipt?.lockedUntil);
+        }
       }
     }
     return deadlines.length ? Math.min(...deadlines) : null;
@@ -818,10 +849,12 @@ export class LiveService {
     operation: (state: State, tx: Transaction) => Promise<void> | void,
     force = false,
     viewerId?: string,
+    answerFormat?: 'quick-math' | 'object-memory',
   ) {
     let changed = false;
     let recoveryChanged = false;
     let due = false;
+    let compact: 'quick-math' | 'object-memory' | undefined;
     let wakeAt: number | null = null;
     const snapshot = await this.db.transaction(async (tx) => {
       await lockGuestData(tx);
@@ -830,6 +863,15 @@ export class LiveService {
       if (!row) throw new AppError(404, 'Room not found.');
       const state = row.state as State;
       const before = JSON.stringify(state);
+      const hostBefore = state.hostId;
+      const mathBefore = state.quickMath ?? state.mixed?.stage?.quickMath;
+      const cooldownWake = mathBefore?.players.some(p => p.receipt?.lockedUntil === row.nextWakeAt) === true;
+      const objectBefore = state.objectMemory ?? state.mixed?.stage?.objectMemory;
+      const answeringObjects = objectBefore?.phase === 'recognition';
+      const objectRelease = answeringObjects &&
+        objectBefore.players.some(p => p.feedback?.until === row.nextWakeAt);
+      const objectLevelBefore = objectBefore?.level;
+      const rosterBefore = answerFormat ? JSON.stringify(state.players) : undefined;
       const currentProfiles = viewerId ? await tx
         .select()
         .from(profiles)
@@ -862,6 +904,16 @@ export class LiveService {
         await tx.update(liveRooms).set({ state, updatedAt, nextWakeAt: wakeAt }).where(eq(liveRooms.id, row.id));
       }
       const projected = this.publicState(state);
+      const rosterUnchanged = hostBefore === state.hostId && rosterBefore === JSON.stringify(state.players);
+      const scoreOnly = answerFormat === 'quick-math' && (!due || cooldownWake) && rosterUnchanged;
+      const cooldownReleaseOnly = due && cooldownWake && !changed;
+      if (!force && state.status === 'running') {
+        if (projected.quickMath && (scoreOnly || cooldownReleaseOnly)) compact = 'quick-math';
+        else if (answeringObjects && projected.objectMemory?.phase === 'recognition' &&
+          projected.objectMemory.level === objectLevelBefore &&
+          ((answerFormat === 'object-memory' && !due && rosterUnchanged) ||
+            (due && objectRelease && !changed))) compact = 'object-memory';
+      }
       if (state.status === 'running')
         this.excludedViewers.set(projected, new Set(state.players.filter((p) => p.safetyExited || p.departed).map((p) => p.id)));
       const recoverable = this.presence.has(code) && projected.canContinueWithoutOffline === true;
@@ -871,14 +923,15 @@ export class LiveService {
       return projected;
     });
     if (wakeAt !== null) this.onWake(wakeAt);
-    if (force || changed || due || recoveryChanged) this.onChanged(snapshot);
+    if (force || changed || due || recoveryChanged) this.onChanged(snapshot, compact);
     return this.forPlayer(snapshot, viewerId);
   }
-  async view(code: string, playerId: string, force = false) {
+  async view(code: string, playerId: string, force = false, experienceVersion?: number) {
     return this.mutate(
       code,
       (state) => {
         const member = this.member(state, playerId);
+        this.requireExperience(state, experienceVersion);
         if (state.status === 'running' && (member.safetyExited || member.departed)) throw unavailable();
       },
       force,
@@ -897,8 +950,10 @@ export class LiveService {
           !['visual-memory', 'odd-one-out'].includes(state.format ?? '')
         )
           throw new AppError(409, 'Update Brain Battle to join this room.');
-        if ((state.experienceVersion ?? 0) >= 3 && experienceVersion !== undefined && experienceVersion < state.experienceVersion!)
+        if ((state.experienceVersion ?? 0) >= 3 && (state.experienceVersion ?? 0) < QUICK_MATH_EXPERIENCE &&
+            experienceVersion !== undefined && experienceVersion < state.experienceVersion!)
           throw new AppError(409, 'Update Brain Battle to join this room.');
+        this.requireExperience(state, experienceVersion);
         const member = state.players.find((p) => p.id === playerId);
         if (member) {
           if (state.status === 'running' && (member.safetyExited || member.departed)) throw unavailable();
@@ -924,20 +979,34 @@ export class LiveService {
       playerId,
     );
   }
+  private requireExperience(state: State, experienceVersion?: number) {
+    if ((state.experienceVersion ?? 0) >= QUICK_MATH_EXPERIENCE &&
+        experienceVersion !== undefined && experienceVersion < state.experienceVersion!)
+      throw new AppError(409, 'Update Brain Battle to join this room.', 'client_update_required');
+  }
+  private requireFormat(format: State['format'], experienceVersion?: number) {
+    if (format === 'object-memory' && (experienceVersion ?? 0) < OBJECT_MEMORY_EXPERIENCE)
+      throw new AppError(409, 'Create a compatible room to play Object Memory.', 'client_update_required');
+    if (format === 'quick-math' && (experienceVersion ?? 0) < QUICK_MATH_EXPERIENCE)
+      throw new AppError(409, 'Create a compatible room to play Quick Math.', 'client_update_required');
+  }
   private selectFormat(state: State, format: NonNullable<State['format']>) {
+    this.requireFormat(format, state.experienceVersion);
     if (state.format === format) return;
     state.format = format;
     state.rulesVersion = format === 'counting-boxes' ? Math.min((state.experienceVersion ?? 3) + 3, 8) : 1;
-    state.roundCount = ['mixed-battle', 'odd-one-out'].includes(format) ? 5 : 1;
+    state.roundCount = format === 'mixed-battle' ? this.mixedFormats(state.experienceVersion).length
+      : format === 'odd-one-out' ? 5 : 1;
     delete state.mixed;
     if (format === 'mixed-battle') state.mixed = { index: 0, games: [] };
     for (const player of state.players) player.ready = false;
   }
-  async command(code: string, id: string, command: LiveCommand) {
+  async command(code: string, id: string, command: LiveCommand, experienceVersion?: number) {
     return this.mutate(
       code,
       async (outer, tx) => {
         const membership = this.member(outer, id);
+        this.requireExperience(outer, experienceVersion);
         if (outer.status === 'running' && membership.safetyExited) throw unavailable();
         if (membership.departed && command.action !== 'leave') throw unavailable();
         if (command.action === 'rematch') {
@@ -947,6 +1016,22 @@ export class LiveService {
         }
         if ((outer.experienceVersion ?? 0) >= 3 && !outer.archived && command.matchNumber !== outer.matchNumber)
           throw new AppError(409, 'This match has changed. Refresh the room and try again.');
+        if (command.action === 'object-memory-submit') {
+          const stage = outer.mixed?.stage ?? outer;
+          if (outer.archived || outer.status !== 'running' || stage.status !== 'running' ||
+              !stage.objectMemory || outer.nextAt || membership.forfeited)
+            throw new AppError(409, 'Object Memory is not accepting answers.');
+          submitObjectMemory(stage.objectMemory, id, command.level, command.index, command.seen, this.now());
+          return;
+        }
+        if (command.action === 'quick-math-submit') {
+          const stage = outer.mixed?.stage ?? outer;
+          if (outer.archived || outer.status !== 'running' || stage.status !== 'running' ||
+              !stage.quickMath || outer.nextAt || membership.forfeited)
+            throw new AppError(409, 'Quick Math is not accepting answers.');
+          submitQuickMath(stage.quickMath, id, command.questionIndex, command.option, this.now());
+          return;
+        }
         const gameplay = !['start', 'ready', 'rematch', 'select-game', 'next-ready'].includes(command.action);
         if (outer.archived) {
           if (command.action === 'rematch') return;
@@ -1068,6 +1153,7 @@ export class LiveService {
           return;
         }
         if (command.action === 'rematch') {
+          this.requireFormat(command.format, state.experienceVersion);
           if ((state.experienceVersion ?? 0) >= 3 && state.mode !== 'solo') {
             // Concurrent retries observe the fresh lobby and cannot reset it twice.
             if (state.status === 'lobby') return;
@@ -1121,6 +1207,8 @@ export class LiveService {
             if (state.mode === 'solo') {
               if (next.format === 'counting-boxes' && next.experienceVersion)
                 next.survival = startBoxes([id], now, true, next.rulesVersion);
+              else if (next.format === 'object-memory') next.objectMemory = startObjectMemory([id], now, 'solo');
+              else if (next.format === 'quick-math') next.quickMath = startQuickMath([id], now);
               else if (next.format === 'odd-one-out') next.odd = startOdd([id], now, true, (next.experienceVersion ?? 0) >= 4);
               else if (next.format === 'reaction-time')
                 next.reaction = startReaction([id], now, true);
@@ -1128,7 +1216,10 @@ export class LiveService {
                 next.numberMemory = startNumberMemory([id], now, true, false, false, (next.experienceVersion ?? 0) >= 6);
               else next.memory = startMemory([id], now, true, false, (next.experienceVersion ?? 0) >= 4, (next.experienceVersion ?? 0) >= 5, (next.experienceVersion ?? 0) >= 6);
               next.status = 'running';
-              await tx.update(liveRooms).set({ state: next }).where(eq(liveRooms.id, next.id));
+              await tx.update(liveRooms).set({
+                state: next,
+                ...((next.quickMath || next.objectMemory) ? { nextWakeAt: this.nextWake(next, now) } : {}),
+              }).where(eq(liveRooms.id, next.id));
             }
           }
           return;
@@ -1209,6 +1300,10 @@ export class LiveService {
             false,
             state.rulesVersion,
           );
+        else if (state.format === 'object-memory')
+          state.objectMemory = startObjectMemory(state.players.map(p => p.id), now, 'friends');
+        else if (state.format === 'quick-math')
+          state.quickMath = startQuickMath(state.players.map(p => p.id), now);
         else if (state.format === 'odd-one-out')
           state.odd = startOdd(
             state.players.map((p) => p.id),
@@ -1248,9 +1343,11 @@ export class LiveService {
       },
       false,
       id,
+      command.action === 'quick-math-submit' ? 'quick-math'
+        : command.action === 'object-memory-submit' ? 'object-memory' : undefined,
     );
   }
-  async watch(code: string, playerId: string, socketId: string) {
+  async watch(code: string, playerId: string, socketId: string, experienceVersion?: number) {
     await this.view(code, playerId);
     let room = this.presence.get(code);
     if (!room) {
@@ -1272,7 +1369,7 @@ export class LiveService {
     subscription.set(code, playerId);
     this.offlineSince.delete(`${code}:${playerId}`);
     try {
-      return await this.view(code, playerId, firstPresence);
+      return await this.view(code, playerId, firstPresence, experienceVersion);
     } catch (error) {
       this.unwatch(code, playerId, socketId);
       throw error;
@@ -1372,7 +1469,7 @@ export class LiveService {
             state.format === 'visual-memory' ||
             state.format === 'number-memory' ||
             state.format === 'reaction-time' ||
-            state.format === 'odd-one-out'
+            state.format === 'odd-one-out' || state.format === 'quick-math' || state.format === 'object-memory'
               ? 0
               : (state.roundCount ?? 1),
         },
@@ -1424,6 +1521,20 @@ export class LiveService {
           : 1 + s.players.filter((o) => !o.left && o.completedLevel > p.completedLevel).length,
       }));
       return snapshot;
+    }
+    if (state.objectMemory) {
+      snapshot.objectMemory = objectMemoryProgress(state.objectMemory);
+      this.objectMemoryStates.set(snapshot, state.objectMemory);
+      snapshot.standings = snapshot.objectMemory.players.map(p => ({
+        playerId: p.playerId, rank: p.rank, points: p.correct, totalScore: p.correct, roundWins: 0,
+      }));
+    }
+    if (state.quickMath) {
+      snapshot.quickMath = quickMathProgress(state.quickMath);
+      this.quickMathStates.set(snapshot, state.quickMath);
+      snapshot.standings = snapshot.quickMath.players.map(p => ({
+        playerId: p.playerId, rank: p.rank, points: p.correct, totalScore: p.correct, roundWins: 0,
+      }));
     }
     if (state.odd) {
       snapshot.odd = oddView(state.odd, now);
@@ -1533,6 +1644,20 @@ export class LiveService {
 
   /** Personalized projection for HTTP, ACKs, and every socket broadcast. */
   forPlayer(snapshot: LiveSnapshot, id?: string): LiveSnapshot {
+    const objectMemory = this.objectMemoryStates.get(snapshot);
+    if (objectMemory && snapshot.objectMemory && id && this.canWatch(snapshot, id))
+      return { ...snapshot, objectMemory: {
+        ...snapshot.objectMemory,
+        you: snapshot.status === 'running' && (!snapshot.mixed || snapshot.mixed.phase === 'playing')
+          ? objectMemoryPrivate(objectMemory, id, this.now()) : undefined,
+      } };
+    const quickMath = this.quickMathStates.get(snapshot);
+    if (quickMath && snapshot.quickMath && id && this.canWatch(snapshot, id))
+      return { ...snapshot, quickMath: {
+        ...snapshot.quickMath,
+        you: quickMathPlayer(quickMath, id, snapshot.serverNow,
+          snapshot.status === 'running' && (!snapshot.mixed || snapshot.mixed.phase === 'playing')),
+      } };
     if (snapshot.reaction)
       return {
         ...snapshot,
@@ -1577,6 +1702,76 @@ export class LiveService {
           };
         }),
       },
+    };
+  }
+
+  objectMemoryUpdate(state: LiveSnapshot): ObjectMemoryUpdate | undefined {
+    if (!state.objectMemory || state.matchNumber === undefined || state.status !== 'running' ||
+        state.objectMemory.phase !== 'recognition' || (state.mixed && state.mixed.phase !== 'playing')) return;
+    const { code, matchNumber, revision, serverNow, objectMemory } = state;
+    return { code, matchNumber, revision, serverNow, objectMemory };
+  }
+
+  async objectMemoryHistory(playerId: string): Promise<ObjectMemoryHistory> {
+    const membership = sql`state->'players' @> ${JSON.stringify([{ id: playerId }])}::jsonb`;
+    const path = sql`state->'objectMemory'->'players'`;
+    const [rows, aggregate] = await Promise.all([
+      this.db.select().from(liveRooms)
+        .where(and(membership, sql`${path} @> ${JSON.stringify([{ playerId }])}::jsonb`))
+        .orderBy(desc(liveRooms.updatedAt), desc(liveRooms.id)).limit(20),
+      readRows<{ level: number | null; correct: number | null }>(this.db, sql`
+        SELECT max((p->>'levelReached')::integer) AS level, max((p->>'correct')::integer) AS correct
+        FROM live_rooms CROSS JOIN LATERAL jsonb_array_elements(${path}) AS p
+        WHERE ${membership} AND p->>'playerId' = ${playerId}
+          AND state->>'mode' = 'solo' AND state->>'status' = 'completed'
+          AND NOT coalesce((p->>'left')::boolean, false)
+      `),
+    ]);
+    return { bestLevel: aggregate[0]?.level ?? 0, bestCorrect: aggregate[0]?.correct ?? 0,
+      games: rows.map(({ state, updatedAt }) => {
+        const room = state as State;
+        const p = objectMemoryProgress(room.objectMemory!).players.find(p => p.playerId === playerId)!;
+        return { code: room.code, mode: room.mode ?? 'duel', updatedAt, completed: room.status === 'completed',
+          level: p.levelReached, correct: p.correct, incorrect: p.incorrect, rank: p.rank };
+      }),
+    };
+  }
+
+  quickMathUpdate(state: LiveSnapshot): QuickMathUpdate | undefined {
+    if (!state.quickMath || state.matchNumber === undefined || state.status !== 'running' ||
+        (state.mixed && state.mixed.phase !== 'playing')) return;
+    const { code, matchNumber, revision, serverNow, quickMath } = state;
+    return { code, matchNumber, revision, serverNow, quickMath };
+  }
+
+  async quickMathHistory(playerId: string, excluding?: string): Promise<QuickMathHistory> {
+    const membership = sql`state->'players' @> ${JSON.stringify([{ id: playerId }])}::jsonb`;
+    const participant = JSON.stringify([{ playerId }]);
+    const path = sql`state->'quickMath'->'players'`;
+    const [rows, aggregate] = await Promise.all([
+      this.db.select().from(liveRooms)
+        .where(and(membership, sql`${path} @> ${participant}::jsonb`))
+        .orderBy(desc(liveRooms.updatedAt), desc(liveRooms.id)).limit(20),
+      readRows<{ best: number | null; previous: number | null }>(this.db, sql`
+        SELECT max((p->>'correct')::integer) AS best,
+          max((p->>'correct')::integer) FILTER (WHERE code <> ${excluding ?? ''}) AS previous
+        FROM live_rooms CROSS JOIN LATERAL jsonb_array_elements(${path}) AS p
+        WHERE ${membership} AND p->>'playerId' = ${playerId}
+          AND state->>'mode' = 'solo' AND state->>'status' = 'completed'
+          AND NOT coalesce((p->>'left')::boolean, false)
+      `),
+    ]);
+    return {
+      bestScore: aggregate[0]?.best ?? null,
+      previousBest: aggregate[0]?.previous ?? null,
+      games: rows.map(({ state, updatedAt }) => {
+        const room = state as State;
+        const progress = quickMathProgress(room.quickMath!).players.find(p => p.playerId === playerId)!;
+        return {
+          code: room.code, mode: room.mode ?? 'duel', updatedAt, completed: room.status === 'completed',
+          correct: progress.correct, incorrect: progress.incorrect, rank: progress.rank,
+        };
+      }),
     };
   }
 

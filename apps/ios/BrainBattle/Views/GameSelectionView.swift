@@ -17,6 +17,8 @@ enum BattleGame: String, CaseIterable, Identifiable, Hashable {
   case number = "number-memory"
   case reaction = "reaction-time"
   case odd = "odd-one-out"
+  case quickMath = "quick-math"
+  case objectMemory = "object-memory"
   var id: String { rawValue }
   var title: String {
     switch self {
@@ -26,16 +28,27 @@ enum BattleGame: String, CaseIterable, Identifiable, Hashable {
     case .number: "Number Memory"
     case .reaction: "Reaction Time"
     case .odd: "Odd One Out"
+    case .quickMath: "Quick Math"
+    case .objectMemory: "Object Memory"
+    }
+  }
+  func available(in experience: Int?) -> Bool {
+    switch self {
+    case .quickMath: (experience ?? 0) >= LiveExperience.quickMath
+    case .objectMemory: (experience ?? 0) >= LiveExperience.objectMemory
+    default: true
     }
   }
   var hint: String {
     switch self {
-    case .mixed: "Five games. One leaderboard."
+    case .mixed: "A series of games. One leaderboard."
     case .boxes: "Look closely. Count the cubes."
     case .visual: "Remember the pattern."
     case .number: "Remember one more digit."
     case .reaction: "Wait for green. Tap fast."
     case .odd: "Spot the difference. Tap the tile."
+    case .quickMath: "Solve as many problems as you can in 30 seconds."
+    case .objectMemory: "Remember the details. Spot what you’ve seen before."
     }
   }
 }
@@ -194,6 +207,8 @@ struct GameCatalog: View {
         case .number: room = try await api.createNumberSolo()
         case .reaction: room = try await api.createReactionSolo()
         case .odd: room = try await api.createOddSolo()
+        case .quickMath: room = try await api.createQuickMathSolo()
+        case .objectMemory: room = try await api.createObjectMemorySolo()
         case .boxes: room = try await api.createBoxesSolo()
         case .mixed: return
         }
@@ -218,6 +233,8 @@ struct GameModesView: View {
         .foregroundStyle(theme.gameInk(game)).padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .battleCard(theme.gameColor(game), radius: theme.panelRadius)
+        if game == .quickMath { QuickMathInstructions() }
+        if game == .objectMemory { ObjectMemoryInstructions() }
         Button("Play with Friends") { GameLauncher.select(game, mode: .live, app: app) }
           .buttonStyle(BattleButtonStyle())
         if game != .mixed {

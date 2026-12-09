@@ -69,6 +69,22 @@ extension AppModel {
           date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code))
       }
     } catch { failed.append("Odd One Out"); items += extraActivities.filter { $0.game == .odd } }
+    do {
+      let history = try await api.quickMathHistory()
+      items += history.games.map {
+        BattleActivity(id: $0.code, game: .quickMath, title: title($0.mode),
+          detail: "\($0.correct) correct · " + QuickMathProgress.accuracy(correct: $0.correct, incorrect: $0.incorrect),
+          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code))
+      }
+    } catch { failed.append("Quick Math"); items += extraActivities.filter { $0.game == .quickMath } }
+    do {
+      let history = try await api.objectMemoryHistory()
+      items += history.games.map {
+        BattleActivity(id: $0.code, game: .objectMemory, title: title($0.mode),
+          detail: "Level \($0.level) · \($0.correct) correct",
+          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code))
+      }
+    } catch { failed.append("Object Memory"); items += extraActivities.filter { $0.game == .objectMemory } }
     guard origin == configuration.apiURL, profile?.id == playerID, !deletionPending, !Task.isCancelled else { return }
     extraActivities = items
     gameActivityIssue = failed.isEmpty ? nil : "Some game history couldn’t be refreshed. Pull down to retry."
@@ -115,13 +131,15 @@ struct BattleHistoryView: View {
         }
         ForEach(app.battleActivities) { BattleActivityRow(activity: $0) }
         Text("Personal bests").font(.system(.title3, design: .rounded, weight: .bold)).padding(.top)
-        ForEach([BattleGame.visual, .number, .reaction, .odd]) { game in
+        ForEach([BattleGame.visual, .number, .reaction, .odd, .quickMath, .objectMemory]) { game in
           GameSelectionRow(game: game, detail: "Personal best & game history") {
             switch game {
             case .visual: app.path.append(.visualMemory)
             case .number: app.path.append(.numberMemory)
             case .reaction: app.path.append(.reactionTime)
             case .odd: app.path.append(.oddOneOut)
+            case .quickMath: app.path.append(.quickMath)
+            case .objectMemory: app.path.append(.objectMemory)
             case .boxes, .mixed: break
             }
           }

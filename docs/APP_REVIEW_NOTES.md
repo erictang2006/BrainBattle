@@ -11,8 +11,10 @@ Brain Battle is an online iPhone game. No email or password is required. On firs
 - **Number Memory** · Read the number during the display, then enter the same digits from memory.
 - **Reaction Time** · Wait for the go cue and tap the large play area. An early tap counts as a false start.
 - **Odd One Out** · Find and tap the tile that differs before time runs out.
+- **Quick Math** · Solve as many arithmetic problems as possible in 30 seconds.
+- **Object Memory** · Memorize illustrated objects, then tell exact matches apart from lookalikes.
 
-**Multiplayer.** Use two iPhones or play with a second participant. On the host iPhone, tap **Set up a room** under **Play with Friends**, then **Create Room**. Share the six-character code and use **Choose a Game** in the room. On the other iPhone, tap **Join with Code**, enter the code and tap **Join Room**. Both players tap **Ready**, then the host taps **Start Game**. Choose **Mixed Battle** to play all five games with combined standings. After a game, use the replay or **Choose Another Game** action as host. Ready up again and keep the same room code. **Leave Room** returns to Home after confirmation.
+**Multiplayer.** Use two iPhones or play with a second participant. On the host iPhone, tap **Set up a room** under **Play with Friends**, then **Create Room**. Share the six-character code and use **Choose a Game** in the room. On the other iPhone, tap **Join with Code**, enter the code and tap **Join Room**. Both players tap **Ready**, then the host taps **Start Game**. Choose **Mixed Battle** to play all seven games with combined standings in the current room version. After a game, use the replay or **Choose Another Game** action as host. Ready up again and keep the same room code. **Leave Room** returns to Home after confirmation.
 
 **Player safety.** In a room, use the action button next to the other player's name. Choose a report reason and tap **Submit report**, or choose **Block Player** and confirm. The blocked list is in Settings.
 

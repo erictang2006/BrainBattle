@@ -104,6 +104,8 @@ struct RootView: View {
           case .gameModes(let game): GameModesView(game:game)
           case .selectedLiveMenu(let format): LiveMenuView(initialFormat:format,gameSelected:true)
           case .history: BattleHistoryView()
+          case .quickMath: QuickMathMenuView()
+          case .objectMemory: ObjectMemoryMenuView()
           case .oddOneOut: OddOneOutMenuView()
           case .mixedLiveMenu: LiveMenuView(initialFormat: "mixed-battle")
           case .oddLiveMenu: LiveMenuView(initialFormat: "odd-one-out",gameSelected:true)

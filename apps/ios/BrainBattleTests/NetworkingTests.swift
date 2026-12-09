@@ -155,6 +155,27 @@ final class NetworkingTests: XCTestCase {
   }
 
   @MainActor
+  func testBackingOutOfLiveGameKeepsResumeCodeUntilExplicitExit() {
+    let origin = URL(string: "https://\(UUID().uuidString).example.invalid")!
+    let app = AppModel(configuration: AppConfiguration(apiURL: origin, webURL: origin))
+    app.profile = PlayerProfile(id: "guest", name: "Returning Player")
+    let key = "activeLive.\(origin.absoluteString).guest"
+    defer { UserDefaults.standard.removeObject(forKey: key) }
+
+    app.path = [.chooseGame(.solo), .liveRoom("MEMORY")]
+    app.path.removeLast()
+    app.path.removeLast()
+    app.path = [.history]
+    app.path = []
+    XCTAssertEqual(UserDefaults.standard.string(forKey: key), "MEMORY")
+
+    app.forgetLastOpenRoom(code: "DIFFER")
+    XCTAssertEqual(UserDefaults.standard.string(forKey: key), "MEMORY")
+    app.forgetLastOpenRoom(code: "MEMORY")
+    XCTAssertNil(UserDefaults.standard.string(forKey: key))
+  }
+
+  @MainActor
   func testAccountDeletionResumesAfterRelaunchAndWaitsForExplicitOnboarding() async throws {
     let apiOrigin = URL(string: "https://\(UUID().uuidString).example.invalid")!
     let scope = "\(apiOrigin.absoluteString).old-guest"

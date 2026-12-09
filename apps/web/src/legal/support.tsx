@@ -24,6 +24,7 @@ export function SupportContent({ supportEmail = defaultSupportEmail }: { support
         <li>Share the room code privately with your friends. On their iPhones, they can tap <strong>Join with Code</strong>, enter it and tap <strong>Join Room</strong>.</li>
         <li>Everyone marks themselves ready. The host starts the game.</li>
       </ol>
+      <p>The current iPhone game catalog includes Counting Boxes, Visual Memory, Number Memory, Reaction Time, Odd One Out, Quick Math, and Object Memory. Mixed Battle combines all seven games in current rooms. Saved rooms use the lineup from the app version that created them.</p>
       <p>In the separate browser game, you can create a Counting Boxes challenge and share its invitation link.</p>
 
       <h2>Report or block a player</h2>

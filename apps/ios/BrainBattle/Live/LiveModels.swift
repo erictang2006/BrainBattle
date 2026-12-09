@@ -107,6 +107,10 @@ struct LiveSnapshot: Decodable, Sendable {
     if waiting > 0 { return "\(waiting) \(waiting == 1 ? "player" : "players") still to ready up." }
     return "Everyone’s ready. Let’s play!"
   }
+  var objectMemory: ObjectMemoryGame? = nil
+  var isObjectMemory: Bool { activeFormat == "object-memory" }
+  var quickMath: QuickMathGame? = nil
+  var isQuickMath: Bool { activeFormat == "quick-math" }
   var odd: OddGame? = nil
   var isOddOneOut: Bool { activeFormat == "odd-one-out" }
   var reaction: ReactionGame? = nil
@@ -118,7 +122,7 @@ struct LiveSnapshot: Decodable, Sendable {
   var isVisualMemory: Bool { activeFormat == "visual-memory" }
   let id: String
   let code: String
-  let revision: Int
+  var revision: Int
   let rulesVersion: Int
   let status: String
   let hostId: String
@@ -127,7 +131,7 @@ struct LiveSnapshot: Decodable, Sendable {
   let lineup: [LiveLineup]
   let roundCount: Int
   let expiresAt: Double
-  let serverNow: Double
+  var serverNow: Double
   let players: [LivePlayer]
   let standings: [LiveStanding]
   let nextAt: Double?
@@ -138,10 +142,19 @@ struct LiveSnapshot: Decodable, Sendable {
 struct LiveAck: Decodable, Sendable {
   let ok: Bool
   let state: LiveSnapshot?
+  let objectMemoryUpdate: ObjectMemoryUpdate?
+  let quickMathUpdate: QuickMathUpdate?
   let serverNow: Double?
   let error: String?
   let status: Int?
 }
+enum LiveExperience {
+  static let quickMath = 8
+  static let objectMemory = 9
+  static let current = objectMemory
+  static let header = "X-Brain-Live-Experience"
+}
+
 enum LiveRoomCode {
   static func shareText(_ code: String) -> String {
     "Join my Brain Battle room! 🎮\nCode: \(code)"

@@ -2,7 +2,7 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { openDatabase } from '@brain/db';
-import type { LiveCommand, LiveSnapshot } from '@brain/shared';
+import { OBJECT_MEMORY_EXPERIENCE, type LiveCommand, type LiveSnapshot } from '@brain/shared';
 import { liveCommand } from '@brain/shared/live';
 import { io, type Socket } from 'socket.io-client';
 import { createApp } from '../apps/api/src/app.js';
@@ -30,6 +30,7 @@ async function guest() {
     headers: {
       authorization: `Bearer ${response.headers.get('x-brain-session')}`,
       'content-type': 'application/json',
+      'x-brain-live-experience': String(OBJECT_MEMORY_EXPERIENCE),
     },
   };
 }
@@ -46,7 +47,7 @@ async function peers(
     const joined = await fetch(`${base}/api/live/rooms/${code}/join`, {
       method: 'POST',
       headers: player.headers,
-      body: JSON.stringify({ experienceVersion: 7 }),
+      body: JSON.stringify({ experienceVersion: OBJECT_MEMORY_EXPERIENCE }),
     });
     if (!joined.ok) throw new Error('Peer join failed: ' + joined.status + ' ' + await joined.text());
     const socket = io(base, { transports: ['websocket'], extraHeaders: player.headers });

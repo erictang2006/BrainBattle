@@ -2,5 +2,5 @@
 BRAIN_API_ORIGIN = https:/$()/brain-battle-api.onrender.com
 // Compatibility origin for parsing legacy links only; never opened or fetched by the app.
 BRAIN_WEB_ORIGIN = $(BRAIN_API_ORIGIN)
-// Set to the verified public website HTTPS origin before archiving for submission.
-BRAIN_LEGAL_ORIGIN =
+// Public legal and support pages.
+BRAIN_LEGAL_ORIGIN = https:/$()/brain-battle-support.onrender.com

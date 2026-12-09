@@ -6,6 +6,8 @@ enum AppRoute: Hashable {
   case selectedLiveMenu(String)
   case chooseGame(PlayIntent)
   case history
+  case quickMath
+  case objectMemory
   case oddOneOut
   case mixedLiveMenu
   case oddLiveMenu
@@ -59,8 +61,6 @@ enum AppRoute: Hashable {
       if case .liveRoom(let code) = path.last {
         UserDefaults.standard.set(code, forKey: activeLiveKey)
         resumableSoloRoom = nil
-      } else if resumableSoloRoom == nil {
-        UserDefaults.standard.removeObject(forKey: activeLiveKey)
       }
       if case .match(let id) = path.last {
         UserDefaults.standard.set(id, forKey: lastMatchKey)
@@ -71,6 +71,11 @@ enum AppRoute: Hashable {
   }
   private var activeLiveKey: String {
     "activeLive.\(configuration.apiURL.absoluteString).\(profile?.id ?? "")"
+  }
+  func forgetLastOpenRoom(code: String) {
+    guard UserDefaults.standard.string(forKey: activeLiveKey) == code else { return }
+    UserDefaults.standard.removeObject(forKey: activeLiveKey)
+    resumableSoloRoom = nil
   }
   var savedFriendsRoomKey: String {
     "liveRoom.\(configuration.apiURL.absoluteString).\(profile?.id ?? "")"
@@ -206,7 +211,9 @@ enum AppRoute: Hashable {
         profile?.id == playerID, path.isEmpty, pendingLiveCode == nil, pendingInvitation == nil,
         UserDefaults.standard.string(forKey: key) == code
       else { return }
-      if state.archived != true, ["lobby", "running"].contains(state.status),
+      let canReturn = ["lobby", "running"].contains(state.status) ||
+        ((state.isQuickMath || state.isObjectMemory) && state.mode == "solo" && state.status == "completed")
+      if state.archived != true, canReturn,
         state.players.contains(where: { $0.id == playerID && !$0.forfeited && $0.departed != true })
       {
         if state.mode == "solo" {
@@ -347,9 +354,7 @@ enum AppRoute: Hashable {
     if let apiError = problem as? APIError,
        ["guest_terminal", "guest_restricted"].contains(apiError.code ?? "") {
       authIssue = apiError.code
-      let saved = UserDefaults.standard.string(forKey: activeLiveKey)
       path = []
-      if let saved { UserDefaults.standard.set(saved, forKey: activeLiveKey) }
     } else if let keychain = problem as? KeychainError, keychain.isCorrupted {
       authIssue = "guest_terminal"
     }

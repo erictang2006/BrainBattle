@@ -45,6 +45,9 @@ enum BattleTheme: String, CaseIterable, Identifiable {
   var visualGame: Color { color(0xCCDDF8, 0xC9D8B8) }
   var numberGame: Color { color(0xDDD0F5, 0xDDD0E7) }
   var cubesGame: Color { color(0xF4BFA9, 0xE4AD94) }
+  var quickMathSuccess: Color { isGameNight ? mint : accent }
+  var objectMemoryGame: Color { color(0xE9CEAC, 0xD7D5A7) }
+  var quickMathGame: Color { color(0xBCE3D9, 0xE9B7C2) }
   var oddGame: Color { color(0xF8DC98, 0xBED3DC) }
   var mixedGame: Color { color(0xDDDCD3, 0x705285) }
   var neutralToken: Color { color(0xDDDCD3, 0xEADDC4) }
@@ -97,6 +100,8 @@ enum BattleTheme: String, CaseIterable, Identifiable {
     case .number: numberGame
     case .reaction: accent
     case .odd: oddGame
+    case .quickMath: quickMathGame
+    case .objectMemory: objectMemoryGame
     }
   }
 

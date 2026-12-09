@@ -18,6 +18,9 @@ import Observation
   var oddShowingResults = false
   var oddPending: OddCommand?
   var oddSending = false
+  private(set) var objectMemoryPending: ObjectMemoryCommand?
+  private(set) var quickMathPending: QuickMathCommand?
+  private(set) var quickMathFeedback: QuickMathFeedback?
   private var oddKey: String { draftPrefix + ".odd" }
   var oddPlayer: OddPlayer? { displayRoom?.odd?.players.first { $0.playerId == playerID } }
   var reactionPlayer: ReactionPlayer? { displayRoom?.reaction?.players.first { $0.playerId == playerID } }
@@ -84,6 +87,8 @@ import Observation
     if let data = UserDefaults.standard.data(forKey: oddKey) {
       oddPending = try? JSONDecoder().decode(OddCommand.self, from: data)
     }
+    socket.objectMemoryReceived = { [weak self] in self?.reconcileObjectMemory($0) }
+    socket.quickMathReceived = { [weak self] in self?.reconcileQuickMath($0) }
     socket.stateReceived = { [weak self] in self?.reconcile($0) }
     socket.connected = { [weak self] in
       self?.handshake?.cancel()
@@ -100,6 +105,32 @@ import Observation
   func reconcile(_ state: LiveSnapshot) {
     guard state.code == code, state.revision >= (room?.revision ?? -1) else { return }
     if let previous = room, state.revision == previous.revision, state.serverNow < previous.serverNow { return }
+    if let pending = objectMemoryPending {
+      let game = state.objectMemory
+      if state.status != "running" || game?.phase != "recognition" ||
+        state.matchNumber != pending.matchNumber || game?.level != pending.level ||
+        (game?.you?.turn?.index ?? 0) > pending.index ||
+        (game?.you?.feedback?.index ?? 0) >= pending.index ||
+        game?.players.first(where: { $0.playerId == playerID })?.waiting == true {
+        objectMemoryPending = nil
+      }
+    }
+    if let pending = quickMathPending {
+      let turn = state.quickMath?.you
+      if state.status != "running" || state.matchNumber != pending.matchNumber ||
+        state.quickMath?.startsAt != room?.quickMath?.startsAt {
+        quickMathPending = nil
+        quickMathFeedback = nil
+      } else if let turn, turn.index > pending.questionIndex {
+        if let receipt = turn.receipt, receipt.index == pending.questionIndex,
+          let old = room?.quickMath?.you?.question, old.index == pending.questionIndex,
+          receipt.selected == pending.option, let clock {
+          quickMathFeedback = QuickMathFeedback(question: old, receipt: receipt,
+            visibleUntil: receipt.lockedUntil ?? clock.milliseconds() + 90)
+        }
+        quickMathPending = nil
+      }
+    }
     let incomingMemory = state.memory?.players.first { $0.playerId == playerID }
     let previousMemory = room?.memory?.players.first { $0.playerId == playerID }
     if room?.matchNumber != state.matchNumber || previousMemory?.turnID != incomingMemory?.turnID {
@@ -136,6 +167,9 @@ import Observation
       reactionPending = nil
       reactionArmedToken = nil
       oddPending = nil
+      quickMathPending = nil
+      quickMathFeedback = nil
+      objectMemoryPending = nil
       oddShowingResults = false
       UserDefaults.standard.removeObject(forKey: reactionKey)
       UserDefaults.standard.removeObject(forKey: oddKey)
@@ -257,6 +291,8 @@ import Observation
       scheduleMemoryBatch()
       await flushReaction()
       await flushOdd()
+      await flushQuickMath()
+      await flushObjectMemory()
       if pendingAnswer != nil, room?.round != nil { _ = await command(action: "submit") }
     } catch {
       if !Task.isCancelled {
@@ -308,6 +344,92 @@ import Observation
     socket.close()
     connection = "Offline"
   }
+  func reconcileObjectMemory(_ update: ObjectMemoryUpdate) {
+    guard var state = room, state.code == update.code, state.isObjectMemory,
+      state.status == "running", state.matchNumber == update.matchNumber,
+      state.objectMemory?.stageStartedAt == update.objectMemory.stageStartedAt,
+      state.objectMemory?.level == update.objectMemory.level
+    else { return }
+    state.revision = update.revision
+    state.serverNow = update.serverNow
+    state.objectMemory = update.objectMemory
+    reconcile(state)
+  }
+
+  func selectObjectMemory(seen: Bool, level: Int, index: Int) {
+    guard objectMemoryPending == nil, connected, let room, room.status == "running",
+      let game = room.objectMemory, game.phase == "recognition", game.level == level,
+      let match = room.matchNumber, let turn = game.you?.turn, turn.index == index,
+      let clock, clock.milliseconds() < turn.deadline
+    else { return }
+    objectMemoryPending = ObjectMemoryCommand(matchNumber: match, level: level, index: index, seen: seen)
+    Task { await flushObjectMemory() }
+  }
+
+  private func flushObjectMemory() async {
+    guard connected, let command = objectMemoryPending else { return }
+    struct Envelope: Encodable {
+      let code: String
+      let command: ObjectMemoryCommand
+    }
+    do {
+      let ack = try await socket.ask("room:command", Envelope(code: code, command: command))
+      if let update = ack.objectMemoryUpdate { reconcileObjectMemory(update) }
+      if let state = ack.state { reconcile(state) }
+    } catch {
+      guard objectMemoryPending == command else { return }
+      if let issue = error as? APIError, [400, 403, 409, 429].contains(issue.status) {
+        if let state = try? await api.liveRoom(code: code) { reconcile(state) }
+        if objectMemoryPending == command { objectMemoryPending = nil }
+      } else {
+        socket.close()
+      }
+    }
+  }
+
+  func reconcileQuickMath(_ update: QuickMathUpdate) {
+    guard var state = room, state.isQuickMath, state.status == "running",
+      state.matchNumber == update.matchNumber, state.quickMath?.startsAt == update.quickMath.startsAt
+    else { return }
+    guard state.code == update.code else { return }
+    state.revision = update.revision
+    state.serverNow = update.serverNow
+    state.quickMath = update.quickMath
+    reconcile(state)
+  }
+
+  func selectQuickMath(_ option: Int, questionIndex: Int) {
+    guard quickMathPending == nil, connected, let room, let clock, let game = room.quickMath,
+      let match = room.matchNumber, let turn = game.you, turn.question?.index == questionIndex,
+      turn.index == questionIndex, (0..<4).contains(option), room.status == "running",
+      clock.milliseconds() < game.endsAt, clock.milliseconds() >= game.startsAt
+    else { return }
+    quickMathPending = QuickMathCommand(matchNumber: match, questionIndex: questionIndex, option: option)
+    Task { await flushQuickMath() }
+  }
+
+  private func flushQuickMath() async {
+    guard connected, let command = quickMathPending else { return }
+    struct Envelope: Encodable {
+      let code: String
+      let command: QuickMathCommand
+    }
+    do {
+      let ack = try await socket.ask("room:command", Envelope(code: code, command: command))
+      if let update = ack.quickMathUpdate { reconcileQuickMath(update) }
+      if let state = ack.state { reconcile(state) }
+    } catch {
+      guard quickMathPending == command else { return }
+      if let issue = error as? APIError, [400, 403, 409, 429].contains(issue.status) {
+        quickMathPending = nil
+        if let current = try? await api.liveRoom(code: code) { reconcile(current) }
+      } else {
+        // Retry the same index after the existing room watch restores the authoritative turn.
+        socket.close()
+      }
+    }
+  }
+
   private func saveReaction(_ command: ReactionCommand) {
     reactionPending = command
     if let data = try? JSONEncoder().encode(command) {

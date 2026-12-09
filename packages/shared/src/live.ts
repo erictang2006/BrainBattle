@@ -1,3 +1,5 @@
+import { OBJECT_MEMORY_EXPERIENCE, objectMemorySubmitInput, type ObjectMemoryUpdate, type ObjectMemoryView } from './object-memory.js';
+import { QUICK_MATH_EXPERIENCE, quickMathSubmitInput, type QuickMathUpdate, type QuickMathView } from './quick-math.js';
 import { oddSubmitInput, type OddView } from './odd-one-out.js';
 import { z } from 'zod';
 import type { Puzzle, RoundRules } from './index.js';
@@ -9,8 +11,8 @@ export const liveCode = z
   .trim()
   .toUpperCase()
   .regex(/^[A-HJ-NP-Z2-9]{6}$/);
-export const liveExperience = z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7)]);
-const liveFormat = z.enum(['counting-boxes', 'visual-memory', 'number-memory', 'reaction-time', 'odd-one-out', 'mixed-battle']);
+export const liveExperience = z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(QUICK_MATH_EXPERIENCE), z.literal(OBJECT_MEMORY_EXPERIENCE)]);
+const liveFormat = z.enum(['counting-boxes', 'visual-memory', 'number-memory', 'reaction-time', 'odd-one-out', 'quick-math', 'object-memory', 'mixed-battle']);
 export const createLiveInput = z
   .object({
     experienceVersion: liveExperience.optional(),
@@ -22,6 +24,10 @@ export const createLiveInput = z
   })
   .strict()
   .superRefine((input, ctx) => {
+    if (input.format === 'quick-math' && (input.experienceVersion ?? 0) < QUICK_MATH_EXPERIENCE)
+      ctx.addIssue({ code: 'custom', message: 'Update Brain Battle to play Quick Math.' });
+    if (input.format === 'object-memory' && (input.experienceVersion ?? 0) < OBJECT_MEMORY_EXPERIENCE)
+      ctx.addIssue({ code: 'custom', message: 'Update Brain Battle to play Object Memory.' });
     if ((input.experienceVersion ?? 0) >= 3) return;
     const capacity = input.capacity ?? (input.mode === 'party' ? 8 : 2);
     if ((input.mode === 'duel' && capacity !== 2) || (input.mode === 'party' && capacity < 3))
@@ -30,6 +36,8 @@ export const createLiveInput = z
 const matchTag = { matchNumber: z.number().int().positive().optional() };
 export const liveCommand = z.discriminatedUnion('action', [
   oddSubmitInput.extend(matchTag),
+  quickMathSubmitInput,
+  objectMemorySubmitInput,
   reactionStartInput.extend(matchTag),
   reactionSubmitInput.extend(matchTag),
   numberSubmitInput.extend(matchTag),
@@ -85,6 +93,8 @@ export type LiveSnapshot = {
     | 'number-memory'
     | 'reaction-time'
     | 'odd-one-out'
+    | 'quick-math'
+    | 'object-memory'
     | 'mixed-battle';
   mixed?: {
     index: number;
@@ -97,6 +107,8 @@ export type LiveSnapshot = {
   numberMemory?: NumberMemoryView;
   reaction?: ReactionView;
   odd?: OddView;
+  quickMath?: QuickMathView;
+  objectMemory?: ObjectMemoryView;
   memory?: MemoryView;
   id: string;
   code: string;
@@ -144,5 +156,5 @@ export type LiveSnapshot = {
   };
 };
 export type LiveAck =
-  | { ok: true; state?: LiveSnapshot; serverNow?: number }
+  | { ok: true; state?: LiveSnapshot; quickMathUpdate?: QuickMathUpdate; objectMemoryUpdate?: ObjectMemoryUpdate; serverNow?: number }
   | { ok: false; error: string; status?: number };

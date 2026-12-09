@@ -188,6 +188,10 @@ struct LiveRoomView: View {
                 }
                 participants(room)
               }
+            } else if room.isObjectMemory, let objects = room.objectMemory {
+              ObjectMemoryRoomContent(model: model, room: room, game: objects, active: scenePhase == .active)
+            } else if room.isQuickMath, let quickMath = room.quickMath {
+              QuickMathRoomContent(model: model, room: room, game: quickMath, active: scenePhase == .active)
             } else if room.isOddOneOut, room.odd != nil {
               OddOneOutRoomContent(model: model, room: room, active: scenePhase == .active)
             } else if room.isReactionTime, room.reaction != nil {
@@ -300,6 +304,9 @@ struct LiveRoomView: View {
           }
           if let issue = model.accessIssue {
             Button("Back to Home") {
+              if [403, 404, 409, 410].contains(issue.status) && issue.code != "guest_restricted" {
+                app.forgetLastOpenRoom(code: model.code)
+              }
               if UserDefaults.standard.string(forKey: app.savedFriendsRoomKey) == model.code {
                 UserDefaults.standard.removeObject(forKey: app.savedFriendsRoomKey)
                 app.resumableRoom = nil
@@ -441,6 +448,7 @@ struct LiveRoomView: View {
             ScrollView {
               VStack(spacing: 12) {
                 GameSelectionGrid(
+                  games: BattleGame.allCases.filter { $0.available(in: model.room?.experienceVersion) },
                   selected: BattleGame(rawValue: model.room?.format ?? "counting-boxes"),
                   identifierPrefix: "roomGame"
                 ) { game in
@@ -733,7 +741,7 @@ struct LiveRoomView: View {
         room.survival != nil
           ? "Counting Boxes · Survival"
           : room.mixed != nil
-            ? "Mixed Battle · 5 games" : "Counting Boxes · \(room.roundCount) rounds"
+            ? "Mixed Battle · \(room.mixed?.total ?? 5) games" : "Counting Boxes · \(room.roundCount) rounds"
       ).font(.subheadline).foregroundStyle(theme.muted)
       if room.isHeadToHead {
         LiveResultComparison(room: room, playerID: model.playerID)
@@ -761,7 +769,7 @@ struct LiveRoomView: View {
         }.font(.subheadline)
       }
       if let mixed = room.mixed {
-        DisclosureGroup("Your five games") {
+        DisclosureGroup("Your games") {
           ForEach(Array(mixed.games.enumerated()), id: \.offset) { _, game in
             HStack {
               Text(BattleGame(rawValue: game.game)?.title ?? game.game)
@@ -772,6 +780,23 @@ struct LiveRoomView: View {
           }
         }.font(.subheadline).padding(18).background(
           theme.surface, in: RoundedRectangle(cornerRadius: 18))
+      }
+      if room.mixed != nil, let objects = room.objectMemory {
+        DisclosureGroup("Object Memory scores") {
+          ObjectMemoryRankings(room: room, game: objects)
+        }.font(.subheadline)
+      }
+      if room.mixed != nil, let quickMath = room.quickMath {
+        DisclosureGroup("Quick Math scores") {
+          ForEach(quickMath.players.sorted { $0.rank < $1.rank }, id: \.playerId) { score in
+            let player = room.players.first { $0.id == score.playerId }
+            RankedResultRow(
+              standing: LiveStanding(playerId: score.playerId, points: 0, roundWins: 0,
+                totalScore: score.correct, rank: score.rank),
+              player: player, score: "\(score.correct) correct", detail: "\(score.accuracy) accuracy"
+            )
+          }
+        }.font(.subheadline)
       }
       ShareLink(
         item: "Brain Battle · \(room.mixed != nil ? "Mixed Battle" : "Counting Boxes")\n"
@@ -811,6 +836,9 @@ struct LiveRoomView: View {
           Button("Choose Another Game") {
             app.path = [.chooseGame(.solo)]
           }.frame(minHeight: 44)
+          if room.isQuickMath || room.isObjectMemory {
+            Button("Back to Home") { returnHome() }.frame(minHeight: 44)
+          }
         } else {
           if canChooseRoomGame {
             Button("Choose Another Game") { showGamePicker = true }
@@ -840,11 +868,14 @@ struct LiveRoomView: View {
     case "number-memory": return "numberPlayAgain"
     case "reaction-time": return "reactionPlayAgain"
     case "odd-one-out": return "oddPlayAgain"
+    case "quick-math": return "quickMathPlayAgain"
+    case "object-memory": return "objectMemoryPlayAgain"
     default: return "liveRematch"
     }
   }
 
   private func returnHome() {
+    app.forgetLastOpenRoom(code: model.code)
     if UserDefaults.standard.string(forKey: app.savedFriendsRoomKey) == model.code {
       UserDefaults.standard.removeObject(forKey: app.savedFriendsRoomKey)
       app.resumableRoom = nil

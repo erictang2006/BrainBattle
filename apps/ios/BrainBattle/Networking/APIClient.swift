@@ -109,13 +109,16 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
 
   private func request<T: Decodable & Sendable>(
     _ path: String, method: String = "GET", body: Data? = nil, deleting: Bool = false,
-    retryRotatedSession: Bool = true, allocationKey: String? = nil
+    retryRotatedSession: Bool = true, allocationKey: String? = nil, query: [URLQueryItem] = []
   ) async throws -> T {
     if !deleting, try deletionRecord.read() != nil {
       throw APIError(status: 401, message: "Your account deletion is in progress.")
     }
     let url = baseURL.appendingPathComponent("api").appendingPathComponent(path)
-    var request = URLRequest(url: url)
+    var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query))
+    if path.hasPrefix("live/") {
+      request.setValue(String(LiveExperience.current), forHTTPHeaderField: LiveExperience.header)
+    }
     request.httpMethod = method
     request.httpBody = body
     if let allocationKey { request.setValue(allocationKey, forHTTPHeaderField: "Idempotency-Key") }
@@ -292,7 +295,7 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
 // Live HTTP bootstrapping reuses the existing authenticated URLSession and Keychain.
 extension APIClient {
   func createLiveRoom(roundCount: Int = 5, mode: String = "duel", capacity: Int = 2,
-    format: String = "counting-boxes", experienceVersion:Int? = 7) async throws
+    format: String = "counting-boxes", experienceVersion: Int? = LiveExperience.current) async throws
     -> LiveSnapshot
   {
     struct Body: Encodable {
@@ -311,6 +314,18 @@ extension APIClient {
   func createBoxesSolo() async throws -> LiveSnapshot { try await allocate("counting-boxes/solo", body:encode(["experienceVersion":7])) }
   func createOddSolo() async throws -> LiveSnapshot {
     try await allocate("odd-one-out/solo", body: encode(["experienceVersion":4]))
+  }
+  func createObjectMemorySolo() async throws -> LiveSnapshot {
+    try await allocate("object-memory/solo", body: encode([String: String]()))
+  }
+  func objectMemoryHistory() async throws -> ObjectMemoryHistory {
+    try await request("object-memory/history")
+  }
+  func createQuickMathSolo() async throws -> LiveSnapshot {
+    try await allocate("quick-math/solo", body: encode([String: String]()))
+  }
+  func quickMathHistory(excluding code: String? = nil) async throws -> QuickMathHistory {
+    try await request("quick-math/history", query: code.map { [URLQueryItem(name: "excluding", value: $0)] } ?? [])
   }
   func oddHistory() async throws -> OddHistory { try await request("odd-one-out/history") }
   func oddCommand(code: String, command: OddCommand) async throws -> LiveSnapshot {
@@ -336,7 +351,7 @@ extension APIClient {
       throw APIError(status: 400, message: "Enter a six-character room code.")
     }
     return try await request(
-      "live/rooms/\(code)/join", method: "POST", body: encode(["experienceVersion":7]))
+      "live/rooms/\(code)/join", method: "POST", body: encode(["experienceVersion": LiveExperience.current]))
   }
   func liveRoom(code: String) async throws -> LiveSnapshot {
     try await request("live/rooms/\(code)")

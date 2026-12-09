@@ -2,6 +2,7 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { io } from 'socket.io-client';
+import { OBJECT_MEMORY_EXPERIENCE, type LiveAck, type LiveSnapshot } from '@brain/shared';
 const base = new URL(process.env.BRAIN_TEST_API ?? 'http://127.0.0.1:4000').origin;
 if (
   !base.startsWith('https://') &&
@@ -13,7 +14,8 @@ async function guest() {
   const session = await fetch(`${base}/api/native/session`, { method: 'POST' });
   const token = session.headers.get('x-brain-session');
   if (!token) throw new Error('Native session unavailable');
-  return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+    'X-Brain-Live-Experience': String(OBJECT_MEMORY_EXPERIENCE) };
 }
 async function fixture(party: boolean, existingCode?: string) {
   const headers = await guest(),
@@ -36,7 +38,7 @@ async function fixture(party: boolean, existingCode?: string) {
       const joined = await fetch(`${base}/api/live/rooms/${room.code}/join`, {
         method: 'POST',
         headers: credential,
-        body: '{}',
+        body: JSON.stringify({ experienceVersion: OBJECT_MEMORY_EXPERIENCE }),
       });
       if (!joined.ok) throw new Error('Could not join companion');
     }
@@ -50,10 +52,11 @@ async function fixture(party: boolean, existingCode?: string) {
       socket.once('connect', resolve);
       socket.once('connect_error', reject);
     });
-    await socket.emitWithAck('room:watch', { code: room.code });
+    const watched = await socket.emitWithAck('room:watch', { code: room.code }) as LiveAck;
+    if (!watched.ok) throw new Error(watched.error);
     let starting = false;
     const submitted = new Set<number>();
-    socket.on('room:state', async (state) => {
+    socket.on('room:state', async (state: LiveSnapshot) => {
       if (
         !existingCode &&
         !i &&
@@ -63,7 +66,7 @@ async function fixture(party: boolean, existingCode?: string) {
         !starting
       ) {
         starting = true;
-        await socket.emitWithAck('room:command', { code: room.code, command: { action: 'start' } });
+        await socket.emitWithAck('room:command', { code: room.code, command: { action: 'start', matchNumber: state.matchNumber } });
       }
       if (state.status === 'running' && state.round?.puzzle && !submitted.has(state.round.number)) {
         submitted.add(state.round.number);
@@ -74,6 +77,7 @@ async function fixture(party: boolean, existingCode?: string) {
               code: room.code,
               command: {
                 action: 'submit',
+                matchNumber: state.matchNumber,
                 round: state.round.number,
                 answer,
                 submissionId: randomUUID(),
@@ -90,7 +94,7 @@ async function fixture(party: boolean, existingCode?: string) {
     });
     await socket.emitWithAck('room:command', {
       code: room.code,
-      command: { action: 'ready', ready: true },
+      command: { action: 'ready', ready: true, matchNumber: watched.state?.matchNumber },
     });
     setTimeout(() => {
       socket.disconnect();

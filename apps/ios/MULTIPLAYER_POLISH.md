@@ -1,5 +1,14 @@
 # Multiplayer experience polish
 
+## Experience v9 and Object Memory
+
+New v9 Friends rooms can select Object Memory and play it as the seventh Mixed Battle stage. Study and the next-level countdown are shared, and recognition turns are independent. The two-level Mixed format is capped at 60 seconds after the stage is created and uses the same placement weighting as other stages. V8 rooms keep six stages and v7 and earlier rooms keep five. See the [Object Memory specification](../../docs/minigames/OBJECT_MEMORY.md).
+
+## Experience v8 and Quick Math
+
+New v8 Friends rooms can select Quick Math and keep the same code when replaying or switching. Quick Math is an independent 30-second sprint after a shared three-second countdown. In v8 Mixed Battle it is the sixth stage, with the same placement-point weighting as the five existing stages. Older saved Mixed Battle rooms retain the original five-stage lineup described below. Prior clients get an update message for v8 rooms. See the [Quick Math spec](../../docs/minigames/QUICK_MATH.md) for eligibility, timing, and local test results.
+
+
 Historical baseline implementation: November 24, 2026. Local changes only; nothing is
 committed, pushed, deployed to Render or uploaded to TestFlight automatically.
 

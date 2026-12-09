@@ -50,6 +50,14 @@ BrainBattle/
 
 The cube surface uses native Core Animation `CATransformLayer` containers with six transformed faces per cube, depth ordering, a fixed orthographic camera transform, and stationary gameplay with a subtle v2 ground grid. Each view owns its layers independently; server refreshes reuse geometry. This avoids the RealityKit shadow/shader and drawable failures observed when running multiple iOS Simulators together. Public cube coordinates and server-owned deadlines remain unchanged.
 
+## Quick Math
+
+[Quick Math](../../docs/minigames/QUICK_MATH.md) is a 30-second arithmetic sprint in Solo and Friends. It also appears as the sixth stage of experience-v8 Mixed Battle. The backend must support v8 before installing the updated client against it. Earlier room versions retain their saved lineup.
+
+## Object Memory
+
+[Object Memory](../../docs/minigames/OBJECT_MEMORY.md) brings illustrated recognition to Solo and Friends. It is the seventh stage in experience-v9 Mixed Battle. Existing v8 and earlier rooms keep their own lineup.
+
 ## Run in Simulator
 
 1. Start the existing application from the repository root:

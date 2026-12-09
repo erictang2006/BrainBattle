@@ -101,6 +101,8 @@ export type InvitationView = {
 };
 export type MatchSummary = { id: string; mode: string; opponent: string | null; createdAt: number };
 import type { LiveAck, LiveCommand, LiveSnapshot } from './live.js';
+import type { QuickMathUpdate } from './quick-math.js';
+import type { ObjectMemoryUpdate } from './object-memory.js';
 export interface ClientToServerEvents {
   'room:watch': (payload: { code: string }, ack: (result: LiveAck) => void) => void;
   'room:command': (
@@ -112,6 +114,8 @@ export interface ClientToServerEvents {
 }
 export interface ServerToClientEvents {
   'room:state': (payload: LiveSnapshot) => void;
+  'room:quick-math': (payload: QuickMathUpdate) => void;
+  'room:object-memory': (payload: ObjectMemoryUpdate) => void;
   'match:changed': (payload: { matchId: string }) => void;
 }
 export type * from './live.js';
@@ -121,3 +125,5 @@ export * from './number-memory.js';
 
 export * from './reaction-time.js';
 export * from './odd-one-out.js';
+export * from './quick-math.js';
+export * from './object-memory.js';

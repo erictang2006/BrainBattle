@@ -89,7 +89,7 @@ struct HomeView: View {
     VStack(alignment: .leading, spacing: 12) {
       friendsHero
       if let room = app.resumableSoloRoom {
-        resumeAction(room, title: "Resume Solo Game", detail: BattleGame(rawValue: room.activeFormat)?.title ?? "Solo practice")
+        resumeAction(room, title: room.status == "completed" ? "View Solo Result" : "Resume Solo Game", detail: BattleGame(rawValue: room.activeFormat)?.title ?? "Solo practice")
           .accessibilityIdentifier("resumeSoloGame")
       }
       activeRoom

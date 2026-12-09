@@ -8,12 +8,12 @@ Draft for the first public iPhone release. Verify the wording against the signed
 | Subtitle | Memory & Reaction Duels |
 | Primary category | Games |
 | Secondary category | Leave the optional second top-level category blank. Select Casual and Puzzle as Games subcategories. |
-| Promotional text | Play five quick memory, attention, and reaction games. Practice solo or invite up to seven friends, then switch games without leaving your room. |
+| Promotional text | Play seven quick games for memory, reaction, attention, and mental math. Practice solo or invite up to seven friends and switch games in the same room. |
 | Search keywords | friends,party,multiplayer,reflex,attention,tiles,cubes,digits,patterns,quick,speed,solo |
 | Copyright | Confirm the first publication year and the rights holder's legal name. Enter the year followed by that name. |
-| Support URL | Use the owner-approved public HTTPS origin with `/support`. Pending publication and a support inbox test. |
-| Privacy Policy URL | Use the same approved public HTTPS origin with `/privacy`. Pending publication and disclosure sign-off. |
-| Marketing URL | Optional. Confirm the official site if supplying one. |
+| Support URL | [https://brain-battle-support.onrender.com/support](https://brain-battle-support.onrender.com/support) |
+| Privacy Policy URL | [https://brain-battle-support.onrender.com/privacy](https://brain-battle-support.onrender.com/privacy) |
+| Marketing URL | Optional. [https://brain-battle-support.onrender.com/](https://brain-battle-support.onrender.com/) |
 
 ## Description
 
@@ -24,7 +24,9 @@ Challenge your friends to quick games of memory, reaction speed, and attention. 
 - **Number Memory** · Recall a growing string of digits in the right order.
 - **Reaction Time** · Wait for the go cue, then tap as fast as you can.
 - **Odd One Out** · Find the tile that differs from the rest.
-- **Mixed Battle** · Play all five games with friends and see the combined standings.
+- **Quick Math** · Solve as many arithmetic problems as you can in 30 seconds.
+- **Object Memory** · Remember exact illustrated objects and tell lookalikes apart.
+- **Mixed Battle** · Play all seven games with friends and see the combined standings.
 
 Create a guest profile with a display name, customize your avatar, and see saved results in your profile. Brain Battle saves your history and personal bests online. Gameplay requires an internet connection.
 

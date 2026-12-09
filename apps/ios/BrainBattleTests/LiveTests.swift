@@ -4,6 +4,80 @@ import SwiftUI
 @testable import BrainBattle
 
 final class LiveTests: XCTestCase {
+  @MainActor func testObjectMemoryArtworkIsThemeIndependent() throws {
+    let stimulus = MemoryObject(category: .robot, color: 0, detail: 3)
+    func pixels(_ theme: BattleTheme) throws -> Data {
+      let view = ObjectMemoryArtwork(object: stimulus)
+        .frame(width: 64, height: 64).environment(\.battleTheme, theme)
+      let renderer = ImageRenderer(content: view)
+      return try XCTUnwrap(renderer.uiImage?.pngData())
+    }
+    XCTAssertEqual(try pixels(.socialRivalry), try pixels(.gameNight))
+    XCTAssertEqual(stimulus.spokenFeatures, "teal robot, star ribbon tag")
+  }
+
+  @MainActor func testObjectMemoryUpdatesCannotReplayStudyOrOverwriteAnotherLevel() throws {
+    let decoder = JSONDecoder()
+    let url = try XCTUnwrap(URL(string: "http://127.0.0.1:4024"))
+    let model = LiveRoomModel(code: "ABC234", playerID: "a", apiURL: url)
+    let object = #"{"category":"robot","color":0,"detail":3}"#
+    func game(level: Int = 1, stage: Int = 1000, phase: String, privateView: String) -> String {
+      """
+      {"level":\(level),"stageStartedAt":\(stage),"memorizeAt":4000,"recognizeAt":9000,
+      "phase":"\(phase)","questionCount":4,"players":[],"you":\(privateView)}
+      """
+    }
+    let study = game(phase: "study", privateView: "{\"collection\":[\(object)]}")
+    let original = """
+      {"id":"room","code":"ABC234","revision":1,"matchNumber":3,"rulesVersion":1,
+      "format":"object-memory","status":"running","hostId":"a","mode":"solo","capacity":1,"roundCount":1,
+      "expiresAt":90000,"serverNow":4000,"players":[],"lineup":[],"standings":[],"objectMemory":\(study)}
+      """
+    model.reconcile(try decoder.decode(LiveSnapshot.self, from: Data(original.utf8)))
+    XCTAssertEqual(model.room?.objectMemory?.you?.collection?.first?.category, .robot)
+    func update(revision: Int, match: Int = 3, game: String) throws -> ObjectMemoryUpdate {
+      let json = """
+        {"code":"ABC234","matchNumber":\(match),"revision":\(revision),"serverNow":9000,"objectMemory":\(game)}
+        """
+      return try decoder.decode(ObjectMemoryUpdate.self, from: Data(json.utf8))
+    }
+    let question = "{\"turn\":{\"index\":1,\"deadline\":15000,\"object\":\(object)}}"
+    model.reconcileObjectMemory(try update(revision: 3, game: game(phase: "recognition", privateView: question)))
+    model.reconcileObjectMemory(try update(revision: 2, game: study))
+    model.reconcileObjectMemory(try update(revision: 4, match: 4, game: study))
+    model.reconcileObjectMemory(try update(revision: 5, game: game(level: 2, phase: "study", privateView: "null")))
+    model.reconcileObjectMemory(try update(revision: 6, game: game(stage: 2000, phase: "study", privateView: "null")))
+    XCTAssertNil(model.room?.objectMemory?.you?.collection)
+    XCTAssertEqual(model.room?.objectMemory?.you?.turn?.deadline, 15000)
+    XCTAssertEqual(model.room?.revision, 3)
+  }
+
+  @MainActor func testQuickMathAppliesOnlyCurrentMatchUpdatesInRevisionOrder() throws {
+    let decoder = JSONDecoder()
+    let details = #"{"startsAt":3000,"endsAt":33000,"players":[{"playerId":"a","correct":0,"incorrect":0,"rank":1}]}"#
+    let original = """
+      {"id":"room","code":"ABC234","revision":1,"matchNumber":3,"rulesVersion":1,
+      "format":"quick-math","status":"running","hostId":"a","mode":"solo","capacity":1,"roundCount":1,
+      "expiresAt":90000,"serverNow":3000,"players":[],"lineup":[],"standings":[],"quickMath":\(details)}
+      """
+    let started = try decoder.decode(LiveSnapshot.self, from: Data(original.utf8))
+    let url = try XCTUnwrap(URL(string: "http://127.0.0.1:4024"))
+    let model = LiveRoomModel(code: "ABC234", playerID: "a", apiURL: url)
+    model.reconcile(started)
+    func update(revision: Int, score: Int, match: Int = 3) throws -> QuickMathUpdate {
+      let game = details.replacingOccurrences(of: #""correct":0"#, with: #""correct":\#(score)"#)
+      let json = """
+        {"code":"ABC234","matchNumber":\(match),"revision":\(revision),"serverNow":3100,"quickMath":\(game)}
+        """
+      return try decoder.decode(QuickMathUpdate.self, from: Data(json.utf8))
+    }
+    model.reconcileQuickMath(try update(revision: 4, score: 3))
+    model.reconcileQuickMath(try update(revision: 2, score: 1))
+    model.reconcileQuickMath(try update(revision: 5, score: 0, match: 4))
+    XCTAssertEqual(model.room?.quickMath?.players.first?.correct, 3)
+    XCTAssertEqual(model.room?.revision, 4)
+  }
+
   func testMixedBattleRoutingAndReadyGate() throws {
     let json =
       #"{"id":"room","code":"ABC234","revision":1,"format":"mixed-battle","rulesVersion":3,"status":"lobby","hostId":"a","mode":"duel","capacity":2,"roundCount":5,"expiresAt":9000,"serverNow":1000,"players":[{"id":"a","name":"A","ready":true,"connected":true,"forfeited":false},{"id":"b","name":"B","ready":true,"connected":true,"forfeited":false}],"lineup":[],"standings":[],"mixed":{"index":3,"total":5,"game":"number-memory","phase":"prepare","nextAt":3500,"games":[]}}"#

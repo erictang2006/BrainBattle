@@ -11,8 +11,7 @@ rooms rather than automatically entering an old async run.
 Friends opens Create/Join directly. Creation immediately reserves a six-character
 code for an eight-person room. The host opens Choose a Game using the same Games cards; selection updates the shared lobby and resets readiness. Two
 players can start, and more may join before Start without recreating the room.
-The updated client creates `experienceVersion: 7` rooms. Old rooms retain their
-saved rules and capacity; older clients receive an update message for v7 rooms.
+The updated client creates `experienceVersion: 9` Friends rooms for Object Memory and seven-stage Mixed Battle. Existing rooms retain their saved rules, capacity, and lineup. Earlier clients receive an update message for v9 rooms.
 
 ### Start the backend and run the app
 
@@ -43,8 +42,7 @@ On physical phones use the Mac's LAN address, as described in [README](README.md
 New live rooms use common round barriers. Counting Boxes/Number Memory use
 elimination; Visual Memory uses synchronized levels and independent hearts;
 Reaction Time schedules shared future green transitions; Odd One Out keeps its
-shared five rounds. Mixed Battle keeps five bounded stages with equal placement
-points. A host can rematch in the same room and change games; prior results are
+shared five rounds. Quick Math uses a shared three-second start and 30-second deadline, with independent turns. Object Memory uses shared study windows and independent recognition turns. Mixed Battle uses equal placement points for seven v9 stages, six v8 stages, and five in earlier rooms. A host can rematch in the same room and change games; prior results are
 archived transactionally. Commands carry a match number to reject old-game retries.
 Standalone Counting Boxes v8 waits for survivor Ready after its full instructional reveal, then a shared 3s countdown; Solo uses Next Level. Mixed stays automatic. Visual Memory v6 keeps final tile feedback during one synchronized 3s countdown, with silent pattern fades and local sound effects. Number Memory v6 gets a bounded delivery allowance. v7 also releases Counting Boxes geometry and shared Reaction Time cues at the server boundary. Odd One Out retains its existing pacing. Final results persist. Copy contains only the code; Share Invite uses a short native message.
 See [multiplayer rules and verification](MULTIPLAYER_POLISH.md).

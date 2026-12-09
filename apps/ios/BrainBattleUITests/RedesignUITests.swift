@@ -700,9 +700,140 @@ import XCTest
       try await Task.sleep(for:.milliseconds(200))
     }
     for round in 1...5 {try await oddRound(round,app)}
-    XCTAssertTrue(app.buttons["liveRematch"].waitForExistence(timeout:15));capture(app,"Refined five-game Mixed results")
+    XCTAssertTrue(app.staticTexts["quickMathExpression"].waitForExistence(timeout:20))
+    XCTAssertTrue(app.buttons["quickMathAnswer.0"].isHittable)
+    app.buttons["quickMathAnswer.0"].tap()
+    capture(app, "Quick Math in Mixed Battle")
+    let object = app.descendants(matching: .any).matching(identifier: "objectMemoryRecognition").firstMatch
+    XCTAssertTrue(object.waitForExistence(timeout: 50))
+    XCTAssertTrue(app.buttons["objectMemoryNo"].isHittable)
+    capture(app, "Object Memory in Mixed Battle")
+    XCTAssertTrue(app.buttons["liveRematch"].waitForExistence(timeout: 65))
+    capture(app, "Seven-game Mixed results")
     reveal(app.buttons["liveRematch"],app);app.buttons["liveRematch"].tap();XCTAssertTrue(app.staticTexts["liveRoomCode"].waitForExistence(timeout:10));XCTAssertEqual(app.staticTexts["liveRoomCode"].label,code)
   }
+  func testObjectMemoryStudyRecognitionAndResultsInBothAppearances() {
+    let app = launch()
+    for appearance in ["social-rivalry", "game-night"] {
+      home(app)
+      app.buttons["openProfile"].tap()
+      let style = app.buttons["appearance.\(appearance)"]
+      XCTAssertTrue(style.waitForExistence(timeout: 5))
+      reveal(style, app)
+      style.tap()
+      app.buttons["Done"].tap()
+      app.buttons["practiceSolo"].tap()
+      let card = app.buttons["game.object-memory"]
+      reveal(card, app)
+      card.tap()
+      let countdown = app.staticTexts["objectMemoryCountdown"]
+      XCTAssertTrue(countdown.waitForExistence(timeout: 12))
+      XCTAssertTrue(["1", "2", "3"].contains(countdown.label))
+      let study = (0..<3).map {
+        app.descendants(matching: .any).matching(identifier: "objectMemoryStudy.\($0)").firstMatch
+      }
+      XCTAssertTrue(study[0].waitForExistence(timeout: 6))
+      let learned = Set(study.map(\.label))
+      XCTAssertEqual(learned.count, 3)
+      capture(app, "Object Memory study · \(appearance)")
+      let object = app.descendants(matching: .any).matching(identifier: "objectMemoryRecognition").firstMatch
+      let no = app.buttons["objectMemoryNo"]
+      let yes = app.buttons["objectMemoryYes"]
+      XCTAssertTrue(object.waitForExistence(timeout: 8))
+      XCTAssertFalse(study[0].exists)
+      XCTAssertFalse(countdown.exists)
+      XCTAssertTrue(no.isHittable && yes.isHittable)
+      XCTAssertLessThan(no.frame.midX, yes.frame.midX)
+      capture(app, "Object Memory recognition · \(appearance)")
+      let lives = app.descendants(matching: .any).matching(identifier: "objectMemoryLives").firstMatch
+      for question in 1...4 {
+        XCTAssertTrue(app.staticTexts["Object \(question) of 4"].waitForExistence(timeout: 7))
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: no)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 7), .completed)
+        let seen = learned.contains(object.label)
+        let expectedLives = question <= 2 ? 3 : 5 - question
+        XCTAssertEqual(lives.label, "\(expectedLives) lives remaining")
+        let answerYes = question == 1 ? seen : !seen
+        (answerYes ? yes : no).tap()
+      }
+      XCTAssertTrue(app.buttons["objectMemoryPlayAgain"].waitForExistence(timeout: 8))
+      XCTAssertTrue(app.staticTexts["Level 1 · 1 correct"].exists)
+      XCTAssertTrue(app.staticTexts["3 incorrect · 25% accuracy · 0 lives left"].exists)
+      XCTAssertTrue(app.buttons["objectMemoryPlayAgain"].isHittable)
+      XCTAssertTrue(app.buttons["Choose Another Game"].isHittable)
+      XCTAssertTrue(app.buttons["Back to Home"].isHittable)
+      capture(app, "Object Memory result · \(appearance)")
+      app.buttons["Back to Home"].tap()
+    }
+    app.buttons["openProfile"].tap()
+    let social = app.buttons["appearance.social-rivalry"]
+    XCTAssertTrue(social.waitForExistence(timeout: 5))
+    social.tap()
+    app.buttons["Done"].tap()
+  }
+
+  func testQuickMathFeedbackAndResumeInBothAppearances() {
+    let app = launch()
+    for (appearance, name) in [("social-rivalry", "Social Rivalry"), ("game-night", "Game Night")] {
+      home(app)
+      app.buttons["openProfile"].tap()
+      let style = app.buttons["appearance.\(appearance)"]
+      XCTAssertTrue(style.waitForExistence(timeout: 5))
+      reveal(style, app)
+      style.tap()
+      app.buttons["Done"].tap()
+      app.buttons["practiceSolo"].tap()
+      let game = app.buttons["game.quick-math"]
+      reveal(game, app)
+      game.tap()
+      let expression = app.staticTexts["quickMathExpression"]
+      XCTAssertTrue(expression.waitForExistence(timeout: 12))
+      let parts = expression.label.split(separator: " ")
+      XCTAssertEqual(parts.count, 3)
+      guard parts.count == 3, let lhs = Int(parts[0]), let rhs = Int(parts[2]) else { return }
+      let value = parts[1] == "plus" ? lhs + rhs : lhs - rhs
+      let options = (0..<4).map { app.buttons["quickMathAnswer.\($0)"] }
+      XCTAssertTrue(options.allSatisfy(\.isHittable))
+      guard let wrong = options.first(where: { Int($0.label) != value }) else {
+        XCTFail("Four distinct options expected")
+        return
+      }
+      wrong.tap()
+      XCTAssertTrue(app.descendants(matching: .any)["quickMathCooldown"].waitForExistence(timeout: 4))
+      XCTAssertEqual(app.staticTexts["quickMathScore"].label, "0 correct")
+      let open = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: options[0])
+      XCTAssertEqual(XCTWaiter.wait(for: [open], timeout: 5), .completed)
+      let next = expression.label.split(separator: " ")
+      guard next.count == 3, let a = Int(next[0]), let b = Int(next[2]),
+        let correct = options.first(where: { Int($0.label) == (next[1] == "plus" ? a + b : a - b) })
+      else { XCTFail("A correct option must be available"); return }
+      capture(app, "\(name) Quick Math")
+      correct.tap()
+      let scored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "1 correct"),
+        object: app.staticTexts["quickMathScore"])
+      XCTAssertEqual(XCTWaiter.wait(for: [scored], timeout: 5), .completed)
+      app.terminate()
+      app.launch()
+      let resume = app.buttons["resumeSoloGame"]
+      XCTAssertTrue(resume.waitForExistence(timeout: 10))
+      reveal(resume, app)
+      resume.tap()
+      XCTAssertTrue(app.staticTexts["quickMathScore"].waitForExistence(timeout: 8))
+      XCTAssertEqual(app.staticTexts["quickMathScore"].label, "1 correct")
+      XCTAssertTrue(app.buttons["quickMathPlayAgain"].waitForExistence(timeout: 40))
+      XCTAssertTrue(app.buttons["quickMathPlayAgain"].isHittable)
+      XCTAssertTrue(app.buttons["Choose Another Game"].isHittable)
+      XCTAssertTrue(app.buttons["Back to Home"].isHittable)
+      capture(app, "\(name) Quick Math result")
+      app.buttons["Back to Home"].tap()
+    }
+    app.buttons["openProfile"].tap()
+    let social = app.buttons["appearance.social-rivalry"]
+    XCTAssertTrue(social.waitForExistence(timeout: 5))
+    social.tap()
+    app.buttons["Done"].tap()
+  }
+
   func testCountingReadableGridsAndExplainedFinalCount() async throws {
     let app=try await start("counting-boxes")
     _ = try await helper("fail-after/\(code)/9")

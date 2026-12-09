@@ -11,6 +11,8 @@ that the same code is deployed to Render or distributed through TestFlight.
 | Number Memory | Playable: Solo and Play with Friends | [Number Memory](NUMBER_MEMORY.md) |
 | Reaction Time   | Playable: Solo and Play with Friends                          | [Reaction Time](REACTION_TIME.md)                              |
 | Odd One Out | Playable: Solo and Play with Friends | [Odd One Out](ODD_ONE_OUT.md) |
+| Quick Math | Playable locally: Solo, Friends, and v8 Mixed Battle | [Quick Math](QUICK_MATH.md) |
+| Object Memory | Playable locally: Solo, Friends, and v9 Mixed Battle | [Object Memory](OBJECT_MEMORY.md) |
 | Sequence Memory | Coming Soon; no playable implementation                          | [Sequence Memory](SEQUENCE_MEMORY.md)                          |
 
 Visual Memory uses shared live levels, independent hearts and coordinated results.
@@ -38,4 +40,4 @@ See also [project context](../../PROJECT_CONTEXT.md), the
 [TestFlight instructions](../../TESTFLIGHT.md). Older overview documents may
 describe earlier milestones; follow the current source for exact behavior.
 
-All five playable games also participate in live **Mixed Battle**. See the [mixed format and scoring guide](../../apps/ios/MULTIPLAYER_POLISH.md) for stage lengths, equally weighted placement points, transitions, recovery and testing. Current experience-v7 rooms use connected Counting Boxes with standalone survivor Ready, a synchronized Visual Memory countdown and 5s Mixed introductions; saved older formats retain their rules.
+Native experience-v9 **Mixed Battle** adds Object Memory after Quick Math. Experience-v8 rooms keep six stages and v7 and earlier rooms keep five. See the [mixed format and scoring guide](../../apps/ios/MULTIPLAYER_POLISH.md) for stage lengths, equally weighted placement points, transitions, recovery and testing. Current experience-v7 rooms use connected Counting Boxes with standalone survivor Ready, a synchronized Visual Memory countdown and 5s Mixed introductions; saved older formats retain their rules.
