@@ -153,8 +153,104 @@ struct LiveRoomView: View {
   private var memoryResultReadyAt: Double {
     max(model.memoryPlayer?.feedbackUntil ?? 0, model.memoryFeedbackUntil ?? 0)
   }
+  @ViewBuilder private var roomHeader: some View {
+    if let room = model.room, room.status == "running" {
+      VStack(alignment: .leading, spacing: 6) {
+        if let mixed = room.mixed {
+          Text("Game \(mixed.index) of \(mixed.total) · Mixed Battle").font(.caption.bold())
+          ProgressView(value: Double(mixed.games.count), total: Double(mixed.total)).tint(
+            theme.purple)
+        } else if let round = room.round {
+          Text(
+            room.survival != nil
+              ? "Level \(round.number)" : "Round \(round.number) of \(room.roundCount)"
+          ).font(.caption.bold())
+          if room.survival == nil {
+            ProgressView(
+              value: Double(round.results == nil ? round.number - 1 : round.number),
+              total: Double(room.roundCount)
+            ).tint(theme.purple)
+          }
+        }
+      }.padding(.horizontal, 22).padding(.vertical, 8).background(theme.paper)
+    }
+    if let room = model.room, room.isVisualMemory, room.status == "running",
+      let p = model.memoryPlayer, p.phase != "finished", let clock = model.clock
+    {
+      VisualMemoryStatusHeader(player: p, clock: clock, endsAt: room.memory?.endsAt)
+    }
+  }
+
+  @ViewBuilder private var roomFooter: some View {
+    if resultActionsVisible, let room = model.displayRoom {
+      if !room.isVisualMemory || shownMemoryResultDeadline >= memoryResultReadyAt
+        || (model.clock?.milliseconds() ?? room.serverNow) >= memoryResultReadyAt
+      {
+        resultActions(room)
+      }
+    } else if let room = model.displayRoom, room.status == "lobby" {
+      lobbyActions(room)
+    } else if let room = model.room, let round = room.round, round.results == nil,
+      room.survival?.players.first(where: { $0.playerId == model.playerID })?.eliminated
+        != true,
+      let clock = model.clock
+    {
+      TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+        if round.phase(at: clock.milliseconds()) == "answer"
+          && !round.submitted.contains(model.playerID)
+        {
+          VStack(spacing: 10) {
+            Picker("Answer method", selection: $inputMethod) {
+              Text("Quick Count").tag("Quick Count")
+              Text("Type Answer").tag("Type Answer")
+            }.pickerStyle(.segmented).accessibilityIdentifier("liveInputMethod")
+            Button(model.answerAwaitingConfirmation ? "Saving answer…" : "Done") {
+            Task { _ = await model.command(action: "submit") }
+          }
+          .buttonStyle(BattleButtonStyle()).disabled(
+            !model.connected || model.busy || model.answerAwaitingConfirmation
+          )
+          .accessibilityIdentifier("liveSubmit")
+          }.padding(.horizontal,22).padding(.vertical,10).background(theme.paper)
+        }
+      }.fixedSize(horizontal: false, vertical: true)
+    } else if let room=model.room,room.status != "completed",room.survival?.manualProgression == true,
+      let round=room.round,round.results != nil,completedReveals.contains(round.number) {
+      countingReadiness(room).padding(.horizontal,22).padding(.vertical,12).background(theme.paper)
+    }
+  }
+
+  @ToolbarContentBuilder private var roomToolbar: some ToolbarContent {
+    if model.displayRoom?.status == "lobby", model.accessIssue == nil {
+      ToolbarItem(placement: .topBarTrailing) {
+        Button("Leave", role: .destructive) { confirmLeave = true }
+          .disabled(model.busy)
+          .accessibilityLabel("Leave Room")
+          .accessibilityIdentifier("leaveLiveRoom")
+      }
+    }
+  }
+
+  private var roomTitle: String {
+    switch model.displayRoom?.status {
+    case "lobby": return "Your Room"
+    case "completed": return "Match Results"
+    default:
+      return BattleGame(rawValue: model.room?.activeFormat ?? "counting-boxes")?.title
+        ?? "Counting Boxes"
+    }
+  }
+
   var body: some View {
     ScrollViewReader { scroll in
+      roomPresentation(scroll: scroll)
+    }
+    .navigationTitle(roomTitle)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar { roomToolbar }
+  }
+
+  private var roomScroll: some View {
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
           if !model.connected, model.room != nil, model.accessIssue == nil {
@@ -346,90 +442,12 @@ struct LiveRoomView: View {
           }
         }.padding(22).frame(maxWidth: 560).id("roomTop")
       }.frame(maxWidth: .infinity).background(theme.paper)
-        .safeAreaInset(edge: .top, spacing: 0) {
-          if let room = model.room, room.status == "running" {
-            VStack(alignment: .leading, spacing: 6) {
-              if let mixed = room.mixed {
-                Text("Game \(mixed.index) of \(mixed.total) · Mixed Battle").font(.caption.bold())
-                ProgressView(value: Double(mixed.games.count), total: Double(mixed.total)).tint(
-                  theme.purple)
-              } else if let round = room.round {
-                Text(
-                  room.survival != nil
-                    ? "Level \(round.number)" : "Round \(round.number) of \(room.roundCount)"
-                ).font(.caption.bold())
-                if room.survival == nil {
-                  ProgressView(
-                    value: Double(round.results == nil ? round.number - 1 : round.number),
-                    total: Double(room.roundCount)
-                  ).tint(theme.purple)
-                }
-              }
-            }.padding(.horizontal, 22).padding(.vertical, 8).background(theme.paper)
-          }
-          if let room = model.room, room.isVisualMemory, room.status == "running",
-            let p = model.memoryPlayer, p.phase != "finished", let clock = model.clock
-          {
-            VisualMemoryStatusHeader(player: p, clock: clock, endsAt: room.memory?.endsAt)
-          }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-          if resultActionsVisible, let room = model.displayRoom {
-            if !room.isVisualMemory || shownMemoryResultDeadline >= memoryResultReadyAt
-              || (model.clock?.milliseconds() ?? room.serverNow) >= memoryResultReadyAt
-            {
-              resultActions(room)
-            }
-          } else if let room = model.displayRoom, room.status == "lobby" {
-            lobbyActions(room)
-          } else if let room = model.room, let round = room.round, round.results == nil,
-            room.survival?.players.first(where: { $0.playerId == model.playerID })?.eliminated
-              != true,
-            let clock = model.clock
-          {
-            TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-              if round.phase(at: clock.milliseconds()) == "answer"
-                && !round.submitted.contains(model.playerID)
-              {
-                VStack(spacing: 10) {
-                  Picker("Answer method", selection: $inputMethod) {
-                    Text("Quick Count").tag("Quick Count")
-                    Text("Type Answer").tag("Type Answer")
-                  }.pickerStyle(.segmented).accessibilityIdentifier("liveInputMethod")
-                  Button(model.answerAwaitingConfirmation ? "Saving answer…" : "Done") {
-                  Task { _ = await model.command(action: "submit") }
-                }
-                .buttonStyle(BattleButtonStyle()).disabled(
-                  !model.connected || model.busy || model.answerAwaitingConfirmation
-                )
-                .accessibilityIdentifier("liveSubmit")
-                }.padding(.horizontal,22).padding(.vertical,10).background(theme.paper)
-              }
-            }.fixedSize(horizontal: false, vertical: true)
-          } else if let room=model.room,room.status != "completed",room.survival?.manualProgression == true,
-            let round=room.round,round.results != nil,completedReveals.contains(round.number) {
-            countingReadiness(room).padding(.horizontal,22).padding(.vertical,12).background(theme.paper)
-          }
-        }
-        .navigationTitle(
-          model.displayRoom?.status == "lobby"
-            ? "Your Room"
-            : model.displayRoom?.status == "completed"
-              ? "Match Results"
-              : (BattleGame(rawValue: model.room?.activeFormat ?? "counting-boxes")?.title
-                ?? "Counting Boxes")
-        )
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          if model.displayRoom?.status == "lobby", model.accessIssue == nil {
-            ToolbarItem(placement: .topBarTrailing) {
-              Button("Leave", role: .destructive) { confirmLeave = true }
-                .disabled(model.busy)
-                .accessibilityLabel("Leave Room")
-                .accessibilityIdentifier("leaveLiveRoom")
-            }
-          }
-        }
+        .safeAreaInset(edge: .top, spacing: 0) { roomHeader }
+        .safeAreaInset(edge: .bottom, spacing: 0) { roomFooter }
+  }
+
+  private func roomPresentation(scroll: ScrollViewProxy) -> some View {
+    let connectedRoom = roomScroll
         .task(id: "\(scenePhase)-\(connectionAttempt)") {
           if scenePhase == .active { await model.run() } else { model.stop() }
         }
@@ -470,6 +488,7 @@ struct LiveRoomView: View {
           if !canChooseRoomGame {showGamePicker=false}
         }
         .onDisappear { model.stop() }
+    return connectedRoom
         .confirmationDialog(
           "Leave this room?", isPresented: $confirmLeave, titleVisibility: .visible
         ) {
@@ -544,7 +563,6 @@ struct LiveRoomView: View {
           shownMemoryResultDeadline = deadline
           scroll.scrollTo("roomTop", anchor: .top)
         }
-    }
   }
   private var mixedPlayerFinished: Bool {
     (model.memoryPlayer?.phase == "finished" && model.room?.memory?.reveal == nil && model.room?.memory?.shared != true) || (model.numberPlayer?.phase == "finished" && model.room?.numberMemory?.reveal == nil)
