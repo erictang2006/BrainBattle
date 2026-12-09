@@ -3,6 +3,7 @@ import Foundation
 struct PlayerProfile: Codable, Hashable, Sendable, Identifiable {
   let id: String
   let name: String
+  var avatarId: String? = nil
 }
 
 struct Cube: Codable, Hashable, Sendable {
@@ -15,6 +16,7 @@ struct Cube: Codable, Hashable, Sendable {
 struct CubePuzzle: Codable, Hashable, Sendable {
   let cubes: [Cube]
   var gridSize: Int? = nil
+  var columnSpacing: Double? = nil
   static let illustration = CubePuzzle(
     cubes: (0..<3).flatMap { x in
       (0..<3).flatMap { z in
@@ -195,3 +197,5 @@ enum InvitationLink {
     return validToken(candidate)
   }
 }
+
+struct ProfileSummary: Decodable { let gamesPlayed: Int }

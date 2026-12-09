@@ -62,13 +62,7 @@ struct MatchView: View {
               }
               if !timed {
                 if !match.yoursComplete { matchup(match) }
-                if let code = match.invitationToken {
-                  shareCard(code: code, finished: match.yoursComplete)
-                }
-                Label(
-                  "One fair shot per round. Your clock stays with you.", systemImage: "lock.shield"
-                )
-                .font(.caption).foregroundStyle(BattleTheme.muted)
+
               }
             } else {
               ProgressView("Finding your battle…").frame(maxWidth: .infinity).padding(.vertical, 80)
@@ -87,9 +81,12 @@ struct MatchView: View {
         .onChange(of: model.match?.yoursComplete) { _, complete in
           if complete == true { scroll.scrollTo("stageTop", anchor: .top) }
         }
+        .onChange(of: model.showsFinalResults) { _, showing in
+          if showing { scroll.scrollTo("stageTop", anchor: .top) }
+        }
       }
     }
-    .background(BattleTheme.paper).navigationTitle("Your battle").navigationBarTitleDisplayMode(
+    .background(BattleTheme.paper).navigationTitle(model.showsFinalResults ? "Match Results" : "Counting Boxes").navigationBarTitleDisplayMode(
       .inline
     )
     .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -122,14 +119,7 @@ struct MatchView: View {
       guard scenePhase == .active, old == nil, let new else { return nil }
       return new.correct ? .success : .warning
     }
-    .toolbar {
-      if let text = model.match?.challengeShareText, !timed {
-        ToolbarItem(placement: .topBarTrailing) {
-          ShareLink(item: text) { Image(systemName: "square.and.arrow.up") }
-            .accessibilityLabel("Share challenge")
-        }
-      }
-    }
+
   }
 
   @ViewBuilder private func roundContent(
@@ -319,7 +309,7 @@ struct MatchView: View {
   private func ruleChip(_ text: String, icon: String) -> some View {
     Label(text, systemImage: icon).font(.system(.caption, design: .rounded, weight: .semibold))
       .frame(maxWidth: .infinity).padding(.vertical, 12)
-      .background(.white, in: RoundedRectangle(cornerRadius: 14))
+      .background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 14))
   }
   private func roundResult(_ round: GameRound) -> some View {
     let correct = round.attempt?.correct == true
@@ -378,7 +368,7 @@ struct MatchView: View {
   private func matchup(_ match: BattleMatch) -> some View {
     VStack(alignment: .leading, spacing: 18) {
       Eyebrow(text: "The matchup")
-      playerRow(name: match.you.name, detail: "That’s you", score: match.total)
+      playerRow(name: match.you.name, avatarId: match.you.avatarId, detail: "That’s you", score: match.total)
       if match.mode == .challenge {
         Divider()
         playerRow(
@@ -393,11 +383,11 @@ struct MatchView: View {
           ? "Your next best is waiting." : "Opponent totals unlock after all rounds are final."
       )
       .font(.caption).foregroundStyle(BattleTheme.muted)
-    }.padding(22).background(.white.opacity(0.9), in: RoundedRectangle(cornerRadius: 24))
+    }.padding(22).background(BattleTheme.surface.opacity(0.9), in: RoundedRectangle(cornerRadius: 24))
   }
-  private func playerRow(name: String, detail: String, score: Int?) -> some View {
+  private func playerRow(name: String, avatarId: String? = nil, detail: String, score: Int?) -> some View {
     HStack(spacing: 12) {
-      PlayerAvatar(name: name)
+      PlayerAvatar(name: name, avatarId: avatarId)
       VStack(alignment: .leading, spacing: 5) {
         Text(name).font(.system(.subheadline, design: .rounded, weight: .bold))
         Text(detail).font(.caption).foregroundStyle(BattleTheme.muted)

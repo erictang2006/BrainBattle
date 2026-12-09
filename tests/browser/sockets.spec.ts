@@ -41,7 +41,7 @@ test('Socket.IO authenticates guests, authorizes subscriptions and only sends in
             error ? reject(error) : resolve(ack),
           ),
       );
-    expect(await watch(crypto.randomUUID())).toEqual({ ok: false });
+    expect(await watch(crypto.randomUUID())).toMatchObject({ ok: false, status: 404 });
     expect(await watch(match.id)).toEqual({ ok: true });
     const notification = new Promise<unknown>((resolve) => socket.once('match:changed', resolve));
     await context.request.post(`http://localhost:3000/api/matches/${match.id}/rounds/1/start`);

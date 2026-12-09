@@ -1,35 +1,62 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { MEMORY_MATCH_MS, type MemoryPlayerView, type MemoryView } from '@brain/shared';
 import { visualMemoryPattern, visualMemoryRules, visualMemoryScore } from '@brain/games';
 
 export type MemoryState = {
+  patternVersion?: 2;
+  polished?: boolean;
+  patternFade?: boolean;
+  refined?: boolean;
+  shared?: boolean;
+  level?: number;
+  attempt?: number;
+  deadline?: number;
+  reveal?: MemoryView['reveal'];
+  finished?: boolean;
+  baseline?: { playerId: string; mistakes: number; hearts: number; eligible?: boolean }[];
   seed: string;
   startsAt: number;
   endsAt: number | null;
   players: MemoryPlayerView[];
 };
-function newTurn(player: MemoryPlayerView, startsAt: number) {
+function patternTiming(startsAt: number, displayMs: number, fade: boolean) {
+  if (!fade) return { displayUntil: startsAt + displayMs };
+  const fullyVisibleAt = startsAt + 350;
+  const fadeOutAt = fullyVisibleAt + displayMs;
+  return { fullyVisibleAt, fadeOutAt, displayUntil: fadeOutAt + 250 };
+}
+function newTurn(player: MemoryPlayerView, startsAt: number, fade = false) {
   const rules = visualMemoryRules(player.level);
   Object.assign(player, rules, {
     phase: 'prepare',
     startsAt,
-    displayUntil: startsAt + rules.displayMs,
+    ...patternTiming(startsAt, rules.displayMs, fade),
     correct: [],
     wrong: [],
     mistakes: 0,
   });
   delete player.nextAt;
   delete player.lifeLossReason;
+  delete player.feedbackUntil;
   player.score = visualMemoryScore(player.level, 0, player.totalMistakes);
 }
-export function startMemory(ids: string[], now: number, solo: boolean): MemoryState {
-  const startsAt = now + (solo ? 1000 : 4000);
+export function startMemory(ids: string[], now: number, solo: boolean, shared = false, refined = false, polished = false): MemoryState {
+  const startsAt = now + (solo || refined ? 1000 : 4000);
   const state: MemoryState = {
+    patternVersion: 2,
+    polished,
+    // Persist the opt-in so already-running rooms retain their original clocks.
+    patternFade: refined,
+    refined,
+    shared: shared && !solo,
+    level: 1,
+    attempt: 1,
     seed: randomBytes(32).toString('hex'),
     startsAt,
-    endsAt: solo ? null : startsAt + MEMORY_MATCH_MS,
+    endsAt: solo ? null : startsAt + (shared ? 300000 : MEMORY_MATCH_MS),
     players: ids.map((playerId) => ({
       playerId,
+      completedLevel: 0,
       level: 1,
       attempt: 1,
       lives: 3,
@@ -40,14 +67,16 @@ export function startMemory(ids: string[], now: number, solo: boolean): MemorySt
       targetCount: 3,
       phase: 'prepare',
       startsAt,
-      displayUntil: startsAt + 1500,
+      ...patternTiming(startsAt, visualMemoryRules(1).displayMs, refined),
       correct: [],
       wrong: [],
     })),
   };
+  if (state.shared) sharedTurn(state, startsAt);
   return state;
 }
 export function advanceMemory(state: MemoryState, now: number) {
+  if (state.shared) return advanceSharedMemory(state, now);
   for (const p of state.players) {
     if (p.phase === 'finished') continue;
     if (state.endsAt !== null && now >= state.endsAt) {
@@ -62,14 +91,14 @@ export function advanceMemory(state: MemoryState, now: number) {
         p.attempt = 1;
       } else p.attempt++;
       // Schedule from delivery time, so a delayed scheduler never skips a fresh pattern.
-      newTurn(p, now + 250);
+      newTurn(p, now + 250, state.patternFade === true);
     }
     if (p.phase === 'prepare' && now >= p.startsAt) p.phase = 'display';
     if (p.phase === 'display' && now >= p.displayUntil) p.phase = 'recall';
   }
   return state.players.every((p) => p.phase === 'finished');
 }
-function loseLife(p: MemoryPlayerView, now: number, reason: 'mistakes' | 'retry' = 'mistakes') {
+function loseLife(p: MemoryPlayerView, now: number, reason: 'mistakes' | 'retry' | 'timeout' = 'mistakes') {
   p.lifeLossReason = reason;
   p.lives--;
   p.mistakes = 0;
@@ -81,46 +110,147 @@ function loseLife(p: MemoryPlayerView, now: number, reason: 'mistakes' | 'retry'
     p.nextAt = now + 1500;
   }
 }
+function settleFeedback(state: MemoryState, p: MemoryPlayerView, now: number) {
+  if (!state.polished) return;
+  // Full flip + optional shake + 0.5s settled board, separate from the review.
+  p.feedbackUntil = now + 1150;
+  if (!state.shared && p.phase !== 'finished') p.nextAt = p.feedbackUntil + 5000;
+}
 export function tapMemory(state: MemoryState, playerId: string, tile: number, now: number) {
   const p = state.players.find((p) => p.playerId === playerId)!;
-  if (p.phase !== 'recall') return;
+  if (p.phase !== 'recall' || now < p.displayUntil) return;
   if (tile >= p.gridSize * p.gridSize || tile < 0) throw new Error('Tile is outside this grid');
   if (p.correct.includes(tile) || p.wrong.includes(tile)) return;
-  const pattern = visualMemoryPattern(state.seed, p.level, p.attempt);
+  const pattern = patternFor(state, p);
   if (pattern.includes(tile)) {
     p.correct.push(tile);
     if (p.correct.length === pattern.length) {
+      p.completedLevel = p.level;
       p.phase = 'cleared';
-      p.nextAt = now + 800;
+      p.nextAt = now + (state.refined ? 500 : 1200);
       p.score = p.level * 1000 - p.totalMistakes;
+      settleFeedback(state, p, now);
       return;
     }
   } else {
     p.wrong.push(tile);
     p.mistakes++;
     p.totalMistakes++;
-    if (p.mistakes === 3) loseLife(p, now);
+    if (p.mistakes === 3) {
+      loseLife(p, now);
+      if (state.refined && !state.shared && p.lives > 0) p.nextAt = now + 700;
+      settleFeedback(state, p, now);
+    }
   }
+  if (state.shared && p.lives === 0) p.eliminatedAt = (state.level ?? 1) * 100 + (state.attempt ?? 1);
   p.score = visualMemoryScore(p.level, p.correct.length, p.totalMistakes);
 }
 export function retryMemory(state: MemoryState, playerId: string, now: number) {
+  if (state.refined) return;
   const p = state.players.find((p) => p.playerId === playerId)!;
   if (p.phase !== 'recall') return;
   // An explicit retry spends a heart without inventing incorrect tile selections.
   loseLife(p, now, 'retry');
+  if (state.shared && p.lives === 0) p.eliminatedAt = (state.level ?? 1) * 100 + (state.attempt ?? 1);
   p.score = visualMemoryScore(p.level, p.correct.length, p.totalMistakes);
 }
 export function memoryView(state: MemoryState): MemoryView {
   return {
+    polished: state.polished,
+    refined: state.refined,
+    shared: state.shared,
+    level: state.level,
+    deadline: state.deadline,
+    reveal: state.reveal,
     startsAt: state.startsAt,
     endsAt: state.endsAt,
     players: state.players.map((p) => ({
       ...p,
       // Only sent to the owner by LiveService.forPlayer. Never send seeds or future patterns.
       highlighted:
-        p.phase === 'prepare' || p.phase === 'display' || p.phase === 'lifeLost'
-          ? visualMemoryPattern(state.seed, p.level, p.attempt)
+        p.phase === 'prepare' || p.phase === 'display' || (!state.polished && !state.shared && p.phase === 'lifeLost')
+          ? patternFor(state, p)
           : undefined,
     })),
   };
+}
+
+function sharedTurn(s: MemoryState, startsAt: number) {
+  s.baseline = s.players.map(p => ({ playerId: p.playerId, mistakes: p.totalMistakes, hearts: p.lives, eligible: p.phase !== 'finished' }));
+  for (const p of s.players) {
+    if (p.phase === 'finished') continue;
+    p.level = s.level!;
+    p.attempt = s.attempt!;
+    newTurn(p, startsAt, s.patternFade === true);
+  }
+  s.deadline = Math.max(...s.players.filter(p=>p.phase !== 'finished').map(p=>p.displayUntil)) + 30000;
+  delete s.reveal;
+}
+function advanceSharedMemory(s: MemoryState, now: number): boolean {
+  if (s.finished) return true;
+  if (s.reveal) {
+    if (now < s.reveal.nextAt) return false;
+    const alive = s.players.filter(p => p.phase !== 'finished');
+    if (alive.length <= 1 || now >= s.endsAt! || s.level! >= 30) {
+      for (const p of alive) { p.phase = 'finished'; p.finishReason = 'time'; }
+      s.finished = true;
+      return true;
+    }
+    // A heart loss retries this shared level for everyone; no player moves ahead.
+    if (alive.every(p => p.phase === 'cleared')) { s.level!++; s.attempt = 1; }
+    else s.attempt = (s.attempt ?? 1) + 1;
+    sharedTurn(s, now + (s.refined ? 1000 : 3000));
+    return false;
+  }
+  for (const p of s.players) {
+    if (p.phase === 'prepare' && now >= p.startsAt) p.phase = 'display';
+    if (p.phase === 'display' && now >= p.displayUntil) p.phase = 'recall';
+    if (p.phase === 'recall' && (now >= s.deadline! || now >= s.endsAt!)) {
+      loseLife(p, now, 'timeout');
+      settleFeedback(s, p, now);
+      if (p.lives === 0) p.eliminatedAt = (s.level ?? 1) * 100 + (s.attempt ?? 1);
+    }
+  }
+  const pending = s.players.some(p => ['prepare', 'display', 'recall'].includes(p.phase));
+  if (pending) return false;
+  const eligible = s.players.filter(p=>s.baseline!.find(b=>b.playerId===p.playerId)?.eligible !== false);
+  const heartEvent = eligible.some(p => s.baseline!.find(b=>b.playerId===p.playerId)!.hearts > p.lives || p.phase === 'finished');
+  const mistakeEvent = eligible.some(p => p.totalMistakes > s.baseline!.find(b=>b.playerId===p.playerId)!.mistakes);
+  const reviewMs = s.polished || !s.refined ? 5000 : heartEvent ? 6000 : mistakeEvent ? 4000 : 2000;
+  const startsAt = s.polished ? Math.max(now, ...eligible.map(p => p.feedbackUntil ?? now)) : now;
+  s.reveal = {
+    ...(s.polished ? { startsAt } : {}),
+    level: s.level!, attempt: s.attempt!, nextAt: startsAt + reviewMs,
+    players: s.players.map(p => {
+      const before = s.baseline!.find(b => b.playerId === p.playerId)!;
+      return { playerId: p.playerId, completed: p.phase === 'cleared',
+        mistakes: p.totalMistakes - before.mistakes, heartsLost: before.hearts - p.lives,
+        hearts: p.lives, eliminated: p.phase === 'finished' };
+    }),
+  };
+  return false;
+}
+
+function patternFor(s: MemoryState, p: MemoryPlayerView) {
+  if (s.patternVersion === 2) return privatePattern(s.seed, p.level, p.attempt);
+  return s.shared
+    ? visualMemoryPattern(`${s.seed}:shared:${p.level}:${p.attempt}`, p.level, 1)
+    : visualMemoryPattern(s.seed, p.level, p.attempt);
+}
+
+function privatePattern(seed: string, level: number, attempt: number): number[] {
+  // Separate each turn before entering the legacy 32-bit shuffle.
+  const turnSeed = createHmac('sha256', seed)
+    .update(`visual-memory:v2:${level}:${attempt}`)
+    .digest('hex');
+  const pattern = visualMemoryPattern(turnSeed, level, 1);
+  if (attempt === 1) return pattern;
+
+  const previous = privatePattern(seed, level, attempt - 1);
+  if (pattern.some((tile, index) => tile !== previous[index])) return pattern;
+  const { gridSize } = visualMemoryRules(level);
+  const tileCount = gridSize * gridSize;
+  const replacement = Array.from({ length: tileCount }, (_, tile) => tile)
+    .find((tile) => !pattern.includes(tile))!;
+  return [...pattern.slice(1), replacement].sort((a, b) => a - b);
 }

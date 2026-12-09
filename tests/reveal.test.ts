@@ -42,7 +42,7 @@ async function request(
     ...(payload === undefined ? {} : { payload }),
   });
 }
-it('reveals only an authorized finalized player attempt, preserving hidden opponent results', async () => {
+it('withholds the challenge solution until both attempts are locked, then reveals to both participants', async () => {
   const created = (await request(0, 'matches', 'POST', { mode: 'challenge' })).json<MatchView>();
   const token = created.inviteUrl!.split('/').at(-1)!;
   await request(1, `invitations/${token}/claim`, 'POST');
@@ -63,11 +63,7 @@ it('reveals only an authorized finalized player attempt, preserving hidden oppon
       submissionId: crypto.randomUUID(),
     })
   ).json<MatchView>();
-  expect(first.rounds[0].reveal).toEqual({
-    puzzle: { cubes, gridSize: 5 },
-    correctAnswer: cubes.length,
-    submittedAnswer: cubes.length,
-  });
+  expect(first.rounds[0].reveal).toBeUndefined();
   expect(first.rounds[0].opponent).toBeUndefined();
   const guest = (await request(1, `matches/${created.id}`)).json<MatchView>();
   expect(guest.rounds[0].reveal).toBeUndefined();
@@ -83,6 +79,14 @@ it('reveals only an authorized finalized player attempt, preserving hidden oppon
   expect(repeated.rounds[0].reveal).toEqual(first.rounds[0].reveal);
   expect(repeated.rounds[0].attempt).toEqual(first.rounds[0].attempt);
   expect(JSON.stringify(repeated)).not.toContain('"seed"');
+  const finish = await request(1, `matches/${created.id}/rounds/1/attempt`, 'POST', {
+    answer: 0,
+    submissionId: crypto.randomUUID(),
+  });
+  expect(finish.statusCode).toBe(200);
+  expect(finish.json<MatchView>().rounds[0].reveal?.correctAnswer).toBe(cubes.length);
+  const settled = (await request(0, `matches/${created.id}`)).json<MatchView>();
+  expect(settled.rounds[0].reveal).toMatchObject({ correctAnswer: cubes.length, submittedAnswer: cubes.length });
 });
 it('provides a deterministic reveal after a legacy timeout without accepting a late answer', async () => {
   const created = (

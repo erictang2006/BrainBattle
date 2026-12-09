@@ -15,12 +15,13 @@ import XCTest
     for _ in 0..<3 {
       if app.buttons["createChallenge"].waitForExistence(timeout: 2) { break }
       if app.navigationBars.buttons.firstMatch.exists {
-        app.navigationBars.buttons.firstMatch.tap()
+        goHome(app)
       }
     }
     let create = app.buttons["createChallenge"]
     reveal(create, in: app)
     create.tap()
+    chooseChallenge(app)
     let start = app.buttons["startRound"]
     XCTAssertTrue(start.waitForExistence(timeout: 15))
     reveal(start, in: app)
@@ -77,19 +78,18 @@ import XCTest
     for _ in 0..<3 {
       if app.buttons["createChallenge"].waitForExistence(timeout: 2) { break }
       if app.navigationBars.buttons.firstMatch.exists {
-        app.navigationBars.buttons.firstMatch.tap()
+        goHome(app)
       }
     }
-    let featured = app.descendants(matching: .any).matching(identifier: "featuredRivalry")
-      .firstMatch
-    XCTAssertTrue(featured.waitForExistence(timeout: 15))
+    XCTAssertTrue(app.staticTexts["Ready to play?"].waitForExistence(timeout: 15))
     let prefix = NSPredicate(format: "identifier BEGINSWITH %@", "dismissBattle.")
     let previous = app.buttons.matching(prefix).allElementsBoundByIndex.map(\.identifier)
     let create = app.buttons["createChallenge"]
     reveal(create, in: app)
     create.tap()
+    chooseChallenge(app)
     XCTAssertTrue(app.buttons["startRound"].waitForExistence(timeout: 15))
-    app.navigationBars.buttons.firstMatch.tap()
+    goHome(app)
     // Only dismiss the fresh challenge created by this test, never an existing battle.
     let fresh = app.buttons.matching(
       NSPredicate(
@@ -111,7 +111,7 @@ import XCTest
     app.buttons[identifier].tap()
     app.terminate()
     app.launch()
-    XCTAssertTrue(featured.waitForExistence(timeout: 15))
+    XCTAssertTrue(app.staticTexts["Ready to play?"].waitForExistence(timeout: 15))
     XCTAssertFalse(app.buttons[identifier].exists)
   }
 
@@ -141,7 +141,7 @@ import XCTest
     for _ in 0..<3 {
       if app.buttons["openInvitation"].waitForExistence(timeout: 2) { break }
       if app.navigationBars.buttons.firstMatch.exists {
-        app.navigationBars.buttons.firstMatch.tap()
+        goHome(app)
       }
     }
     let open = app.buttons["openInvitation"]
@@ -190,21 +190,21 @@ import XCTest
     for _ in 0..<3 {
       if app.buttons["tab.home"].waitForExistence(timeout: 2) { break }
       if app.navigationBars.buttons.firstMatch.exists {
-        app.navigationBars.buttons.firstMatch.tap()
+        goHome(app)
       }
     }
-    XCTAssertTrue(app.staticTexts["Your next rival awaits."].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.staticTexts["Ready to play?"].waitForExistence(timeout: 15))
     Thread.sleep(forTimeInterval: 2)
     attach(app, name: "Social Rivalry home")
     let live = app.buttons["playLive"]
     reveal(live, in: app)
     live.tap()
-    XCTAssertTrue(app.alerts["A little more time for live"].waitForExistence(timeout: 3))
-    app.alerts.buttons["Got it"].tap()
+    XCTAssertTrue(app.buttons["createLiveRoom"].waitForExistence(timeout: 5))
+    goHome(app)
     app.buttons["tab.games"].tap()
-    XCTAssertTrue(app.buttons["soloPractice"].waitForExistence(timeout: 3))
+    XCTAssertTrue(app.buttons["game.counting-boxes"].waitForExistence(timeout: 3))
     app.buttons["tab.friends"].tap()
-    XCTAssertTrue(app.staticTexts["Good friends. Great rivals."].waitForExistence(timeout: 3))
+    XCTAssertTrue(app.staticTexts["Better together"].waitForExistence(timeout: 3))
     let invite = app.buttons["openInvitation"]
     reveal(invite, in: app)
     invite.tap()
@@ -213,7 +213,7 @@ import XCTest
     app.buttons["tab.profile"].tap()
     XCTAssertTrue(app.buttons["editProfile"].waitForExistence(timeout: 3))
     app.buttons["editProfile"].tap()
-    XCTAssertTrue(app.navigationBars["Your player"].waitForExistence(timeout: 3))
+    XCTAssertTrue(app.navigationBars["Edit Profile"].waitForExistence(timeout: 3))
     app.buttons["Done"].tap()
     app.buttons["tab.home"].tap()
     app.terminate()
@@ -245,13 +245,14 @@ import XCTest
     for _ in 0..<3 {
       if app.buttons["createChallenge"].waitForExistence(timeout: 2) { break }
       if app.navigationBars.buttons.firstMatch.exists {
-        app.navigationBars.buttons.firstMatch.tap()
+        goHome(app)
       }
     }
     let create = app.buttons["createChallenge"]
     XCTAssertTrue(create.waitForExistence(timeout: 15))
     reveal(create, in: app)
     create.tap()
+    chooseChallenge(app)
     let start = app.buttons["startRound"]
     XCTAssertTrue(start.waitForExistence(timeout: 15))
     reveal(start, in: app)
@@ -323,7 +324,7 @@ import XCTest
     for _ in 0..<3 {
       if app.buttons["openInvitation"].waitForExistence(timeout: 3) { break }
       if app.navigationBars.buttons.firstMatch.exists {
-        app.navigationBars.buttons.firstMatch.tap()
+        goHome(app)
       }
     }
     let open = app.buttons["openInvitation"]
@@ -332,11 +333,11 @@ import XCTest
     let field = app.textViews["invitationLink"]
     if field.exists {
       field.tap()
-      field.typeText(invitation)
+      field.typeText(URL(string: invitation)!.lastPathComponent)
     } else {
       let field = app.textFields["invitationLink"]
       field.tap()
-      field.typeText(invitation)
+      field.typeText(URL(string: invitation)!.lastPathComponent)
     }
     app.buttons["previewInvitation"].tap()
     XCTAssertTrue(app.buttons["acceptInvitation"].waitForExistence(timeout: 15))
@@ -347,45 +348,38 @@ import XCTest
       XCTAssertTrue(start.waitForExistence(timeout: 15))
       reveal(start, in: app)
       start.tap()
-      selectTypeAnswer(in: app)
-      let digit = app.buttons["digit.0"]
-      XCTAssertTrue(digit.waitForExistence(timeout: 15))
-      reveal(digit, in: app)
-      digit.tap()
+      // The default zero matches the host's public-API submissions above.
       let submit = app.buttons["submitAnswer"]
       reveal(submit, in: app)
       waitEnabled(submit)
       submit.tap()
-      if number < 5 {
-        let next = app.buttons["nextRound"]
-        XCTAssertTrue(next.waitForExistence(timeout: 12))
-        reveal(next, in: app)
-        waitEnabled(next)
-        next.tap()
-      }
+      let next = app.buttons["nextRound"]
+      XCTAssertTrue(next.waitForExistence(timeout: 12))
+      reveal(next, in: app)
+      waitEnabled(next)
+      next.tap()
     }
     let title = app.staticTexts["resultTitle"]
     XCTAssertTrue(title.waitForExistence(timeout: 15))
-    XCTAssertEqual(title.label, "Great minds. It’s a draw!")
+    XCTAssertTrue(title.isHittable, "Results should open at the outcome heading.")
+    XCTAssertEqual(title.label, "It’s a Draw!")
     attach(app, name: "Native final comparison")
     let (final, _) = try await send(session, "matches/\(id)", credential: credential)
     let hostResult = try XCTUnwrap(JSONSerialization.jsonObject(with: final) as? [String: Any])
     XCTAssertEqual(hostResult["complete"] as? Bool, true)
     XCTAssertEqual(hostResult["winner"] as? String, "draw")
     // The real completed match must appear on Home with its server-provided draw.
-    app.navigationBars.buttons.firstMatch.tap()
-    let recent = app.buttons["recentBattle.\(id)"]
+    goHome(app)
+    let recent = app.buttons["activity.\(id)"]
     XCTAssertTrue(recent.waitForExistence(timeout: 15))
     reveal(recent, in: app)
     recent.tap()
     XCTAssertTrue(app.staticTexts["resultTitle"].waitForExistence(timeout: 15))
-    XCTAssertEqual(app.staticTexts["resultTitle"].label, "Great minds. It’s a draw!")
-    app.navigationBars.buttons.firstMatch.tap()
-    let rivalry = app.buttons["rivalryRematch"]
-    XCTAssertTrue(rivalry.waitForExistence(timeout: 15))
-    for _ in 0..<8 where !rivalry.isHittable { app.swipeDown() }
-    attach(app, name: "Social Rivalry real completed history")
-    rivalry.tap()
+    XCTAssertEqual(app.staticTexts["resultTitle"].label, "It’s a Draw!")
+    let rematch = app.buttons["createRematch"]
+    reveal(rematch, in: app)
+    attach(app, name: "Redesign real completed history")
+    rematch.tap()
     XCTAssertTrue(app.buttons["startRound"].waitForExistence(timeout: 15))
   }
   func testHomeIllustration() {
@@ -396,7 +390,7 @@ import XCTest
     for _ in 0..<3 {
       if app.buttons["createChallenge"].waitForExistence(timeout: 3) { break }
       if app.navigationBars.buttons.firstMatch.exists {
-        app.navigationBars.buttons.firstMatch.tap()
+        goHome(app)
       }
     }
     XCTAssertTrue(app.buttons["createChallenge"].exists)
@@ -416,13 +410,14 @@ import XCTest
     // An earlier run may restore a match. Return to the home screen if needed.
     for _ in 0..<3 where !app.buttons["createChallenge"].exists {
       if app.navigationBars.buttons.firstMatch.exists {
-        app.navigationBars.buttons.firstMatch.tap()
+        goHome(app)
       }
     }
     let create = app.buttons["createChallenge"]
     XCTAssertTrue(create.waitForExistence(timeout: 20))
     reveal(create, in: app)
     create.tap()
+    chooseChallenge(app)
     for number in 1...5 {
       let start = app.buttons["startRound"]
       XCTAssertTrue(start.waitForExistence(timeout: 15))
@@ -433,15 +428,14 @@ import XCTest
       reveal(submit, in: app)
       waitEnabled(submit)
       submit.tap()
-      if number < 5 {
-        let next = app.buttons["nextRound"]
-        XCTAssertTrue(next.waitForExistence(timeout: 12))
-        reveal(next, in: app)
-        waitEnabled(next)
-        next.tap()
-      }
+      let next = app.buttons["nextRound"]
+      XCTAssertTrue(next.waitForExistence(timeout: 12))
+      reveal(next, in: app)
+      waitEnabled(next)
+      next.tap()
     }
     XCTAssertTrue(app.staticTexts["resultTitle"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.staticTexts["resultTitle"].isHittable)
     attach(app, name: "Native results")
     let share = app.buttons["shareChallenge"]
     reveal(share, in: app)
@@ -551,4 +545,16 @@ import XCTest
     XCTAssertGreaterThan(
       purplePixels, 500, "The native renderer must draw cube faces, not just an empty viewport.")
   }
+  private func chooseChallenge(_ app: XCUIApplication) {
+    XCTAssertTrue(app.buttons["game.counting-boxes"].waitForExistence(timeout: 5))
+    app.buttons["game.counting-boxes"].tap()
+    app.buttons["soloPractice"].tap()
+  }
+  private func goHome(_ app: XCUIApplication) {
+    for _ in 0..<8 {
+      if app.buttons["tab.home"].exists { app.buttons["tab.home"].tap(); return }
+      if app.navigationBars.buttons.firstMatch.exists { app.navigationBars.buttons.firstMatch.tap() }
+    }
+  }
+
 }

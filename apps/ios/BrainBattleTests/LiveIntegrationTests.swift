@@ -2,11 +2,11 @@ import XCTest
 
 @testable import BrainBattle
 
-/// Creates fresh guests and rooms only. Debug uses the local API; Release verifies the configured beta API.
+/// Creates fresh guests and rooms only. Debug uses the isolated multiplayer fixture; Release verifies the configured beta API.
 @MainActor final class LiveIntegrationTests: XCTestCase {
   func testTwoNativeSocketIOGuestsReconnectAndFinalizeSameRound() async throws {
     #if DEBUG
-      let url = URL(string: "http://127.0.0.1:4000")!
+      let url = URL(string: "http://127.0.0.1:4024")!
     #else
       let url = AppConfiguration.current.apiURL
       XCTAssertEqual(url.scheme, "https")
@@ -20,7 +20,7 @@ import XCTest
     do { profileA = try await a.session() } catch {
       #if DEBUG
         throw XCTSkip(
-          "Start the local API for live Socket.IO integration: \(error.localizedDescription)")
+          "Run scripts/multiplayer-fixture.ts for live Socket.IO integration: \(error.localizedDescription)")
       #else
         throw error
       #endif
@@ -29,7 +29,7 @@ import XCTest
     XCTAssertEqual(restored.id, profileA.id)
     let profileB = try await b.session()
     XCTAssertNotEqual(profileA.id, profileB.id)
-    let room = try await a.createLiveRoom(roundCount: 1)
+    let room = try await a.createLiveRoom(roundCount: 1, experienceVersion:nil)
     _ = try await b.joinLiveRoom(code: room.code)
     let socketA = LiveSocket()
     let socketB = LiveSocket()
@@ -110,11 +110,98 @@ import XCTest
     XCTAssertEqual(stateA?.round?.results?.map(\.score), stateB?.round?.results?.map(\.score))
     XCTAssertTrue(stateA?.round?.results?.allSatisfy { $0.correct && $0.score > 0 } ?? false)
   }
+  func testVersionedCountingAndNumberDuels() async throws {
+    let url=URL(string:"http://127.0.0.1:4024")!
+    let a=APIClient(baseURL:url,credentials:MemoryCredentials()),b=APIClient(baseURL:url,credentials:MemoryCredentials())
+    let pa=try await a.session(),pb=try await b.session()
+    for format in ["counting-boxes","number-memory"] {
+      let room=try await a.createLiveRoom(format:format);_ = try await b.joinLiveRoom(code:room.code)
+      let sa=LiveSocket(),sb=LiveSocket();var readyA=false,readyB=false;var stateA:LiveSnapshot?,stateB:LiveSnapshot?
+      sa.stateReceived={stateA=$0};sb.stateReceived={stateB=$0}
+      sa.connected={Task{_ = try? await sa.ask("room:watch",["code":room.code]);readyA=true}}
+      sb.connected={Task{_ = try? await sb.ask("room:watch",["code":room.code]);readyB=true}}
+      let ca=try await a.liveCredential(),cb=try await b.liveCredential()
+      let ra=Task{try await sa.run(baseURL:url,credential:ca)},rb=Task{try await sb.run(baseURL:url,credential:cb)}
+      defer {ra.cancel();rb.cancel();sa.close();sb.close()}
+      try await wait{readyA&&readyB}
+      for socket in [sa,sb] {_ = try await socket.ask("room:command",Command(code:room.code,command:.init(action:"ready",ready:true)))}
+      let ack=try await sa.ask("room:command",Command(code:room.code,command:.init(action:"start")))
+      if format == "counting-boxes" {
+        let round=try XCTUnwrap(ack.state?.round);XCTAssertNotNil(ack.state?.survival)
+        try await Task.sleep(for:.seconds(max(0,(round.displayUntil-Date().timeIntervalSince1970*1000+100)/1000)))
+        let answer=try XCTUnwrap(round.puzzle?.cubes.count)
+        _ = try await sa.ask("room:command",Command(code:room.code,command:.init(action:"submit",round:1,answer:answer,submissionId:UUID().uuidString)))
+        XCTAssertNil(stateA?.round?.reveal)
+        _ = try await sb.ask("room:command",Command(code:room.code,command:.init(action:"submit",round:1,answer:0,submissionId:UUID().uuidString)))
+      } else {
+        let player=try XCTUnwrap(ack.state?.numberMemory?.players.first{$0.playerId==pa.id})
+        try await Task.sleep(for:.seconds(max(0,(player.displayUntil-Date().timeIntervalSince1970*1000+100)/1000)))
+        for socket in [sa,sb] { _ = try await socket.ask("room:command",NumberEnvelope(code:room.code,command:NumberMemoryCommand(matchNumber:1,level:1,answer:"0",submissionId:UUID().uuidString))) }
+        try await wait{stateA?.numberMemory?.reveal != nil}
+        XCTAssertEqual(stateA?.numberMemory?.reveal?.players.count,2)
+      }
+      try await wait{stateA?.status == "completed" && stateB?.status == "completed"}
+      XCTAssertEqual(stateA?.standings.map(\.totalScore),stateB?.standings.map(\.totalScore))
+      if format == "counting-boxes" {XCTAssertEqual(stateA?.standings.first{$0.playerId==pa.id}?.rank,1);XCTAssertEqual(stateA?.standings.first{$0.playerId==pb.id}?.totalScore,0)}
+      let rematch = try await sa.ask("room:command",Command(code:room.code,command:.init(action:"rematch")))
+      XCTAssertEqual(rematch.state?.code,room.code)
+      XCTAssertEqual(rematch.state?.matchNumber,2)
+      XCTAssertEqual(rematch.state?.players.count,2)
+      XCTAssertEqual(rematch.state?.status,"lobby")
+      let third = APIClient(baseURL:url,credentials:MemoryCredentials())
+      _ = try await third.session()
+      let joined = try await third.joinLiveRoom(code:room.code)
+      XCTAssertEqual(joined.players.count,3)
+      XCTAssertEqual(joined.capacity,8)
+
+    }
+  }
+  func testPolishedMemoryDuelPreservesFinalFeedbackAndSharedReview() async throws {
+    let url=URL(string:"http://127.0.0.1:4024")!
+    let clients=[APIClient(baseURL:url,credentials:MemoryCredentials()),APIClient(baseURL:url,credentials:MemoryCredentials())]
+    let a=try await clients[0].session(),b=try await clients[1].session(),ids=[a.id,b.id]
+    let room=try await clients[0].createLiveRoom(format:"visual-memory")
+    _ = try await clients[1].joinLiveRoom(code:room.code)
+    let sockets=[LiveSocket(),LiveSocket()];var states=[LiveSnapshot?](repeating:nil,count:2),connected=[false,false]
+    var runs=[Task<Void,Error>]()
+    defer {runs.forEach{$0.cancel()};sockets.forEach{$0.close()}}
+    for i in 0..<2 {
+      sockets[i].stateReceived={states[i]=$0}
+      sockets[i].connected={Task {states[i]=try? await sockets[i].ask("room:watch",["code":room.code]).state;connected[i]=true}}
+      let credential=try await clients[i].liveCredential()
+      runs.append(Task {try await sockets[i].run(baseURL:url,credential:credential)})
+    }
+    try await wait{connected.allSatisfy{$0}}
+    for socket in sockets {_ = try await socket.ask("room:command",Command(code:room.code,command:.init(action:"ready",ready:true)))}
+    let start=try await sockets[0].ask("room:command",Command(code:room.code,command:.init(action:"start")))
+    let first=try XCTUnwrap(start.state?.memory?.players.first{$0.playerId == a.id})
+    let pattern=try XCTUnwrap(first.highlighted)
+    XCTAssertEqual(start.state?.memory?.polished,true)
+    try await wait{states[1]?.memory != nil}
+    XCTAssertEqual(states[1]?.memory?.players.first{$0.playerId == b.id}?.displayUntil,first.displayUntil)
+    try await Task.sleep(for:.seconds(max(0,(first.displayUntil-Date().timeIntervalSince1970*1000+100)/1000)))
+    struct Tap:Encodable {let code:String;let command:MemoryCommand}
+    for i in 0..<2 {
+      for tile in pattern {_ = try await sockets[i].ask("room:command",Tap(code:room.code,command:MemoryCommand(matchNumber:1,action:"memory-tap",level:1,attempt:1,tile:tile)))}
+      if i==0 {XCTAssertNil(states[0]?.memory?.reveal)}
+    }
+    try await wait{states[0]?.memory?.reveal != nil && states[1]?.memory?.reveal != nil}
+    let reveal=try XCTUnwrap(states[0]?.memory?.reveal),reviewStart=try XCTUnwrap(reveal.startsAt)
+    XCTAssertEqual(reveal.nextAt-reviewStart,5000)
+    XCTAssertEqual(states[0]?.memory?.players.first{$0.playerId == b.id}?.phase,"cleared")
+    XCTAssertEqual(states[1]?.memory?.reveal?.startsAt,reviewStart)
+    XCTAssertGreaterThan(reviewStart-Date().timeIntervalSince1970*1000,500)
+    try await wait{states.allSatisfy{$0?.memory?.players.first?.level == 2}}
+    XCTAssertEqual(states[0]?.memory?.players.map(\.startsAt),states[1]?.memory?.players.map(\.startsAt))
+    for i in 0..<2 {XCTAssertEqual(states[i]?.memory?.players.first{$0.playerId == ids[i]}?.lives,3)}
+  }
+  private struct NumberEnvelope:Encodable {let code:String;let command:NumberMemoryCommand}
   private struct Command: Encodable {
     let code: String
     let command: Body
     struct Body: Encodable {
       let action: String
+      var matchNumber: Int? = 1
       var ready: Bool? = nil
       var round: Int? = nil
       var answer: Int? = nil

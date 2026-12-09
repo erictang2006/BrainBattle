@@ -2,8 +2,20 @@ import Foundation
 import Observation
 
 enum AppRoute: Hashable {
+  case gameModes(BattleGame)
+  case selectedLiveMenu(String)
+  case chooseGame(PlayIntent)
+  case history
+  case oddOneOut
+  case mixedLiveMenu
+  case oddLiveMenu
+  case reactionTime
+  case reactionLiveMenu
+  case numberMemory
+  case numberLiveMenu
   case visualMemory
   case memoryLiveMenu
+  case joinRoom
   case liveMenu
   case liveRoom(String)
   case match(String)
@@ -18,6 +30,10 @@ enum AppRoute: Hashable {
   }
   private let dismissalPreferences: UserDefaults
   private(set) var dismissedBattleIDs: Set<String> = []
+  var resumableRoom: LiveSnapshot?
+  var selectedTab: BrainBattleTab = .home
+  var extraActivities: [BattleActivity] = []
+  var gameActivityIssue: String?
   var recent: [RecentMatch] = []
   var homeHistory = HomeHistory.empty
   var homeRefreshing = false
@@ -44,6 +60,23 @@ enum AppRoute: Hashable {
   }
   private var activeLiveKey: String {
     "activeLive.\(configuration.apiURL.absoluteString).\(profile?.id ?? "")"
+  }
+  var savedFriendsRoomKey: String {
+    "liveRoom.\(configuration.apiURL.absoluteString).\(profile?.id ?? "")"
+  }
+  func rememberRoom(_ room: LiveSnapshot) {
+    UserDefaults.standard.set(room.code,forKey:savedFriendsRoomKey)
+    resumableRoom = ["lobby","running"].contains(room.status) && room.mode != "solo"
+      && room.players.contains(where:{$0.id == profile?.id && !$0.forfeited}) ? room : nil
+  }
+  func refreshActiveRoom() async {
+    guard let code = UserDefaults.standard.string(forKey:savedFriendsRoomKey),LiveRoomCode.parse(code) != nil else {resumableRoom=nil;return}
+    do { rememberRoom(try await APIClient(baseURL:configuration.apiURL).liveRoom(code:code)) }
+    catch {
+      if let issue=error as? APIError,[403,404,410].contains(issue.status) {
+        resumableRoom=nil;UserDefaults.standard.removeObject(forKey:savedFriendsRoomKey)
+      }
+    }
   }
   private var lastMatchKey: String { "lastMatch.\(configuration.apiURL.absoluteString)" }
   private var onboardingKey: String { "onboarded.\(configuration.apiURL.absoluteString)" }
@@ -98,10 +131,6 @@ enum AppRoute: Hashable {
           LiveRoomCode.parse(code) != nil
         {
           path = [.liveRoom(code)]
-        } else if let id = UserDefaults.standard.string(forKey: lastMatchKey),
-          UUID(uuidString: id) != nil
-        {
-          path = [.match(id)]
         }
       }
     } catch { self.error = error.localizedDescription }
@@ -163,6 +192,7 @@ enum AppRoute: Hashable {
       homeHistoryIssue = "Your battles couldn’t be refreshed. Pull down to try again."
       self.error = error.localizedDescription
     }
+    await refreshGameActivity()
   }
   func rematch(id: String) async {
     guard !busy else { return }
@@ -212,6 +242,8 @@ enum AppRoute: Hashable {
       }
       path = []
       profile = nil
+      extraActivities = []
+      gameActivityIssue = nil
       recent = []
       homeHistory = .empty
       homeHistoryIssue = nil

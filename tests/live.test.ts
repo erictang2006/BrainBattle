@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { openDatabase, liveRooms } from '@brain/db';
 import { getGame } from '@brain/games';
+import type { LiveSnapshot } from '@brain/shared';
 import { GameService } from '../apps/api/src/service.js';
 import { LiveService } from '../apps/api/src/live-service.js';
 import { createApp } from '../apps/api/src/app.js';
@@ -231,7 +232,7 @@ it('authenticates native Socket.IO polling, rejects outsiders/forged events, and
     await app.close();
   }
 });
-it('plays five rounds with server intermissions, wins-based standings and one shared rematch', async () => {
+it('plays five rounds with server intermissions, cumulative standings and one shared rematch', async () => {
   const room = await service.create(a, { rulesVersion: 2 });
   await service.join(room.code, b);
   await service.watch(room.code, a, 'a');
@@ -292,6 +293,51 @@ it('plays five rounds with server intermissions, wins-based standings and one sh
   expect(rematch.status).toBe('lobby');
   expect((await service.view(room.code, a)).standings).toEqual(state.standings);
 });
+for (const mode of ['duel', 'party'] as const) {
+  it(`ranks ${mode} by cumulative score even when a different player wins more rounds`, async () => {
+    const ids = mode === 'party' ? [a, b, c] : [a, b];
+    const room = await service.create(a, { mode, capacity: ids.length });
+    for (const id of ids) {
+      if (id !== a) await service.join(room.code, id);
+      await service.watch(room.code, id, id);
+      await service.command(room.code, id, { action: 'ready', ready: true });
+    }
+    let state = await service.command(room.code, a, { action: 'start' });
+    let priorTotal = 0;
+    for (let round = 1; round <= 5; round++) {
+      const answer = state.round!.puzzle!.cubes.length;
+      const displayUntil = state.round!.displayUntil;
+      for (const [index, id] of ids.entries()) {
+        now = displayUntil + [100, 1000, 3000][index];
+        state = await service.command(room.code, id, {
+          action: 'submit',
+          round,
+          answer: id === a && round === 5 ? 0 : answer,
+          submissionId: randomUUID(),
+        });
+        if (index === 0) {
+          expect(state.round!.results).toBeUndefined();
+          expect(state.standings.find((p) => p.playerId === a)!.totalScore).toBe(priorTotal);
+        }
+      }
+      priorTotal = state.standings.find((p) => p.playerId === a)!.totalScore;
+      if (round < 5) {
+        now = state.nextAt!;
+        state = await service.view(room.code, a);
+      }
+    }
+    const first = state.standings.find((p) => p.playerId === a)!;
+    const overall = state.standings.find((p) => p.playerId === b)!;
+    expect(first.roundWins).toBe(4);
+    expect(overall.roundWins).toBe(1);
+    if (mode === 'party') expect(first.points).toBeGreaterThan(overall.points);
+    expect(overall.totalScore).toBeGreaterThan(first.totalScore);
+    expect(overall.rank).toBe(1);
+    expect(first.rank).toBeGreaterThan(1);
+    const restored = await new LiveService(database.db, () => now).view(room.code, b);
+    expect(restored.standings).toEqual(state.standings);
+  });
+}
 it('scores five eight-player rounds with tied placements, forfeits and a shared party rematch', async () => {
   const profiles = new GameService(database.db, 'http://localhost:3000', () => now);
   const ids = [a, b, c, ...Array.from({ length: 5 }, () => randomUUID())];
@@ -530,4 +576,47 @@ it('bounds repeated collisions and reports expired rooms without changing existi
   now = room.expiresAt;
   await expect(rooms.join(room.code, b)).rejects.toMatchObject({ statusCode: 410 });
   expect((await rooms.view(room.code, a)).status).toBe('closed');
+});
+it('lets connected players continue an untimed match after reconnect grace without changing prior scores', async () => {
+  const room = await service.create(a, { roundCount: 1 });
+  for (const id of [a, b]) {
+    if (id === b) await service.join(room.code, id);
+    await service.watch(room.code, id, id);
+    await service.command(room.code, id, { action: 'ready', ready: true });
+  }
+  let state = await service.command(room.code, a, { action: 'start' });
+  await service.disconnect(b);
+  await expect(service.command(room.code, a, { action: 'continue' })).rejects.toThrow('30 seconds');
+  now = state.round!.displayUntil + 100;
+  state = await service.command(room.code, a, {
+    action: 'submit',
+    round: 1,
+    answer: state.round!.puzzle!.cubes.length,
+    submissionId: randomUUID(),
+  });
+  now += 30_000;
+  const notifications: LiveSnapshot[] = [];
+  service.onChanged = (state) => notifications.push(state);
+  await service.tick();
+  expect(notifications.at(-1)?.canContinueWithoutOffline).toBe(true);
+  state = await service.command(room.code, a, { action: 'continue' });
+  expect(state.status).toBe('completed');
+  expect(state.round!.results!.find((r) => r.playerId === b)!.forfeited).toBe(true);
+  expect(state.standings.find((s) => s.playerId === a)!.rank).toBe(1);
+  expect((await service.watch(room.code, b, 'back')).standings).toEqual(state.standings);
+});
+it('rechecks presence under the room lock before continuing, so a returned friend is protected', async () => {
+  const room = await service.create(a, { roundCount: 1 });
+  for (const id of [a, b]) {
+    if (id === b) await service.join(room.code, id);
+    await service.watch(room.code, id, id);
+    await service.command(room.code, id, { action: 'ready', ready: true });
+  }
+  await service.command(room.code, a, { action: 'start' });
+  await service.disconnect(b);
+  now += 30_001;
+  expect((await service.view(room.code, a)).canContinueWithoutOffline).toBe(true);
+  await service.watch(room.code, b, 'returned');
+  await expect(service.command(room.code, a, { action: 'continue' })).rejects.toThrow('30 seconds');
+  expect((await service.view(room.code, a)).players.every((p) => !p.forfeited)).toBe(true);
 });

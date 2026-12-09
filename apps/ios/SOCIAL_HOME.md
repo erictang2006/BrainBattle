@@ -1,6 +1,6 @@
-# Social Rivalry home — implementation notes
+# Social Rivalry home — historical implementation notes
 
-Implemented November 9, 2026, as a redesign of the existing SwiftUI app.
+Implemented November 9, 2026. This records the earlier Home layout. Current Home/navigation and verification are documented in [multiplayer polish](MULTIPLAYER_POLISH.md): Play with Friends, Join with Code and Practice Solo, with Match History in Profile. The earlier rivalry/recent-battle sections below are implementation history.
 
 ## What changed
 

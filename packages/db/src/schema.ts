@@ -12,6 +12,7 @@ import {
 export const profiles = pgTable('profiles', {
   id: uuid('id').primaryKey(),
   name: text('name').notNull(),
+  avatarId: text('avatar_id').notNull().default('fox'),
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
 });
 export const matches = pgTable('matches', {

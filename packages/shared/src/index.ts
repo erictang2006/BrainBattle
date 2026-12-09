@@ -5,8 +5,29 @@ export const DEFAULT_ROUNDS = 5;
 // Released v1 timing. New versions resolve timing from their registered rules.
 export const DISPLAY_MS = 8000;
 export const ANSWER_MS = 12000;
+export const avatarIds = [
+  'fox',
+  'panda',
+  'cat',
+  'penguin',
+  'frog',
+  'bear',
+  'bunny',
+  'owl',
+  'star',
+  'bolt',
+  'planet',
+  'crown',
+  'moon',
+  'sun',
+  'flame',
+  'mountain',
+  'leaf',
+  'controller',
+] as const;
 export const profileInput = z
   .object({
+    avatarId: z.enum(avatarIds).optional(),
     name: z
       .string()
       .trim()
@@ -29,7 +50,7 @@ export const matchIdInput = z.uuid();
 export const inviteInput = z.string().regex(/^[a-f0-9]{48}$/);
 export const roundInput = z.coerce.number().int().min(1).max(10);
 export type Cube = { x: number; y: number; z: number };
-export type Puzzle = { cubes: Cube[]; gridSize?: number };
+export type Puzzle = { cubes: Cube[]; gridSize?: number; columnSpacing?: number };
 export type RoundRules = {
   difficulty: 'classic' | 'easy' | 'medium' | 'hard';
   displayMs: number;
@@ -38,7 +59,7 @@ export type RoundRules = {
   feedbackMs: number;
   gridSize?: number;
 };
-export type Profile = { id: string; name: string };
+export type Profile = { id: string; name: string; avatarId?: string };
 export type AttemptView = { score: number; correct: boolean; timedOut: boolean };
 export type AnswerReveal = {
   puzzle: Puzzle;
@@ -98,3 +119,8 @@ export interface ServerToClientEvents {
 }
 export type * from './live.js';
 export * from './visual-memory.js';
+
+export * from './number-memory.js';
+
+export * from './reaction-time.js';
+export * from './odd-one-out.js';

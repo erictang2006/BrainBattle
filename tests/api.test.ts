@@ -219,7 +219,7 @@ describe('authoritative asynchronous challenge', () => {
       (await request(a.cookie, 'PATCH', '/api/profile', { name: 'Cube Captain' })).json().name,
     ).toBe('Cube Captain');
     const again = await request(a.cookie, 'POST', '/api/session');
-    expect(again.json()).toEqual({ id: a.profile.id, name: 'Cube Captain' });
+    expect(again.json()).toEqual({ id: a.profile.id, name: 'Cube Captain', avatarId: 'fox' });
     expect(
       (
         await request(a.cookie, 'POST', '/api/matches', {

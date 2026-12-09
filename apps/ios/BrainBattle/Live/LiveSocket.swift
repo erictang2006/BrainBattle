@@ -72,7 +72,10 @@ enum SocketIOWire {
     let watchdog = Task { [weak self] in
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(5))
-        if let self, ProcessInfo.processInfo.systemUptime - self.lastPacket > 50 {
+        guard !Task.isCancelled else { return }
+        if let self, self.task === socket,
+          ProcessInfo.processInfo.systemUptime - self.lastPacket > 50
+        {
           self.close()
           return
         }
@@ -81,6 +84,7 @@ enum SocketIOWire {
     defer { watchdog.cancel() }
     while !Task.isCancelled {
       let message = try await socket.receive()
+      guard task === socket, !Task.isCancelled else { return }
       lastPacket = ProcessInfo.processInfo.systemUptime
       guard case .string(let text) = message else { continue }
       switch try SocketIOWire.decode(text) {

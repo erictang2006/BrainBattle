@@ -49,7 +49,7 @@ it('creates and restores a signed native guest without using web cookies', async
     headers: headers(guest.token),
     payload: { name: 'Native Brain' },
   });
-  expect(renamed.json()).toEqual({ id: guest.profile.id, name: 'Native Brain' });
+  expect(renamed.json()).toEqual({ id: guest.profile.id, name: 'Native Brain', avatarId: 'fox' });
 });
 it('rejects tampered, expired, malformed and wrong-transport credentials', async () => {
   const guest = await native();

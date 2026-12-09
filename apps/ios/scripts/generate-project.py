@@ -3,17 +3,30 @@
 import hashlib
 from pathlib import Path
 import json
+import subprocess
 
 root = Path(__file__).resolve().parents[1]
 project = root / "BrainBattle.xcodeproj"
 project.mkdir(exist_ok=True)
+preserved_settings = {}
+existing_project = project / "project.pbxproj"
+if existing_project.exists():
+    existing = json.loads(subprocess.check_output(["plutil", "-convert", "json", "-o", "-", str(existing_project)]))
+    for ident, obj in existing["objects"].items():
+        if obj.get("isa") == "XCBuildConfiguration":
+            preserved_settings[ident] = obj.get("buildSettings", {})
 objects = {}
 def uid(name): return hashlib.sha1(name.encode()).hexdigest()[:24].upper()
 def quote(value): return json.dumps(str(value))
 def add(name, value):
     objects[uid(name)] = value
     return uid(name)
-def settings(values): return "{ " + " ".join(f"{k} = {quote(v)};" for k, v in values.items()) + " }"
+def settings(values):
+    normalized = {key.strip('"'): value for key, value in values.items()}
+    def value_text(value):
+        if isinstance(value, list): return refs([value_text(item) for item in value])
+        return quote(value)
+    return "{ " + " ".join(f"{quote(key)} = {value_text(value)};" for key, value in normalized.items()) + " }"
 def refs(values): return "(" + ", ".join(values) + ")"
 
 targets = ["BrainBattle", "BrainBattleTests", "BrainBattleUITests"]
@@ -59,6 +72,7 @@ for target in targets:
         elif target == "BrainBattleTests":
             s.update({"TEST_HOST": "$(BUILT_PRODUCTS_DIR)/BrainBattle.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/BrainBattle", "BUNDLE_LOADER": "$(TEST_HOST)", "LD_RUNPATH_SEARCH_PATHS": "$(inherited) @executable_path/Frameworks @loader_path/Frameworks"})
         else: s.update({"TEST_TARGET_NAME": "BrainBattle"})
+        s.update(preserved_settings.get(uid(f"config:{target}:{config}"), {}))
         config_file = add("configfile:" + config, f'{{ isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Configuration/{config}.xcconfig"; sourceTree = SOURCE_ROOT; }}')
         configurations.append(add(f"config:{target}:{config}", f"{{ isa = XCBuildConfiguration; baseConfigurationReference = {config_file}; buildSettings = {settings(s)}; name = {config}; }}"))
     config_list = add("configs:" + target, f"{{ isa = XCConfigurationList; buildConfigurations = {refs(configurations)}; defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}")
@@ -79,6 +93,7 @@ add("project", f'{{ isa = PBXProject; attributes = {{ LastUpgradeCheck = 2600; }
 schemes = project / "xcshareddata/xcschemes"
 schemes.mkdir(parents=True, exist_ok=True)
 def ref(t): return f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{uid("target:"+t)}" BuildableName="{t}.{"app" if t == "BrainBattle" else "xctest"}" BlueprintName="{t}" ReferencedContainer="container:BrainBattle.xcodeproj"/>'
+existing_scheme = (schemes / "BrainBattle.xcscheme").read_text() if (schemes / "BrainBattle.xcscheme").exists() else None
 (schemes / "BrainBattle.xcscheme").write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
 <Scheme LastUpgradeVersion="2600" version="1.7">
 <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES"><BuildActionEntries><BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">{ref("BrainBattle")}</BuildActionEntry></BuildActionEntries></BuildAction>
@@ -87,4 +102,6 @@ def ref(t): return f'<BuildableReference BuildableIdentifier="primary" Blueprint
 <ProfileAction buildConfiguration="Release" shouldUseLaunchSchemeArgsEnv="YES" savedToolIdentifier="" useCustomWorkingDirectory="NO" debugDocumentVersioning="YES"><BuildableProductRunnable runnableDebuggingMode="0">{ref("BrainBattle")}</BuildableProductRunnable></ProfileAction>
 <AnalyzeAction buildConfiguration="Debug"/><ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES"/>
 </Scheme>''')
+if existing_scheme is not None:
+    (schemes / "BrainBattle.xcscheme").write_text(existing_scheme)
 print(project)

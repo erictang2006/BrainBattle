@@ -47,7 +47,7 @@ import XCTest
       }
       let created = try await clients[0].createLiveRoom(
         mode: count == 2 ? "duel" : "party",
-        capacity: count, format: "visual-memory")
+        capacity: count, format: "visual-memory", experienceVersion: nil)
       for i in 1..<count { _ = try await clients[i].joinLiveRoom(code: created.code) }
       let sockets = (0..<count).map { _ in LiveSocket() }
       var states = [LiveSnapshot?](repeating: nil, count: count)

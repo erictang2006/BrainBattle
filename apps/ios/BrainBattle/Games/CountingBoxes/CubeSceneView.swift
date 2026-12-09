@@ -93,7 +93,7 @@ final class CubeLayerView: UIView {
     isAccessibilityElement = true
     accessibilityIdentifier = "cubeScene"
     accessibilityLabel =
-      "Three-dimensional cube stack. Count all cubes, including hidden supporting cubes."
+      "Three-dimensional cube stack. Count the visible stacks, from the ground upward."
   }
   required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
@@ -112,7 +112,7 @@ final class CubeLayerView: UIView {
     self.revealCount = revealCount
     CATransaction.begin()
     CATransaction.setDisableActions(changed || reduceMotion || !(rotated || counting))
-    CATransaction.setAnimationDuration(0.2)
+    CATransaction.setAnimationDuration(counting ? 0.08 : 0.2)
     if changed || rotated { updateFacing() }
     if changed || counting { updateReveal() }
     positionScene()
@@ -160,6 +160,7 @@ final class CubeLayerView: UIView {
     for layer in world.sublayers ?? [] { layer.removeFromSuperlayer() }
     for tile in ground.sublayers ?? [] { tile.removeFromSuperlayer() }
     cubeFaces = []
+    let spacing = CGFloat(puzzle.columnSpacing ?? 1)
     let centerX =
       puzzle.gridSize.map { CGFloat($0 - 1) / 2 }
       ?? CGFloat(puzzle.cubes.map(\.x).max() ?? 2) / 2
@@ -174,22 +175,22 @@ final class CubeLayerView: UIView {
       for x in 0..<size {
         for z in 0..<size {
           let tile = CALayer()
-          tile.bounds = CGRect(x: 0, y: 0, width: 0.98, height: 0.98)
+          tile.bounds = CGRect(x: 0, y: 0, width: min(spacing-0.02,1.3), height: min(spacing-0.02,1.3))
           tile.position = .zero
           tile.backgroundColor = UIColor(red: 0.91, green: 0.87, blue: 0.96, alpha: 0.55).cgColor
           tile.borderColor = UIColor(red: 0.67, green: 0.59, blue: 0.79, alpha: 0.32).cgColor
           tile.borderWidth = 0.012
           tile.transform = CATransform3DRotate(
             CATransform3DMakeTranslation(
-              CGFloat(x) - centerX, 0.51, CGFloat(z) - centerZ), .pi / 2, 1, 0, 0)
+              (CGFloat(x) - centerX) * spacing, 0.51, (CGFloat(z) - centerZ) * spacing), .pi / 2, 1, 0, 0)
           ground.addSublayer(tile)
         }
       }
       let transform = camera(at: 0)
       for x in [-0.5, CGFloat(size) - 0.5] {
         for z in [-0.5, CGFloat(size) - 0.5] {
-          let px = x - centerX
-          let pz = z - centerZ
+          let px = (x - centerX) * spacing
+          let pz = (z - centerZ) * spacing
           projected.append(
             CGPoint(
               x: px * transform.m11 + pz * transform.m31,
@@ -197,15 +198,16 @@ final class CubeLayerView: UIView {
         }
       }
     }
-    for angle in stride(from: -0.55, through: 0.55, by: 0.11) {
+    let angles: [Double] = puzzle.columnSpacing == nil ? Array(stride(from:-0.55,through:0.55,by:0.11)) : [0]
+    for angle in angles {
       let transform = camera(at: CGFloat(angle))
       for cube in puzzle.cubes {
         for dx in corners {
           for dy in corners {
             for dz in corners {
-              let x = CGFloat(cube.x) - centerX + dx
+              let x = (CGFloat(cube.x) - centerX) * spacing + dx
               let y = -CGFloat(cube.y) + dy
-              let z = CGFloat(cube.z) - centerZ + dz
+              let z = (CGFloat(cube.z) - centerZ) * spacing + dz
               projected.append(
                 CGPoint(
                   x: x * transform.m11 + y * transform.m21 + z * transform.m31,
@@ -224,7 +226,7 @@ final class CubeLayerView: UIView {
       illustration
       ? UIColor(red: 0.96, green: 0.61, blue: 0.31, alpha: 1)
       : UIColor(red: 0.60, green: 0.50, blue: 0.81, alpha: 1)
-    let half: CGFloat = 0.487
+    let half: CGFloat = puzzle.columnSpacing == nil ? 0.487 : 0.5
     let sides: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
       (0, 0, half, 0, 0, 0.94), (0, 0, -half, 0, .pi, 0.85),
       (-half, 0, 0, 0, -.pi / 2, 0.92), (half, 0, 0, 0, .pi / 2, 1.02),
@@ -233,7 +235,7 @@ final class CubeLayerView: UIView {
     for cube in puzzle.cubes {
       let container = CATransformLayer()
       container.transform = CATransform3DMakeTranslation(
-        CGFloat(cube.x) - centerX, -CGFloat(cube.y), CGFloat(cube.z) - centerZ)
+        (CGFloat(cube.x) - centerX) * spacing, -CGFloat(cube.y), (CGFloat(cube.z) - centerZ) * spacing)
       for (x, y, z, rotateX, rotateY, shade) in sides {
         let face = CALayer()
         face.bounds = CGRect(x: 0, y: 0, width: half * 2, height: half * 2)
@@ -315,8 +317,12 @@ struct CubeRevealPlan {
       if $0.x != $1.x { return $0.x > $1.x }
       return $0.z > $1.z
     }
-    puzzle = CubePuzzle(cubes: ordered, gridSize: reveal.puzzle.gridSize)
+    puzzle = CubePuzzle(cubes: ordered, gridSize: reveal.puzzle.gridSize, columnSpacing: reveal.puzzle.columnSpacing)
     answer = reveal.correctAnswer
+  }
+  var layers: [Int] { Array(Set(puzzle.cubes.map(\.y))).sorted() }
+  func layerPuzzle(_ layer: Int) -> CubePuzzle {
+    CubePuzzle(cubes:puzzle.cubes.filter{$0.y == layer}.map{Cube(x:$0.x,y:0,z:$0.z)},gridSize:puzzle.gridSize,columnSpacing:puzzle.columnSpacing)
   }
   func initialCount(reduceMotion: Bool) -> Int { reduceMotion ? answer : 0 }
 }
@@ -324,6 +330,7 @@ struct CubeRevealPlan {
 struct CubeAnswerRevealView: View {
   let reveal: AnswerReveal
   var animationDurationLimit: Double = 5
+  var allowsSkipping = true
   var missingAnswerText = "No answer was submitted."
   var finished: () -> Void = {}
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -341,19 +348,37 @@ struct CubeAnswerRevealView: View {
           CubeSceneView(puzzle: plan.puzzle, revealCount: counted)
           Text("\(counted)").font(.system(size: 34, weight: .heavy, design: .rounded))
             .monospacedDigit().padding(14).background(
-              .white.opacity(0.9), in: RoundedRectangle(cornerRadius: 18)
+              BattleTheme.surface.opacity(0.9), in: RoundedRectangle(cornerRadius: 18)
             )
             .padding(12).accessibilityIdentifier("revealCount")
         }.frame(height: 240)
-        Text("Including the hidden and supporting cubes.")
-          .font(.caption).foregroundStyle(BattleTheme.muted)
+        if counted > 0, !didFinish {
+          Text("Layer \(plan.puzzle.cubes[min(counted-1,plan.answer-1)].y + 1)")
+            .font(.caption.bold()).foregroundStyle(BattleTheme.muted)
+        }
+        if didFinish {
+          HStack(spacing:12) {
+            ForEach(plan.layers,id:\.self) { layer in
+              Text("Layer \(layer+1): \(plan.puzzle.cubes.filter{$0.y == layer}.count)")
+                .font(.caption.bold())
+            }
+          }.accessibilityIdentifier("cubeLayerCounts")
+          DisclosureGroup("See each layer") {
+            ForEach(plan.layers,id:\.self) { layer in
+              VStack(alignment:.leading,spacing:5) {
+                Text(layer == 0 ? "Ground layer" : "Layer \(layer+1) · supported by the layer below").font(.caption.bold())
+                CubeSceneView(puzzle:plan.layerPuzzle(layer)).frame(height:150)
+              }
+            }
+          }.font(.subheadline).accessibilityIdentifier("cubeLayerDetails")
+        }
         if didFinish {
           Text("Correct answer: \(reveal.correctAnswer)")
             .font(.system(.title2, design: .rounded, weight: .bold)).accessibilityIdentifier(
               "correctAnswer")
           Text(reveal.submittedAnswer.map { "Your answer: \($0)" } ?? missingAnswerText)
             .font(.subheadline).foregroundStyle(BattleTheme.muted)
-        } else {
+        } else if allowsSkipping {
           Button("Skip reveal") { finish(plan) }.frame(minHeight: 44)
             .accessibilityIdentifier("skipReveal")
         }
@@ -373,6 +398,10 @@ struct CubeAnswerRevealView: View {
         return
       }
       while counted < plan.answer && !Task.isCancelled {
+        if !allowsSkipping && scenePhase != .active {
+          try? await Task.sleep(for:.milliseconds(100))
+          continue
+        }
         let interval = min(plan.interval, max(0, animationDurationLimit) / Double(plan.answer))
         do { try await Task.sleep(for: .seconds(interval)) } catch { return }
         guard !Task.isCancelled, !didFinish else { return }
@@ -381,7 +410,7 @@ struct CubeAnswerRevealView: View {
       if !Task.isCancelled { finish(plan) }
     }
     .onChange(of: reduceMotion) { _, reduced in if reduced, let plan { finish(plan) } }
-    .onChange(of: scenePhase) { _, phase in if phase != .active, let plan { finish(plan) } }
+    .onChange(of: scenePhase) { _, phase in if allowsSkipping, phase != .active, let plan { finish(plan) } }
   }
   private func finish(_ plan: CubeRevealPlan) {
     counted = plan.answer

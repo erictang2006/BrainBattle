@@ -2,9 +2,9 @@
 
 Native SwiftUI + Core Animation 3D client for the existing Fastify application. Minimum deployment target: **iOS 18**. No WebView, JavaScript runtime, third-party iOS package, or duplicated game engine is required.
 
-The native home now uses a Social Rivalry layout with recent head-to-head results, actual pending turns, and Home/Games/Friends/Profile navigation. See [SOCIAL_HOME.md](SOCIAL_HOME.md) for implementation details and the limits of the current recent-match API.
+Home has Play with Friends, a small Join with Code action, Practice Solo, and Return to Room for validated active memberships. Profile → Match History retains saved results. Games stays game-first; Home/Games/Friends/Profile navigation remains. New async creation is hidden; historical records and APIs are preserved. See [current multiplayer behavior and verification](MULTIPLAYER_POLISH.md).
 
-New matches use [Counting Boxes v2](COUNTING_BOXES_V2.md): sparse stationary 5×5 arrangements, 3–16 cubes, fast per-round timing, and shared Quick Count/Type Answer controls. Stored v1 matches retain their original timing and scores. The earlier [gameplay polish](GAMEPLAY_POLISH.md) remains documented as implementation history.
+New native standalone play uses [progressive Counting Boxes survival](../../docs/minigames/COUNTING_BOXES.md), [shared Number Memory elimination](../../docs/minigames/NUMBER_MEMORY.md) and [synchronized Reaction Time](../../docs/games/reaction-time.md). Games is game-first; Home remains mode-first. Experience-v5 Friends rooms support 2–8 players without a mode selector, host game selection using the Games cards, Counting Boxes survivor Ready, fixed Visual Memory reviews and same-code rematches. Older clients receive an update message when joining v5 rooms. Old matches retain saved rules. The following v2 description is historical: [Counting Boxes v2](COUNTING_BOXES_V2.md): sparse stationary 5×5 arrangements, 3–16 cubes, fast per-round timing, and shared Quick Count/Type Answer controls. Stored v1 matches retain their original timing and scores. The earlier [gameplay polish](GAMEPLAY_POLISH.md) remains documented as implementation history.
 
 ## Distribute to friends
 
@@ -24,7 +24,13 @@ The repository inspection found these components usable without rewriting them:
 | Socket.IO                 | Authenticated native live rooms and existing web notifications; async native matches use foreground HTTP polling                 |
 | `apps/web`                | Preserved. Native and web players can challenge each other using the same links and rules                               |
 
-Visual Memory is playable from Games in Solo, live 1v1, and Party Mode. It has three hearts, independent level progression, fair shared patterns, persistent results/personal bests, and native rematches. See [VISUAL_MEMORY.md](VISUAL_MEMORY.md) for rules, verification, Simulator instructions, and API deployment requirements.
+Odd One Out is playable from Solo Practice and live 1v1/Party rooms, with three-heart Solo progression, synchronized five-round battles, speed scoring, results, personal bests/history and rematches. See the [Odd One Out guide](../../docs/minigames/ODD_ONE_OUT.md) for rules and local tests. The updated API is required; no database migration is needed.
+
+Reaction Time is playable from Games in Solo, live 1v1, and Party Mode. It includes five scored attempts, random 2–6 second waits, monotonic native timing, false-start penalties, average/fastest results, personal bests/history, and rematches. See the [Reaction Time guide](../../docs/games/reaction-time.md).
+
+Number Memory is playable from Games in Solo, live 1v1, and Party Mode. It uses digits + 1 second to memorize, one-mistake elimination, private shared live sequences, completed-level rankings, personal bests/history, and rematches. See [NUMBER_MEMORY.md](NUMBER_MEMORY.md) for rules, local Simulator testing, and deployment requirements.
+
+Visual Memory is playable from Games in Solo, live 1v1, and Party Mode. It has three hearts, coordinated multiplayer levels, shared patterns, distinct-tile mistakes, persistent results/personal bests, and native rematches. New play has no manual heart retry. See [VISUAL_MEMORY.md](VISUAL_MEMORY.md) for rules, verification, Simulator instructions, and API deployment requirements.
 
 Native source organization:
 
@@ -56,9 +62,9 @@ The cube surface uses native Core Animation `CATransformLayer` containers with s
    The API should listen on port 4000. A server started before these changes must reload the added `/api/native/session` endpoint.
 
 2. Open `apps/ios/BrainBattle.xcodeproj` in Xcode. Select the **BrainBattle** shared scheme and an iPhone Simulator. Build and run.
-3. Enter a guest name. Choose **Challenge a friend** or **Solo practice**. Both clients use server-provided versioned timing: v2 progresses through 3/6, 2.5/6, and 2/5-second observation/answer windows. Saved v1 matches remain at 8/12 seconds.
-4. Share the challenge from the toolbar or results card using the native iOS share sheet. Native sharing sends the secure invitation token as a challenge code plus in-app instructions; it never opens the legacy website URL.
-5. To accept another player's challenge before public universal links are configured, use **Have a challenge code?** on the home screen and paste the code or native message. `brainbattle://invite/<48-character-token>` links are also handled. A separate web private window provides a second guest for local testing.
+3. Enter a guest name. Home carries your chosen mode into game selection; Games lets you choose the game first. New standalone Counting Boxes runs use progressive levels; async challenges and saved rooms retain their versioned rules. For shared elimination, synchronized reaction attempts and a two-Simulator checklist, see [multiplayer notes](MULTIPLAYER_POLISH.md).
+4. On one app select Play with Friends → Create Room. In the lobby choose a game, then Copy Code (six characters only) or Share Invite (short native message).
+5. Run a second Simulator without erasing either. Use Home → Join with Code, enter/paste the code, ready both players, then Start as host. Counting Boxes waits for survivor Ready (Solo Next Level); other games advance automatically; final results wait for an explicit action. Play Again keeps the same code, while guests retain their final screen until Return to Room. See [the full two-Simulator checklist](MULTIPLAYER_POLISH.md#local-two-simulator-check).
 
 Debug builds default to API `http://localhost:4000` and web `http://localhost:3000`. Development server settings are available from the profile sheet and the connection-error screen. Each API origin has its own Keychain credential and navigation preferences.
 
@@ -143,6 +149,15 @@ Apple references: [Core Animation 3D layers](https://developer.apple.com/documen
 
 ## Native live multiplayer
 
+The [multiplayer polish guide](MULTIPLAYER_POLISH.md) documents Mixed Battle, simplified readiness, synchronized game transitions, equally weighted scoring, recovery and isolated two/eight-player tests. The new server format needs a Render update and the native screens need a new TestFlight build; neither was deployed automatically.
+
 **Play Live** now offers 1v1 and 3–8-player Party Mode. Create a private five-round Counting Boxes room, share its code or native invitation, ready up, and let the host start. Results, tied rankings, reconnect recovery and shared rematches use the existing Fastify server. No new environment variables or external packages are required. The existing API owner applies the additive migration on its normal restart; never start a second process against its PGlite directory.
 
 Architecture, scoring policies, test commands and current limits: [LIVE_MULTIPLAYER.md](LIVE_MULTIPLAYER.md).
+
+
+## UI refresh
+
+The app now uses three mode-first Home actions, shared game selection, simplified room setup, adaptive pastel styling, unified results and shared history. See [UI_REDESIGN.md](UI_REDESIGN.md) for supported flows, existing API limitations, isolated Simulator tests and validation notes.
+
+For future mini-game development, start with [NEW_GAME_UI_GUIDE.md](NEW_GAME_UI_GUIDE.md): backend startup, UI conventions, shared components and the complete integration checklist.

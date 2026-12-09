@@ -2,7 +2,8 @@ import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import { createClient } from '@supabase/supabase-js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
 import { Server } from 'socket.io';
 import { z } from 'zod';
 import { type Database } from '@brain/db';
@@ -38,38 +39,168 @@ type Session = {
   transport?: 'native';
   expiresAt?: number;
 };
-export async function createApp(options: Options) {
+const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+
+function isPublicSupabaseKey(key: string) {
+  if (key.startsWith('sb_publishable_')) return true;
+  try {
+    const [header, payload, signature, extra] = key.split('.');
+    return Boolean(
+      header && payload && signature && !extra &&
+      JSON.parse(Buffer.from(payload, 'base64url').toString()).role === 'anon',
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isHttpsOrigin(value: string) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.origin === value;
+  } catch {
+    return false;
+  }
+}
+
+// Bounded, process-local budgets. Never trust caller-supplied forwarding headers here.
+function minuteBudget(now = Date.now) {
+  const maxKeys = 20_000;
+  const counts = new Map<string, number>();
+  let minute = -1;
+  return (key: string, limit: number) => {
+    const current = Math.floor(now() / 60_000);
+    if (current !== minute) {
+      counts.clear();
+      minute = current;
+    }
+    if (!counts.has(key) && counts.size >= maxKeys) return false;
+    const count = counts.get(key) ?? 0;
+    if (count >= limit) return false;
+    counts.set(key, count + 1);
+    return true;
+  };
+}
+
+export function validateAppConfiguration(options: Omit<Options, 'db'>) {
   if (options.secret.length < 32)
     throw new Error('SESSION_SECRET must contain at least 32 characters.');
   if (!!options.supabaseUrl !== !!options.supabaseKey)
     throw new Error('Configure both SUPABASE_URL and SUPABASE_ANON_KEY.');
+  if (options.supabaseKey && !isPublicSupabaseKey(options.supabaseKey))
+    throw new Error('SUPABASE_ANON_KEY must be a publishable or legacy anon key.');
   if (
     options.production &&
-    (!options.supabaseUrl || options.secret.startsWith('local-development'))
+    (!options.supabaseUrl || !isHttpsOrigin(options.supabaseUrl) ||
+      !isHttpsOrigin(options.origin) || options.secret.startsWith('local-development') ||
+      process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0')
   )
-    throw new Error('Production requires Supabase Auth and a unique SESSION_SECRET.');
-  const app = Fastify({ logger: options.logger ?? false, bodyLimit: 8192 });
+    throw new Error('Production requires verified HTTPS origins, Supabase Auth and a unique SESSION_SECRET.');
+}
+
+export async function createApp(options: Options) {
+  validateAppConfiguration(options);
+  const app = Fastify({
+    logger: options.logger ? { serializers: { req: (req) => ({ method: req.method }) } } : false,
+    bodyLimit: 8192,
+    requestTimeout: 15_000,
+  });
+  app.server.headersTimeout = 10_000;
   const service = new GameService(options.db, options.origin, options.now);
   const live = new LiveService(options.db, options.now);
   await app.register(cookie, { secret: options.secret });
   await app.register(rateLimit, { max: 180, timeWindow: '1 minute' });
+  const handshakeBudget = minuteBudget(options.now);
+  const socketEventBudget = minuteBudget(options.now);
+  const gameplayBudget = minuteBudget(options.now);
+  const admissionBudget = minuteBudget(options.now);
+  const signupBudget = minuteBudget(options.now);
+  const now = options.now ?? Date.now;
+  const limitAdmission = (id: string, action: 'create' | 'join') => {
+    if (!admissionBudget(`${action}:${id}`, action === 'create' ? 15 : 20) ||
+        (action === 'create' && !admissionBudget('create:instance', 60)))
+      throw new AppError(429, 'Too many room requests. Try again in a minute.');
+  };
+  const limitGameplay = (id: string) => {
+    if (!gameplayBudget(id, 600)) throw new AppError(429, 'Too many room events.');
+  };
   const authClient = () =>
     createClient(options.supabaseUrl!, options.supabaseKey!, {
       auth: { persistSession: false, autoRefreshToken: false },
+      global: { fetch: (input, init) => {
+        const timeout = AbortSignal.timeout(4000);
+        return fetch(input, {
+          ...init,
+          redirect: 'error',
+          signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
+        });
+      } },
     });
+  let pendingAuth = 0;
+  async function providerCall<T>(operation: () => Promise<T>): Promise<T> {
+    if (pendingAuth >= 64) throw new AppError(503, 'Guest sign-in is busy. Please retry.');
+    pendingAuth++;
+    try {
+      return await operation();
+    } finally {
+      pendingAuth--;
+    }
+  }
+  const credentialKey = (credential: string) => createHash('sha256').update(credential).digest('base64url');
+  const verifiedAccess = new Map<string, { id: string; until: number }>();
+  const accessChecks = new Map<string, Promise<string | undefined>>();
+  function providerExpiry(access: string) {
+    try {
+      const { exp } = JSON.parse(Buffer.from(access.split('.')[1], 'base64url').toString());
+      return Number.isFinite(exp) ? exp * 1000 : Infinity;
+    } catch {
+      return Infinity;
+    }
+  }
+  async function verifyAccess(access: string) {
+    const key = credentialKey(access);
+    const cached = verifiedAccess.get(key);
+    if (cached && cached.until > now()) return cached.id;
+    const pending = accessChecks.get(key);
+    if (pending) return pending;
+    const check = providerCall(async () => {
+      const { data, error } = await authClient().auth.getUser(access);
+      if (data.user) {
+        verifiedAccess.delete(key);
+        if (verifiedAccess.size >= 4096) verifiedAccess.delete(verifiedAccess.keys().next().value!);
+        verifiedAccess.set(key, { id: data.user.id, until: Math.min(now() + 5000, providerExpiry(access)) });
+        return data.user.id;
+      }
+      if (error && (!error.status || error.status >= 500 || error.status === 429))
+        throw new AppError(503, 'Guest sign-in is temporarily unavailable. Please retry.');
+    }).finally(() => accessChecks.delete(key));
+    accessChecks.set(key, check);
+    return check;
+  }
+  const refreshes = new Map<string, ReturnType<ReturnType<typeof authClient>['auth']['refreshSession']>>();
+  function refreshAccess(refresh: string) {
+    const key = credentialKey(refresh);
+    const pending = refreshes.get(key);
+    if (pending) return pending;
+    const result = providerCall(() => authClient().auth.refreshSession({ refresh_token: refresh }))
+      .finally(() => refreshes.delete(key));
+    refreshes.set(key, result);
+    return result;
+  }
   const isNative = (req: FastifyRequest) =>
     req.headers.authorization !== undefined || req.routeOptions?.url === '/api/native/session';
   const writeSession = (req: FastifyRequest, reply: FastifyReply, session: Session) => {
+    const expiresAt = (options.now ?? Date.now)() + SESSION_MS;
     if (isNative(req)) {
       const credential = {
         ...session,
         transport: 'native',
-        expiresAt: (options.now ?? Date.now)() + 30 * 24 * 60 * 60 * 1000,
+        expiresAt,
       };
       reply.header('X-Brain-Session', app.signCookie(JSON.stringify(credential)));
       return;
     }
-    reply.setCookie('bb-session', JSON.stringify(session), {
+    reply.setCookie('bb-session', JSON.stringify({ ...session, expiresAt }), {
       path: '/',
       httpOnly: true,
       secure: options.production ?? false,
@@ -88,6 +219,9 @@ export async function createApp(options: Options) {
     if (!unsigned.valid || !unsigned.value) return null;
     try {
       const session = JSON.parse(unsigned.value) as Session;
+      if (session.expiresAt !== undefined &&
+          (!Number.isFinite(session.expiresAt) || session.expiresAt <= (options.now ?? Date.now)()))
+        return null;
       if (
         native &&
         (session.transport !== 'native' ||
@@ -107,17 +241,17 @@ export async function createApp(options: Options) {
     create = false,
   ): Promise<string> {
     const session = readSession(req);
-    if (req.headers.authorization && !session)
+    if (req.headers.authorization !== undefined && !session)
       throw new AppError(401, 'Your native session is invalid or expired.');
     if (options.supabaseUrl) {
-      const supabase = authClient();
       if (session?.access) {
-        const { data } = await supabase.auth.getUser(session.access);
-        if (data.user) return data.user.id;
+        const id = await verifyAccess(session.access);
+        if (id) {
+          if (reply && session.expiresAt === undefined) writeSession(req, reply, session);
+          return id;
+        }
         if (session.refresh && reply) {
-          const { data: refreshed } = await supabase.auth.refreshSession({
-            refresh_token: session.refresh,
-          });
+          const { data: refreshed } = await refreshAccess(session.refresh);
           if (refreshed.session && refreshed.user) {
             writeSession(req, reply, {
               access: refreshed.session.access_token,
@@ -131,7 +265,16 @@ export async function createApp(options: Options) {
         throw new AppError(401, 'Could not restore your guest session. Please retry.');
       }
       if (create && reply) {
-        const { data, error } = await supabase.auth.signInAnonymously();
+        // Count only new provider users. Restoring a guest does not consume signup capacity.
+        if (!signupBudget(`peer:${req.ip}`, 12) || !signupBudget('instance', 45)) {
+          reply.header('Retry-After', String(Math.ceil((60_000 - now() % 60_000) / 1000)));
+          throw new AppError(429, 'Too many new guests. Please try again shortly.');
+        }
+        const { data, error } = await providerCall(() => authClient().auth.signInAnonymously());
+        if (error?.status === 429) {
+          reply.header('Retry-After', '60');
+          throw new AppError(429, 'Guest signup is temporarily limited. Try again later.');
+        }
         if (error || !data.user || !data.session)
           throw new AppError(
             503,
@@ -158,7 +301,7 @@ export async function createApp(options: Options) {
     reply.header('X-Content-Type-Options', 'nosniff');
     if (
       !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
-      req.headers.origin &&
+      (req.headers.origin || (options.production && req.cookies['bb-session'] && !isNative(req))) &&
       req.headers.origin !== options.origin
     )
       throw new AppError(403, 'Origin is not allowed.');
@@ -173,7 +316,7 @@ export async function createApp(options: Options) {
     if (cause.code === '23505' || cause.cause?.code === '23505')
       return reply.code(409).send({ error: 'This submission ID has already been used.' });
     const status = typeof typed.statusCode === 'number' ? typed.statusCode : 500;
-    if (status >= 500) app.log.error(error);
+    if (status >= 500) app.log.error({ status }, 'Request failed');
     return reply.code(status).send({
       error: status >= 500 ? 'The server could not complete this request.' : typed.message,
     });
@@ -182,32 +325,97 @@ export async function createApp(options: Options) {
     path: '/socket.io',
     addTrailingSlash: false,
     serveClient: false,
+    maxHttpBufferSize: 8192,
+    connectTimeout: 10_000,
     cors: { origin: options.origin, credentials: true },
-    allowRequest: (req, done) =>
-      done(null, !req.headers.origin || req.headers.origin === options.origin),
+    allowRequest: (req, done) => done(null,
+      (!req.headers.origin || req.headers.origin === options.origin) &&
+      handshakeBudget(req.socket.remoteAddress ?? 'unknown', 180)),
   });
-  const changed = (matchId: string) => io.to(matchId).emit('match:changed', { matchId });
+  const socketRequest = (request: IncomingMessage) => ({
+    cookies: app.parseCookie(request.headers.cookie ?? ''),
+    headers: { authorization: request.headers.authorization },
+    unsignCookie: app.unsignCookie,
+  }) as unknown as FastifyRequest;
+  const changed = (matchId: string) => {
+    for (const socketId of io.sockets.adapter.rooms.get(matchId) ?? []) {
+      const client = io.sockets.sockets.get(socketId);
+      if (!client) continue;
+      if (readSession(socketRequest(client.request))) client.emit('match:changed', { matchId });
+      else client.disconnect(true);
+    }
+  };
+  const socketsByPlayer = new Map<string, number>();
+  let authenticatedSockets = 0;
   io.use(async (socket, next) => {
     try {
-      const raw = socket.request.headers.cookie;
-      const cookies = app.parseCookie(raw ?? '');
-      const identity = await identify({
-        cookies,
-        headers: { authorization: socket.request.headers.authorization },
-        unsignCookie: app.unsignCookie,
-      } as unknown as FastifyRequest);
+      const identity = await identify(socketRequest(socket.request));
+      if (socket.conn.readyState !== 'open') return next(new Error('Connection closed'));
+      const count = socketsByPlayer.get(identity) ?? 0;
+      if (count >= 8 || authenticatedSockets >= 1024) return next(new Error('Too many connections'));
+      socketsByPlayer.set(identity, count + 1);
+      authenticatedSockets++;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        socket.conn.off('close', release);
+        const remaining = (socketsByPlayer.get(identity) ?? 1) - 1;
+        if (remaining) socketsByPlayer.set(identity, remaining);
+        else socketsByPlayer.delete(identity);
+        authenticatedSockets--;
+      };
+      socket.conn.once('close', release);
+      socket.once('disconnect', release);
       socket.data.playerId = identity;
       next();
     } catch {
       next(new Error('Authentication required'));
     }
   });
+  // Schedule puzzle reveals at the server boundary, with a 500ms recovery sweep.
+  // Future puzzles stay private during preparation.
+  const numberTimers = new Map<string, ReturnType<typeof setTimeout>>();
   live.onChanged = (state) => {
+    const previous = numberTimers.get(state.code);
+    if (previous) clearTimeout(previous);
+    numberTimers.delete(state.code);
+    if (state.status === 'running' && (state.numberMemory || state.odd)) {
+      const boundaries =
+        state.numberMemory?.players.flatMap((p) => {
+          if (p.phase === 'prepare') return [p.startsAt];
+          if (p.phase === 'display') return [p.displayUntil];
+          if (p.phase === 'cleared' && p.nextAt !== undefined) return [p.nextAt];
+          if (p.phase === 'recall' && p.answerDeadline !== null) return [p.answerDeadline];
+          return [];
+        }) ?? [];
+      if (state.numberMemory?.endsAt != null) boundaries.push(state.numberMemory.endsAt);
+      if (state.odd) {
+        const odd = state.odd;
+        boundaries.push(odd.nextAt ?? (odd.puzzle ? odd.deadline : odd.startsAt));
+      }
+      const next = Math.min(...boundaries);
+      if (Number.isFinite(next)) {
+        const timer = setTimeout(
+          () => {
+            numberTimers.delete(state.code);
+            void live.tickRoom(state.code).catch(() => app.log.error('Scheduled room update failed'));
+          },
+          Math.max(1, next - (options.now ?? Date.now)()),
+        );
+        timer.unref();
+        numberTimers.set(state.code, timer);
+      }
+    }
     const room = `live:${state.code}`;
     for (const socketId of io.sockets.adapter.rooms.get(room) ?? []) {
       const client = io.sockets.sockets.get(socketId);
       if (client) {
-        if (!state.players.some((p) => p.id === client.data.playerId)) void client.leave(room);
+        if (!readSession(socketRequest(client.request))) client.disconnect(true);
+        else if (!state.players.some((p) => p.id === client.data.playerId)) {
+          live.unwatch(state.code, client.data.playerId, socketId);
+          void client.leave(room);
+        }
         else client.emit('room:state', live.forPlayer(state, client.data.playerId));
       }
     }
@@ -219,8 +427,8 @@ export async function createApp(options: Options) {
     ticking = true;
     try {
       await live.tick();
-    } catch (error) {
-      app.log.error(error);
+    } catch {
+      app.log.error('Live room update failed');
     } finally {
       ticking = false;
     }
@@ -228,26 +436,47 @@ export async function createApp(options: Options) {
   ticker.unref();
   app.addHook('onClose', async () => {
     clearInterval(ticker);
+    for (const timer of numberTimers.values()) clearTimeout(timer);
+    numberTimers.clear();
   });
   io.on('connection', (socket) => {
-    let budget = 0,
-      windowAt = Date.now();
+    const request = socketRequest(socket.request);
+    const playerId: string = socket.data.playerId;
+    let pendingEvents = 0;
+    const pendingSubscriptions = new Set<string>();
+    const subscribe = async (room: string, action: () => Promise<LiveAck>) => {
+      if (pendingSubscriptions.has(room)) throw new AppError(409, 'Subscription already in progress.');
+      if (!socket.rooms.has(room) && socket.rooms.size + pendingSubscriptions.size >= 17)
+        throw new AppError(429, 'Too many active subscriptions. Reconnect to start again.');
+      pendingSubscriptions.add(room);
+      try {
+        return await action();
+      } finally {
+        pendingSubscriptions.delete(room);
+      }
+    };
+    let verifying: Promise<string> | undefined;
+    const verify = async () => {
+      verifying ??= identify(request).finally(() => { verifying = undefined; });
+      if (await verifying !== playerId) throw new AppError(401, 'Authentication required.');
+    };
+    const revalidate = setInterval(() => {
+      void verify().catch(() => socket.disconnect(true));
+    }, 30_000);
+    revalidate.unref();
     const handle = async (
       ack: ((result: LiveAck) => void) | undefined,
       action: () => Promise<LiveAck>,
     ) => {
+      if (pendingEvents >= 16) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Too many pending events.', status: 429 });
+        return;
+      }
+      pendingEvents++;
       try {
-        if (Date.now() - windowAt > 60_000) {
-          budget = 0;
-          windowAt = Date.now();
-        }
-        if (++budget > 600) throw new AppError(429, 'Too many room events.');
-        // Revalidate credentials on every privileged event, not just the handshake.
-        await identify({
-          cookies: app.parseCookie(socket.request.headers.cookie ?? ''),
-          headers: { authorization: socket.request.headers.authorization },
-          unsignCookie: app.unsignCookie,
-        } as unknown as FastifyRequest);
+        if (!socketEventBudget(playerId, 600)) throw new AppError(429, 'Too many room events.');
+        await verify();
+        if (!socket.connected) return;
         const result = await action();
         if (typeof ack === 'function') ack(result);
       } catch (error) {
@@ -268,6 +497,8 @@ export async function createApp(options: Options) {
                   ? 400
                   : 500,
           });
+      } finally {
+        pendingEvents--;
       }
     };
     socket.on(
@@ -275,9 +506,15 @@ export async function createApp(options: Options) {
       (payload, ack) =>
         void handle(ack, async () => {
           const { code } = z.object({ code: liveCode }).strict().parse(payload);
-          const state = await live.watch(code, socket.data.playerId, socket.id);
-          await socket.join(`live:${code}`);
-          return { ok: true, state };
+          return subscribe(`live:${code}`, async () => {
+            const state = await live.watch(code, playerId, socket.id);
+            if (!socket.connected) {
+              live.unwatch(code, playerId, socket.id);
+              throw new AppError(409, 'Reconnect to watch this room.');
+            }
+            await socket.join(`live:${code}`);
+            return { ok: true, state };
+          });
         }),
     );
     socket.on(
@@ -288,7 +525,9 @@ export async function createApp(options: Options) {
             .object({ code: liveCode, command: liveCommand })
             .strict()
             .parse(payload);
-          return { ok: true, state: await live.command(code, socket.data.playerId, command) };
+          limitGameplay(playerId);
+          if (command.action === 'rematch') limitAdmission(playerId, 'create');
+          return { ok: true, state: await live.command(code, playerId, command) };
         }),
     );
     socket.on(
@@ -300,32 +539,85 @@ export async function createApp(options: Options) {
         }),
     );
     socket.on('disconnect', () => {
-      void live.disconnect(socket.id).catch((error) => app.log.error(error));
+      clearInterval(revalidate);
+      void live.disconnect(socket.id).catch(() => app.log.error('Room disconnect update failed'));
     });
-    socket.on('match:watch', async (payload, ack) => {
-      try {
-        const { matchId } = z.object({ matchId: matchIdInput }).strict().parse(payload);
-        await service.view(matchId, socket.data.playerId);
+    socket.on('match:watch', (payload, ack) => void handle(ack, async () => {
+      const { matchId } = z.object({ matchId: matchIdInput }).strict().parse(payload);
+      return subscribe(matchId, async () => {
+        await service.view(matchId, playerId);
+        if (!socket.connected) throw new AppError(409, 'Reconnect to watch this match.');
         await socket.join(matchId);
-        if (typeof ack === 'function') ack({ ok: true });
-      } catch {
-        if (typeof ack === 'function') ack({ ok: false });
-      }
-    });
+        return { ok: true };
+      });
+    }));
   });
   app.addHook('preClose', async () => {
     await new Promise<void>((resolve) => io.close(() => resolve()));
   });
+  const createRoom = async (req: FastifyRequest, reply: FastifyReply, input: Parameters<LiveService['create']>[1]) => {
+    const id = await identify(req, reply);
+    limitAdmission(id, 'create');
+    return live.create(id, input);
+  };
   app.post('/api/live/rooms', async (req, reply) => {
     const input = createLiveInput.parse(req.body ?? {});
-    return live.create(await identify(req, reply), input);
+    return createRoom(req, reply, input);
   });
-  app.post('/api/visual-memory/solo', async (req, reply) => {
+  app.get('/api/counting-boxes/history', async (req, reply) =>
+    live.boxesHistory(await identify(req, reply)),
+  );
+  app.post('/api/counting-boxes/solo', async (req, reply) => {
+    const input = z.object({ experienceVersion: z.union([z.literal(3),z.literal(4),z.literal(5)]).optional() }).strict().parse(req.body ?? {});
+    return createRoom(req, reply, {
+      format: 'counting-boxes', solo: true, experienceVersion: input.experienceVersion ?? 2,
+    });
+  });
+  app.post('/api/odd-one-out/solo', async (req, reply) => {
+    const input = z.object({experienceVersion:z.literal(4).optional()}).strict().parse(req.body ?? {});
+    return createRoom(req, reply, {
+      format: 'odd-one-out',
+      experienceVersion: input.experienceVersion,
+      solo: true,
+      capacity: 1,
+    });
+  });
+  app.get('/api/odd-one-out/history', async (req, reply) =>
+    live.oddHistory(await identify(req, reply)),
+  );
+  app.post('/api/reaction-time/solo', async (req, reply) => {
     z.object({})
       .strict()
       .parse(req.body ?? {});
-    return live.create(await identify(req, reply), {
+    return createRoom(req, reply, {
+      format: 'reaction-time',
+      solo: true,
+      capacity: 1,
+      roundCount: 1,
+    });
+  });
+  app.get('/api/reaction-time/history', async (req, reply) =>
+    live.reactionHistory(await identify(req, reply)),
+  );
+  app.post('/api/number-memory/solo', async (req, reply) => {
+    z.object({})
+      .strict()
+      .parse(req.body ?? {});
+    return createRoom(req, reply, {
+      format: 'number-memory',
+      solo: true,
+      capacity: 1,
+      roundCount: 1,
+    });
+  });
+  app.get('/api/number-memory/history', async (req, reply) =>
+    live.numberHistory(await identify(req, reply)),
+  );
+  app.post('/api/visual-memory/solo', async (req, reply) => {
+    const input = z.object({experienceVersion:z.union([z.literal(4),z.literal(5)]).optional()}).strict().parse(req.body ?? {});
+    return createRoom(req, reply, {
       format: 'visual-memory',
+      experienceVersion: input.experienceVersion,
       solo: true,
       capacity: 1,
       roundCount: 1,
@@ -337,18 +629,26 @@ export async function createApp(options: Options) {
   app.post<{ Params: { code: string } }>(
     '/api/live/rooms/:code/command',
     { config: { rateLimit: { max: 600, timeWindow: '1 minute' } } },
-    async (req, reply) =>
-      live.command(
-        liveCode.parse(req.params.code),
-        await identify(req, reply),
-        liveCommand.parse(req.body),
-      ),
+    async (req, reply) => {
+      const id = await identify(req, reply);
+      limitGameplay(id);
+      const command = liveCommand.parse(req.body);
+      if (command.action === 'rematch') limitAdmission(id, 'create');
+      return live.command(liveCode.parse(req.params.code), id, command);
+    },
   );
   app.post<{ Params: { code: string } }>('/api/live/rooms/:code/join', async (req, reply) => {
-    z.object({})
+    const input = z
+      .object({ experienceVersion: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]).optional() })
       .strict()
       .parse(req.body ?? {});
-    return live.join(liveCode.parse(req.params.code), await identify(req, reply));
+    const id = await identify(req, reply);
+    limitAdmission(id, 'join');
+    return live.join(
+      liveCode.parse(req.params.code),
+      id,
+      input.experienceVersion ?? 0,
+    );
   });
   app.get<{ Params: { code: string } }>('/api/live/rooms/:code', async (req, reply) =>
     live.view(liveCode.parse(req.params.code), await identify(req, reply)),
@@ -369,15 +669,19 @@ export async function createApp(options: Options) {
     { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
     async (req, reply) => service.profile(await identify(req, reply, true)),
   );
+  app.get('/api/profile/summary', async (req, reply) =>
+    service.profileSummary(await identify(req, reply)),
+  );
   app.patch('/api/profile', async (req, reply) => {
     const id = await identify(req, reply);
     const input = profileInput.parse(req.body);
-    return service.rename(id, input.name);
+    return service.rename(id, input.name, input.avatarId);
   });
   app.get('/api/matches', async (req, reply) => service.list(await identify(req, reply)));
   app.post('/api/matches', async (req, reply) => {
     const id = await identify(req, reply);
     const input = createMatchInput.parse(req.body);
+    limitAdmission(id, 'create');
     return service.create(id, input.mode, input.rulesVersion, input.roundCount);
   });
   app.get<{ Params: { id: string } }>('/api/matches/:id', async (req, reply) =>
@@ -410,9 +714,11 @@ export async function createApp(options: Options) {
       return result;
     },
   );
-  app.post<{ Params: { id: string } }>('/api/matches/:id/rematch', async (req, reply) =>
-    service.rematch(matchIdInput.parse(req.params.id), await identify(req, reply)),
-  );
+  app.post<{ Params: { id: string } }>('/api/matches/:id/rematch', async (req, reply) => {
+    const id = await identify(req, reply);
+    limitAdmission(id, 'create');
+    return service.rematch(matchIdInput.parse(req.params.id), id);
+  });
   app.get<{ Params: { token: string } }>('/api/invitations/:token', async (req) =>
     service.invitation(inviteInput.parse(req.params.token)),
   );

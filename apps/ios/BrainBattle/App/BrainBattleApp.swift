@@ -3,7 +3,7 @@ import SwiftUI
 @main struct BrainBattleApp: App {
   @State private var app = AppModel()
   var body: some Scene {
-    WindowGroup { RootView().environment(app).tint(BattleTheme.ink).preferredColorScheme(.light) }
+    WindowGroup { RootView().environment(app).tint(BattleTheme.ink) }
   }
 }
 
@@ -42,9 +42,21 @@ struct RootView: View {
       }
       .navigationDestination(for: AppRoute.self) { route in
         switch route {
+        case .chooseGame(let mode): GameSelectionView(mode: mode)
+        case .gameModes(let game): GameModesView(game:game)
+        case .selectedLiveMenu(let format): LiveMenuView(initialFormat:format,gameSelected:true)
+        case .history: BattleHistoryView()
+        case .oddOneOut: OddOneOutMenuView()
+        case .mixedLiveMenu: LiveMenuView(initialFormat: "mixed-battle")
+        case .oddLiveMenu: LiveMenuView(initialFormat: "odd-one-out",gameSelected:true)
+        case .reactionTime: ReactionTimeMenuView()
+        case .reactionLiveMenu: LiveMenuView(initialFormat: "reaction-time",gameSelected:true)
+        case .numberMemory: NumberMemoryMenuView()
+        case .numberLiveMenu: LiveMenuView(initialFormat: "number-memory",gameSelected:true)
         case .visualMemory: VisualMemoryMenuView()
-        case .memoryLiveMenu: LiveMenuView(initialFormat: "visual-memory")
+        case .memoryLiveMenu: LiveMenuView(initialFormat: "visual-memory",gameSelected:true)
         case .liveMenu: LiveMenuView()
+        case .joinRoom: LiveMenuView(joinOnly:true)
         case .liveRoom(let code): LiveRoomView(code: code, playerID: app.profile?.id ?? "", apiURL: app.configuration.apiURL).id(code)
         case .match(let id): MatchView(id: id, api: app.api).id(id)
         case .invitation(let token): InvitationView(token: token)

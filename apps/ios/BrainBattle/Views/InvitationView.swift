@@ -6,30 +6,30 @@ struct InvitationEntryView: View {
   @State private var link = ""
   var body: some View {
     NavigationStack {
-      VStack(alignment: .leading, spacing: 22) {
-        Eyebrow(text: "A friendly rivalry awaits")
-        Text("Your invitation to\na little competition.").font(
-          .system(.largeTitle, design: .rounded, weight: .heavy))
-        Text(
-          "Paste the challenge code your friend sent. You’ll see who invited you before accepting."
-        )
-        .foregroundStyle(BattleTheme.muted)
-        TextField("Paste challenge code", text: $link, axis: .vertical)
-          .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable)
-          .padding(18).background(.white, in: RoundedRectangle(cornerRadius: 16))
-          .accessibilityIdentifier("invitationLink")
-        if let error = app.error { ErrorNotice(message: error) }
-        Button {
-          app.error = nil
-          app.openInvitation(link)
-          if app.error == nil { dismiss() }
-        } label: {
-          Label("Preview challenge", systemImage: "arrow.right")
-        }
-        .buttonStyle(BattleButtonStyle()).disabled(link.isEmpty)
-        .accessibilityIdentifier("previewInvitation")
-        Spacer()
-      }.padding(24).background(BattleTheme.paper)
+      ScrollView {
+        VStack(alignment: .leading, spacing: 22) {
+          Text("Join a Challenge").font(
+            .system(.largeTitle, design: .rounded, weight: .heavy))
+          Text(
+            "Paste the challenge code your friend sent. You’ll see who invited you before accepting."
+          )
+          .foregroundStyle(BattleTheme.muted)
+          TextField("Paste challenge code", text: $link, axis: .vertical)
+            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable)
+            .padding(18).background(BattleTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+            .accessibilityIdentifier("invitationLink")
+          if let error = app.error { ErrorNotice(message: error) }
+          Button {
+            app.error = nil
+            app.openInvitation(link)
+            if app.error == nil { dismiss() }
+          } label: {
+            Label("Preview challenge", systemImage: "arrow.right")
+          }
+          .buttonStyle(BattleButtonStyle()).disabled(link.isEmpty)
+          .accessibilityIdentifier("previewInvitation")
+        }.padding(24)
+      }.background(BattleTheme.paper).scrollDismissesKeyboard(.interactively)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
     }.presentationDetents([.large])
   }
@@ -44,15 +44,14 @@ struct InvitationView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 24) {
-        CubeSceneView(puzzle: .illustration, illustration: true, interactive: false)
-          .frame(height: 230).accessibilityHidden(true)
-        Eyebrow(text: "A friendly challenge has arrived")
+        RivalryCubeIllustration()
+          .frame(height: 150).accessibilityHidden(true)
         Text(
-          invitation.map { "\($0.hostName) thinks you’re up for it." } ?? "A little brain battle?"
+          invitation.map { "Play against \($0.hostName)" } ?? "A friend challenged you"
         )
         .font(.system(size: 36, weight: .heavy, design: .rounded)).tracking(-1.5)
         Text(
-          "\(invitation?.rounds ?? 5) rounds. The same puzzles. Your own clock. Think you can take the top spot?"
+          "\(invitation?.rounds ?? 5) rounds. Play whenever you’re ready."
         )
         .foregroundStyle(BattleTheme.muted).lineSpacing(4)
         Label("1 vs. 1 · Counting Boxes", systemImage: "cube").font(.subheadline.weight(.semibold))
@@ -65,7 +64,7 @@ struct InvitationView: View {
               Task { await claim() }
             } label: {
               Label(
-                busy ? "Opening…" : invitation.claimed ? "Open challenge" : "Challenge accepted",
+                busy ? "Opening…" : invitation.claimed ? "Open challenge" : "Start Challenge",
                 systemImage: "arrow.right")
             }.buttonStyle(BattleButtonStyle()).disabled(busy).accessibilityIdentifier(
               "acceptInvitation")

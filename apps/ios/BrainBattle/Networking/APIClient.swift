@@ -100,6 +100,10 @@ actor APIClient: BrainAPI {
   func session() async throws -> PlayerProfile {
     try await request("native/session", method: "POST")
   }
+  func updateProfile(name: String, avatarId: String) async throws -> PlayerProfile {
+    try await request("profile", method: "PATCH", body: encode(["name": name, "avatarId": avatarId]))
+  }
+  func profileSummary() async throws -> ProfileSummary { try await request("profile/summary") }
   func rename(_ name: String) async throws -> PlayerProfile {
     try await request("profile", method: "PATCH", body: encode(["name": name]))
   }
@@ -144,10 +148,11 @@ actor APIClient: BrainAPI {
 // Live HTTP bootstrapping reuses the existing authenticated URLSession and Keychain.
 extension APIClient {
   func createLiveRoom(roundCount: Int = 5, mode: String = "duel", capacity: Int = 2,
-    format: String = "counting-boxes") async throws
+    format: String = "counting-boxes", experienceVersion:Int? = 5) async throws
     -> LiveSnapshot
   {
     struct Body: Encodable {
+      let experienceVersion:Int?
       let roundCount: Int
       let mode: String
       let capacity: Int
@@ -155,10 +160,31 @@ extension APIClient {
     }
     return try await request(
       "live/rooms", method: "POST",
-      body: encode(Body(roundCount: roundCount, mode: mode, capacity: capacity, format: format)))
+      body: encode(Body(experienceVersion:experienceVersion,roundCount: roundCount, mode: mode, capacity: capacity, format: format)))
   }
+  struct BoxesHistory: Decodable { struct Game:Decodable { let code:String;let level:Int;let completed:Bool;let updatedAt:Double;let mode:String }; let bestLevel:Int;let games:[Game] }
+  func boxesHistory() async throws -> BoxesHistory { try await request("counting-boxes/history") }
+  func createBoxesSolo() async throws -> LiveSnapshot { try await request("counting-boxes/solo", method:"POST", body:encode(["experienceVersion":5])) }
+  func createOddSolo() async throws -> LiveSnapshot {
+    try await request("odd-one-out/solo", method: "POST", body: encode(["experienceVersion":4]))
+  }
+  func oddHistory() async throws -> OddHistory { try await request("odd-one-out/history") }
+  func oddCommand(code: String, command: OddCommand) async throws -> LiveSnapshot {
+    try await request("live/rooms/\(code)/command", method: "POST", body: encode(command))
+  }
+  func createReactionSolo() async throws -> LiveSnapshot {
+    try await request("reaction-time/solo", method: "POST", body: encode([String: String]()))
+  }
+  func reactionHistory() async throws -> ReactionHistory { try await request("reaction-time/history") }
+  func reactionCommand(code: String, command: ReactionCommand) async throws -> LiveSnapshot {
+    try await request("live/rooms/\(code)/command", method: "POST", body: encode(command))
+  }
+  func createNumberSolo() async throws -> LiveSnapshot {
+    try await request("number-memory/solo", method: "POST", body: encode([String: String]()))
+  }
+  func numberHistory() async throws -> NumberMemoryHistory { try await request("number-memory/history") }
   func createMemorySolo() async throws -> LiveSnapshot {
-    try await request("visual-memory/solo", method: "POST", body: encode([String: String]()))
+    try await request("visual-memory/solo", method: "POST", body: encode(["experienceVersion":5]))
   }
   func memoryHistory() async throws -> MemoryHistory { try await request("visual-memory/history") }
   func joinLiveRoom(code: String) async throws -> LiveSnapshot {
@@ -166,7 +192,14 @@ extension APIClient {
       throw APIError(status: 400, message: "Enter a six-character room code.")
     }
     return try await request(
-      "live/rooms/\(code)/join", method: "POST", body: encode([String: String]()))
+      "live/rooms/\(code)/join", method: "POST", body: encode(["experienceVersion":5]))
+  }
+  func liveRoom(code: String) async throws -> LiveSnapshot {
+    try await request("live/rooms/\(code)")
+  }
+  func leaveRoom(_ room: LiveSnapshot) async throws {
+    struct Body: Encodable { let action = "leave"; let matchNumber: Int? }
+    let _: LiveSnapshot = try await request("live/rooms/\(room.code)/command", method:"POST",body:encode(Body(matchNumber:room.matchNumber)))
   }
   func liveCredential() throws -> String {
     guard let token = try credentials.read() else {

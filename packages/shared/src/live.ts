@@ -1,6 +1,9 @@
+import { oddSubmitInput, type OddView } from './odd-one-out.js';
 import { z } from 'zod';
 import type { Puzzle, RoundRules } from './index.js';
 import { memoryTapInput, memoryRetryInput, type MemoryView } from './visual-memory.js';
+import { numberSubmitInput, type NumberMemoryView } from './number-memory.js';
+import { reactionStartInput, reactionSubmitInput, type ReactionView } from './reaction-time.js';
 export const liveCode = z
   .string()
   .trim()
@@ -8,30 +11,49 @@ export const liveCode = z
   .regex(/^[A-HJ-NP-Z2-9]{6}$/);
 export const createLiveInput = z
   .object({
+    experienceVersion: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]).optional(),
     mode: z.enum(['duel', 'party']).default('duel'),
-    rulesVersion: z.union([z.literal(2), z.literal(3)]).default(3),
+    rulesVersion: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]).default(3),
     capacity: z.number().int().min(2).max(8).optional(),
     roundCount: z.union([z.literal(1), z.literal(5), z.literal(10)]).default(5),
-    format: z.enum(['counting-boxes', 'visual-memory']).default('counting-boxes'),
+    format: z
+      .enum([
+        'counting-boxes',
+        'visual-memory',
+        'number-memory',
+        'reaction-time',
+        'odd-one-out',
+        'mixed-battle',
+      ])
+      .default('counting-boxes'),
   })
   .strict()
   .superRefine((input, ctx) => {
+    if ((input.experienceVersion ?? 0) >= 3) return;
     const capacity = input.capacity ?? (input.mode === 'party' ? 8 : 2);
     if ((input.mode === 'duel' && capacity !== 2) || (input.mode === 'party' && capacity < 3))
       ctx.addIssue({ code: 'custom', message: '1v1 requires 2 players; parties require 3–8.' });
   });
+const matchTag = { matchNumber: z.number().int().positive().optional() };
 export const liveCommand = z.discriminatedUnion('action', [
-  memoryTapInput,
-  memoryRetryInput,
-  z.object({ action: z.literal('ready'), ready: z.boolean() }).strict(),
-  z.object({ action: z.literal('start') }).strict(),
-  z.object({ action: z.literal('leave') }).strict(),
-  z.object({ action: z.literal('rematch') }).strict(),
+  oddSubmitInput.extend(matchTag),
+  reactionStartInput.extend(matchTag),
+  reactionSubmitInput.extend(matchTag),
+  numberSubmitInput.extend(matchTag),
+  memoryTapInput.extend(matchTag),
+  memoryRetryInput.extend(matchTag),
+  z.object({ ...matchTag, action: z.literal('ready'), ready: z.boolean() }).strict(),
+  z.object({ ...matchTag, action: z.literal('start') }).strict(),
+  z.object({ ...matchTag, action: z.literal('next-ready'), level: z.number().int().min(1).max(30) }).strict(),
+  z.object({ ...matchTag, action: z.literal('select-game'), format: z.enum(['counting-boxes', 'visual-memory', 'number-memory', 'reaction-time', 'odd-one-out', 'mixed-battle']) }).strict(),
+  z.object({ ...matchTag, action: z.literal('leave') }).strict(),
+  z.object({ ...matchTag, action: z.literal('continue') }).strict(),
+  z.object({ ...matchTag, action: z.literal('rematch') }).strict(),
   z
     .object({
-      action: z.literal('submit'),
-      round: z.number().int().min(1).max(10),
-      answer: z.number().int().min(0).max(100).nullable(),
+      ...matchTag, action: z.literal('submit'),
+      round: z.number().int().min(1).max(30),
+      answer: z.number().int().min(0).max(1000).nullable(),
       submissionId: z.uuid(),
     })
     .strict(),
@@ -48,7 +70,39 @@ export type LiveResult = {
   points?: number;
 };
 export type LiveSnapshot = {
-  format?: 'counting-boxes' | 'visual-memory';
+  experienceVersion?: 2 | 3 | 4 | 5;
+  archived?: boolean;
+  matchNumber?: number;
+  survival?: {
+    level: number;
+    endsAt: number;
+    players: { playerId: string; completedLevel: number; eliminated: boolean; left: boolean }[];
+    bestLevel?: number;
+    reviewUntil?: number;
+    revealDurationMs?: number;
+    ready?: string[];
+    manualProgression?: boolean;
+    readyDeadline?: number;
+    inactive?: string[];
+  };
+  format?:
+    | 'counting-boxes'
+    | 'visual-memory'
+    | 'number-memory'
+    | 'reaction-time'
+    | 'odd-one-out'
+    | 'mixed-battle';
+  mixed?: {
+    index: number;
+    total: number;
+    game: string;
+    phase: 'prepare' | 'playing' | 'intermission' | 'completed';
+    nextAt?: number;
+    games: { game: string; results: { playerId: string; rank: number; points: number }[] }[];
+  };
+  numberMemory?: NumberMemoryView;
+  reaction?: ReactionView;
+  odd?: OddView;
   memory?: MemoryView;
   id: string;
   code: string;
@@ -61,7 +115,15 @@ export type LiveSnapshot = {
   roundCount: number;
   expiresAt: number;
   serverNow: number;
-  players: { id: string; name: string; ready: boolean; connected: boolean; forfeited: boolean }[];
+  players: {
+    avatarId?: string;
+    id: string;
+    name: string;
+    ready: boolean;
+    connected: boolean;
+    forfeited: boolean;
+  }[];
+  canContinueWithoutOffline?: boolean;
   rematchCode?: string;
   nextAt?: number;
   lineup: { number: number; gameId: string; rules: RoundRules }[];

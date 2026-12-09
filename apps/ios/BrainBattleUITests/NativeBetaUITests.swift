@@ -18,8 +18,10 @@ import XCTest
         app.buttons["onboardingContinue"].tap()
       }
       try home(app)
-      app.segmentedControls["matchRoundCount"].buttons["10 rounds"].tap()
       app.buttons["tab.games"].tap()
+      app.buttons["game.counting-boxes"].tap()
+      app.buttons["Match length · 5 rounds"].tap()
+      app.segmentedControls["matchRoundCount"].buttons["10 rounds"].tap()
       app.buttons["soloPractice"].tap()
       try require(app.buttons["startRound"].waitForExistence(timeout: 15))
       XCTAssertTrue(app.staticTexts["10"].exists)
@@ -28,11 +30,13 @@ import XCTest
       reveal(app.buttons["playLive"], app: app)
       app.buttons["playLive"].tap()
       try require(app.buttons["createLiveRoom"].waitForExistence(timeout: 10))
-      app.segmentedControls["liveRoundCount"].buttons["10 rounds"].tap()
       app.segmentedControls.buttons["Party Mode"].tap()
       app.buttons["createLiveRoom"].tap()
+      app.buttons["Match length · 5 rounds"].tap()
+      app.segmentedControls["liveRoundCount"].buttons["10 rounds"].tap()
+      app.buttons["confirmCreateLiveRoom"].tap()
       try require(app.buttons["liveReady"].waitForExistence(timeout: 15))
-      XCTAssertTrue(app.staticTexts["Round 10"].exists)
+      XCTAssertTrue(app.staticTexts["10 rounds"].exists)
     #endif
   }
   /// Uses an isolated, in-memory local API on port 4012; never the hosted beta.
@@ -53,6 +57,7 @@ import XCTest
       }
       try home(app)
       app.buttons["tab.games"].tap()
+      app.buttons["game.counting-boxes"].tap()
       try require(app.buttons["soloPractice"].waitForExistence(timeout: 10))
       app.buttons["soloPractice"].tap()
       for number in 1...5 {
@@ -183,6 +188,8 @@ import XCTest
       try home(app)
       reveal(app.buttons["createChallenge"], app: app)
       app.buttons["createChallenge"].tap()
+      app.buttons["game.counting-boxes"].tap()
+      app.buttons["soloPractice"].tap()
       let share = app.buttons["shareChallenge"]
       try require(share.waitForExistence(timeout: 20))
       reveal(share, app: app)
@@ -197,6 +204,7 @@ import XCTest
       let createLive = app.buttons["createLiveRoom"]
       try require(createLive.waitForExistence(timeout: 15))
       createLive.tap()
+      app.buttons["confirmCreateLiveRoom"].tap()
       try require(app.buttons["liveReady"].waitForExistence(timeout: 20))
       let roomCode = app.staticTexts["liveRoomCode"]
       XCTAssertEqual(roomCode.label.count, 6)
@@ -228,6 +236,7 @@ import XCTest
       }
       try home(app)
       app.buttons["tab.games"].tap()
+      app.buttons["game.counting-boxes"].tap()
       try require(app.buttons["soloPractice"].waitForExistence(timeout: 10))
       app.buttons["soloPractice"].tap()
       try await playFiveRounds(app)
@@ -255,17 +264,15 @@ import XCTest
       }
       try require(done.isEnabled)
       done.tap()
-      if number < 5 {
-        let next = app.buttons["nextRound"]
-        try require(next.waitForExistence(timeout: 20))
-        reveal(next, app: app)
-        for _ in 0..<20 {
-          if next.isEnabled { break }
-          try await Task.sleep(for: .milliseconds(100))
-        }
-        try require(next.isEnabled)
-        next.tap()
+      let next = app.buttons["nextRound"]
+      try require(next.waitForExistence(timeout: 20))
+      reveal(next, app: app)
+      for _ in 0..<20 {
+        if next.isEnabled { break }
+        try await Task.sleep(for: .milliseconds(100))
       }
+      try require(next.isEnabled)
+      next.tap()
     }
   }
   private func home(_ app: XCUIApplication) throws {

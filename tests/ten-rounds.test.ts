@@ -42,7 +42,7 @@ it('versions the 3/4/3 difficulty progression without changing five-round rules'
 it('creates, redeems, scores and rematches a ten-round native challenge through HTTP', async () => {
   const { app } = await createApp({
     db: database.db,
-    secret: 'ten-round-regression-secret-at-least-32-chars',
+    secret: randomUUID(),
     origin: 'http://localhost:3000',
     now: () => now,
   });
@@ -80,7 +80,8 @@ it('creates, redeems, scores and rematches a ten-round native challenge through 
         });
         expect(submitted.statusCode).toBe(200);
         const state = submitted.json();
-        expect(state.rounds[round - 1].reveal.correctAnswer).toBe(answer);
+        if (token === a) expect(state.rounds[round - 1].reveal).toBeUndefined();
+        else expect(state.rounds[round - 1].reveal.correctAnswer).toBe(answer);
         expect(state.yoursComplete).toBe(round === 10);
         now += 1001;
       }

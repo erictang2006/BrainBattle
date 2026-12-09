@@ -47,11 +47,21 @@ export class GameService {
         .onConflictDoNothing();
       [profile] = await this.db.select().from(profiles).where(eq(profiles.id, id));
     }
-    return { id: profile.id, name: profile.name };
+    return { id: profile.id, name: profile.name, avatarId: profile.avatarId };
   }
-  async rename(id: string, name: string) {
-    await this.db.update(profiles).set({ name }).where(eq(profiles.id, id));
+  async rename(id: string, name: string, avatarId?: string) {
+    await this.db
+      .update(profiles)
+      .set({ name, ...(avatarId ? { avatarId } : {}) })
+      .where(eq(profiles.id, id));
     return this.profile(id);
+  }
+  async profileSummary(id: string) {
+    const [result] = await this.db.select({ played: sql<number>`
+      (SELECT count(DISTINCT match_id) FROM attempts WHERE player_id = ${id} AND started_at IS NOT NULL) +
+      (SELECT count(*) FROM live_rooms WHERE state->>'status' IN ('running','completed') AND state->'players' @> ${JSON.stringify([{ id }])}::jsonb)
+    ` }).from(profiles).where(eq(profiles.id, id));
+    return { gamesPlayed: Number(result?.played ?? 0) };
   }
   async list(playerId: string) {
     const rows = await this.db
@@ -65,7 +75,7 @@ export class GameService {
         const otherId = m.hostId === playerId ? m.guestId : m.hostId;
         const [other] = otherId
           ? await this.db
-              .select({ name: profiles.name })
+              .select({ name: profiles.name, avatarId: profiles.avatarId })
               .from(profiles)
               .where(eq(profiles.id, otherId))
           : [];
@@ -286,12 +296,12 @@ export class GameService {
     const storedRounds = await tx.select().from(rounds).where(eq(rounds.matchId, match.id));
     const otherId = match.hostId === playerId ? match.guestId : match.hostId;
     const [you] = await tx
-      .select({ id: profiles.id, name: profiles.name })
+      .select({ id: profiles.id, name: profiles.name, avatarId: profiles.avatarId })
       .from(profiles)
       .where(eq(profiles.id, playerId));
     const [opponent] = otherId
       ? await tx
-          .select({ id: profiles.id, name: profiles.name })
+          .select({ id: profiles.id, name: profiles.name, avatarId: profiles.avatarId })
           .from(profiles)
           .where(eq(profiles.id, otherId))
       : [];
@@ -326,17 +336,14 @@ export class GameService {
           .where(and(eq(rounds.matchId, match.id), eq(rounds.number, number)));
         view.puzzle = getGame(match.gameId, match.rulesVersion).generate(round.seed, number).puzzle;
       }
-      if (done) {
-        view.attempt = attemptView(mine!);
-        const [storedRound] = await tx
-          .select()
-          .from(rounds)
-          .where(and(eq(rounds.matchId, match.id), eq(rounds.number, number)));
+      if (done) view.attempt = attemptView(mine!);
+      if (finalized) {
+        const storedRound = storedRounds.find((round) => round.number === number)!;
         const generated = getGame(match.gameId, match.rulesVersion).generate(
           storedRound.seed,
           number,
         );
-        // Only this authenticated player's finalized attempt may obtain its solution.
+        // A challenge uses the same puzzle for both players. Reveal once both are locked.
         view.reveal = {
           puzzle: generated.puzzle,
           correctAnswer: generated.answer,

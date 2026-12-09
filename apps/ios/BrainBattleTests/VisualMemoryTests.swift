@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 
 @testable import BrainBattle
 
@@ -76,5 +77,89 @@ final class VisualMemoryTests: XCTestCase {
     XCTAssertEqual(object["attempt"] as? Int, 2)
     XCTAssertNil(object["score"])
     XCTAssertNil(object["lives"])
+  }
+  private func fadingPlayer(phase: String = "prepare") throws -> MemoryPlayer {
+    let object: [String: Any] = [
+      "playerId":"you", "level":1, "attempt":1, "lives":3,
+      "mistakes":0, "totalMistakes":0, "score":0, "gridSize":3, "targetCount":3,
+      "phase":phase, "startsAt":1000, "fullyVisibleAt":1350, "fadeOutAt":2850,
+      "displayUntil":3100, "correct":[], "wrong":[], "highlighted":[0,3,5],
+    ]
+    return try JSONDecoder().decode(MemoryPlayer.self,from:JSONSerialization.data(withJSONObject:object))
+  }
+  func testPatternFadesSurroundTheFullMemorizationIntervalAndLockInput() throws {
+    let p = try fadingPlayer()
+    for (time,opacity) in [(999.0,0.0),(1000,0),(1175,0.5),(1350,1),(2100,1),(2850,1),(2975,0.5),(3100,0)] {
+      XCTAssertEqual(p.patternOpacity(at:time,reduceMotion:false),opacity,accuracy:0.001)
+      XCTAssertEqual(p.canSelect(1,at:time),time >= 3100)
+    }
+    XCTAssertEqual(p.memorizationRemaining(at:1175),1)
+    XCTAssertEqual(p.memorizationRemaining(at:1350),1)
+    XCTAssertEqual(p.memorizationRemaining(at:2100),0.5)
+    XCTAssertEqual(p.memorizationRemaining(at:2850),0)
+    // An ahead-of-clock recall packet cannot unlock the still-fading grid.
+    XCTAssertFalse(try fadingPlayer(phase:"recall").canSelect(1,at:3099))
+  }
+  func testPatternFadeReducedMotionAndSavedRoomFallback() throws {
+    let p = try fadingPlayer()
+    XCTAssertEqual(p.patternOpacity(at:999,reduceMotion:true),0)
+    XCTAssertEqual(p.patternOpacity(at:1000,reduceMotion:true),1)
+    XCTAssertEqual(p.patternOpacity(at:1175,reduceMotion:true),1)
+    XCTAssertEqual(p.patternOpacity(at:2850,reduceMotion:true),0)
+    XCTAssertFalse(p.canSelect(1,at:2975))
+    let old = try player()
+    XCTAssertNil(old.fullyVisibleAt)
+    XCTAssertEqual(old.patternOpacity(at:1000,reduceMotion:false),1)
+    XCTAssertEqual(old.patternOpacity(at:2500,reduceMotion:false),0)
+    XCTAssertEqual(try fadingPlayer(phase:"lifeLost").patternOpacity(at:4000,reduceMotion:false),1)
+  }
+  @MainActor func testSimultaneousPatternFadeRenderingWithoutChangingResultFaces() throws {
+    let p = try fadingPlayer()
+    let stages = [1000.0,1175,1350,2850,2975,3100]
+    let content = VStack(spacing:8) {
+      ForEach(stages,id:\.self) { time in
+        HStack(spacing:8) {
+          ForEach(0..<3) { tile in
+            MemoryFlipTile(correct:false,wrong:false,highlighted:tile != 1,pending:false,cornerRadius:9,enabled:false,
+              highlightOpacity:tile == 1 ? 0 : p.patternOpacity(at:time,reduceMotion:false)) {}
+              .frame(width:60,height:60)
+          }
+        }
+      }
+    }.padding(8)
+    let renderer = ImageRenderer(content:content);renderer.scale=2
+    let image = try XCTUnwrap(renderer.uiImage)
+    let attachment = XCTAttachment(image:image);attachment.name="Simultaneous pattern fade stages";attachment.lifetime = .keepAlways;add(attachment)
+  }
+}
+
+@MainActor final class FollowupTests: XCTestCase {
+  func testCorrectTileIsUniformMintAndHasNoSymbol() throws {
+    let renderer=ImageRenderer(content:MemoryFlipTile(correct:true,wrong:false,highlighted:false,pending:false,cornerRadius:9,enabled:false,reduceMotionOverride:true){}.frame(width:80,height:80))
+    renderer.scale=1
+    let cg=try XCTUnwrap(renderer.uiImage?.cgImage)
+    var pixels=[UInt8](repeating:0,count:80*80*4)
+    let context=try XCTUnwrap(CGContext(data:&pixels,width:80,height:80,bitsPerComponent:8,bytesPerRow:320,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.draw(cg,in:CGRect(x:0,y:0,width:80,height:80))
+    let reference=Array(pixels[(25*80+25)*4..<(25*80+25)*4+4])
+    for y in 28...52 {for x in 28...52 {XCTAssertEqual(Array(pixels[(y*80+x)*4..<(y*80+x)*4+4]),reference)}}
+    let attachment=XCTAttachment(image:try XCTUnwrap(renderer.uiImage));attachment.name="Correct mint tile without checkmark";attachment.lifetime = .keepAlways;add(attachment)
+  }
+  func testWrongShakeHasStableLayoutAndReturnsExactlyToOrigin() {
+    let size=CGSize(width:80,height:80)
+    XCTAssertEqual(MemoryTileShake(progress:0).effectValue(size:size).m31,0)
+    XCTAssertEqual(MemoryTileShake(progress:1).effectValue(size:size).m31,0)
+    for n in 0...100 {XCTAssertLessThanOrEqual(abs(MemoryTileShake(progress:CGFloat(n)/100).effectValue(size:size).m31),6)}
+  }
+  func testOriginalSoundBuffersAreFiniteQuietPCMAndDistinct() throws {
+    var sounds=Set<Data>()
+    for effect in SoundEffects.Effect.allCases {
+      let data=SoundEffects.wave(effect);XCTAssertEqual(String(data:data.prefix(4),encoding:.ascii),"RIFF")
+      XCTAssertGreaterThan(data.count,44);XCTAssertLessThan(data.count,25000)
+      let samples=Array(data.dropFirst(44));var maxAmplitude=0
+      for i in stride(from:0,to:samples.count,by:2){let value=Int16(bitPattern:UInt16(samples[i])|UInt16(samples[i+1])<<8);maxAmplitude=max(maxAmplitude,abs(Int(value)))}
+      XCTAssertGreaterThan(maxAmplitude,100);XCTAssertLessThan(maxAmplitude,5000);sounds.insert(data)
+    }
+    XCTAssertEqual(sounds.count,5)
   }
 }

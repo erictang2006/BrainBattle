@@ -1,0 +1,63 @@
+import Foundation
+
+struct NumberMemoryPlayer: Decodable, Identifiable, Sendable {
+  var id: String { playerId }
+  let playerId: String
+  let level: Int
+  let completedLevel: Int
+  let score: Int
+  let phase: String
+  let startsAt: Double
+  let displayUntil: Double
+  let answerDeadline: Double?
+  let nextAt: Double?
+  let number: String?
+  let submittedAnswer: String?
+  let correctNumber: String?
+  let finishReason: String?
+  func phase(at now: Double) -> String {
+    if phase == "prepare" || phase == "display" {
+      if now < startsAt { return "prepare" }
+      if now < displayUntil { return "display" }
+      if let answerDeadline, now >= answerDeadline { return "waiting" }
+      return "recall"
+    }
+    if phase == "recall", let answerDeadline, now >= answerDeadline { return "waiting" }
+    return phase
+  }
+  func canSubmit(at now: Double, endsAt: Double?) -> Bool {
+    phase(at: now) == "recall" && (endsAt.map { now < $0 } ?? true)
+  }
+}
+struct SharedNumberReveal: Decodable, Sendable {
+ struct Entry: Decodable, Identifiable, Sendable {var id:String{playerId};let playerId:String;let answer:String?;let correct:Bool;let advances:Bool}
+ let level:Int;let number:String;let nextAt:Double;let players:[Entry]
+}
+struct NumberMemoryGame: Decodable, Sendable {
+ var elimination:Bool? = nil
+ var reveal:SharedNumberReveal? = nil
+  let startsAt: Double
+  let endsAt: Double?
+  let players: [NumberMemoryPlayer]
+}
+struct NumberMemoryHistory: Decodable, Sendable {
+  let bestLevel: Int
+  let games: [NumberMemoryHistoryEntry]
+}
+struct NumberMemoryHistoryEntry: Decodable, Identifiable, Sendable {
+  var id: String { code }
+  let code: String
+  let mode: String
+  let updatedAt: Double
+  let completed: Bool
+  let level: Int
+  let score: Int
+  let rank: Int
+}
+struct NumberMemoryCommand: Encodable, Sendable {
+  var matchNumber: Int? = nil
+  let action = "number-submit"
+  let level: Int
+  let answer: String
+  let submissionId: String
+}

@@ -4,8 +4,11 @@ struct SettingsView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @State private var name = ""
+  @State private var avatarId = "fox"
+  @State private var collection = "Characters"
   @State private var busy = false
   @State private var error: String?
+  @AppStorage("soundEffectsEnabled") private var soundEffectsEnabled = true
   #if DEBUG
     @State private var apiOrigin = ""
     @State private var webOrigin = ""
@@ -15,12 +18,44 @@ struct SettingsView: View {
       Form {
         Section("Your guest profile") {
           TextField("Player name", text: $name).textContentType(.nickname).autocorrectionDisabled()
-          Button("Save name") {
+          VStack(spacing: 16) {
+            AvatarArtwork(id: avatarId).frame(width: 100, height: 100)
+            Picker("Avatar collection", selection: $collection) {
+              Text("Characters").tag("Characters")
+              Text("Icons").tag("Icons")
+            }.pickerStyle(.segmented)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 64))], spacing: 16) {
+              ForEach(
+                collection == "Characters" ? AvatarArtwork.characters : AvatarArtwork.icons,
+                id: \.self
+              ) { id in
+                Button {
+                  avatarId = id
+                } label: {
+                  AvatarArtwork(id: id).frame(width: 60, height: 60).padding(5)
+                    .overlay {
+                      Circle().stroke(avatarId == id ? BattleTheme.purple : .clear, lineWidth: 3)
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                      if avatarId == id {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(
+                          BattleTheme.purple
+                        ).background(BattleTheme.paper, in: Circle())
+                      }
+                    }
+                }.buttonStyle(.plain).accessibilityLabel(id.capitalized)
+                  .accessibilityAddTraits(avatarId == id ? .isSelected : [])
+                  .accessibilityIdentifier("avatar.\(id)")
+              }
+            }
+          }.padding(.vertical, 12)
+          Button("Save Profile") {
             Task {
               busy = true
               defer { busy = false }
               do {
-                app.profile = try await app.api.rename(name)
+                app.profile = try await APIClient(baseURL: app.configuration.apiURL).updateProfile(
+                  name: name, avatarId: avatarId)
                 dismiss()
               } catch { self.error = error.localizedDescription }
             }
@@ -29,6 +64,10 @@ struct SettingsView: View {
             "Your guest identity is kept securely on this iPhone. Registration and cross-device recovery are coming later."
           )
           .font(.footnote).foregroundStyle(BattleTheme.muted)
+        }
+        Section("Game preferences") {
+          Toggle("Sound Effects",isOn:$soundEffectsEnabled).accessibilityIdentifier("soundEffectsToggle")
+            .onChange(of:soundEffectsEnabled){_,enabled in if !enabled {SoundEffects.shared.stop()}}
         }
         #if DEBUG
           Section("Development servers") {
@@ -54,15 +93,18 @@ struct SettingsView: View {
           }
         #endif
         if let error { Section { ErrorNotice(message: error) } }
-      }.navigationTitle("Your player")
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-        .onAppear {
-          name = app.profile?.name ?? ""
-          #if DEBUG
-            apiOrigin = app.configuration.apiURL.absoluteString
-            webOrigin = app.configuration.webURL.absoluteString
-          #endif
-        }
+      }.scrollContentBackground(.hidden).background(BattleTheme.paper).navigationTitle(
+        "Edit Profile"
+      )
+      .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+      .onAppear {
+        name = app.profile?.name ?? ""
+        avatarId = app.profile?.avatarId ?? "fox"
+        #if DEBUG
+          apiOrigin = app.configuration.apiURL.absoluteString
+          webOrigin = app.configuration.webURL.absoluteString
+        #endif
+      }
     }
   }
 }

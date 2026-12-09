@@ -1,8 +1,15 @@
 # Live multiplayer implementation
 
+Current navigation, experience-v4 timing, Mixed Battle rules, same-code rematches
+and executed verification: [Multiplayer polish](MULTIPLAYER_POLISH.md), updated
+November 24, 2026. New standalone Counting Boxes ranks completed survival levels;
+Mixed uses equally weighted placement points. The rollout and timing descriptions
+below are historical implementation references; they do not replace the current
+game guides. Existing formats retain their saved rules.
+
 ## Rollout checkpoints
 
-Phases A–C are implemented in order: one-round 1v1 infrastructure, five-round progression/rematches, then 3–8-player parties. New rooms default to five rounds; existing one-round rooms keep their format. Reaction Time and Sequence Memory do not exist yet; mixed games remain Phase D.
+Phases A–C are implemented in order: one-round 1v1 infrastructure, five-round progression/rematches, then 3–8-player parties. New rooms default to five rounds; existing one-round rooms keep their format. All five implemented games support live rooms. Mixed Battle composes them into one match; Sequence Memory remains planned.
 
 ## Architecture
 
@@ -56,7 +63,7 @@ This first implementation runs one API process. Socket presence and broadcasts a
 
 The latest native tests also cover protocol framing/heartbeat packets, validated room links, absolute phase boundaries, Keychain behavior and existing async view models. Full-duration UI matches exercise server heartbeats for over a minute. Failed development runs were corrected and rerun: reconnect teardown no longer closes a replacement socket; the test companion is kept stable during a match.
 
-Physical iPhone execution, distribution signing, production Supabase refresh, external PostgreSQL deployment, universal links and multi-process scaling were not verified here. The existing Core Animation renderer is unchanged. Mixed games are not implemented. The web keeps its async/solo screens and does not yet expose native live room UI.
+Physical iPhone execution, distribution signing, production Supabase refresh, external PostgreSQL deployment, universal links and multi-process scaling were not verified here. The existing Core Animation renderer is unchanged. Mixed Battle is now implemented; see the current polish guide. The web keeps its async/solo screens and does not yet expose native live room UI.
 
 ### Reproducing the native checks
 

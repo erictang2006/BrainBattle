@@ -1,3 +1,5 @@
+import { countingBoxesV7, countingBoxesV8 } from './counting-boxes.js';
+export { countingBoxesV7, countingBoxesV8, readableColumnTops } from './counting-boxes.js';
 import { ANSWER_MS, DISPLAY_MS, GAME_ID, type Puzzle, type RoundRules } from '@brain/shared';
 export * from './visual-memory.js';
 
@@ -155,14 +157,203 @@ export const countingBoxesV4: MiniGame<Puzzle, number> = {
     return countingBoxesV3.score(expected, submitted, elapsedMs, tenRoundStage(round));
   },
 };
+export const countingBoxesV5: MiniGame<Puzzle, number> = {
+  id: GAME_ID,
+  version: 5,
+  rules(level) {
+    if (!Number.isInteger(level) || level < 1 || level > 30) throw new Error('Invalid level');
+    return {
+      difficulty: level < 3 ? 'easy' : level < 6 ? 'medium' : 'hard',
+      gridSize: level === 1 ? 4 : level < 5 ? 5 : 6,
+      displayMs: Math.min(8000, 4000 + level * 150),
+      answerMs: 30000,
+      feedbackMs: 4000,
+    };
+  },
+  generate(seed, round) {
+    const rules = countingBoxesV5.rules(round);
+    const rng = random(`${GAME_ID}:v5:${seed}:${round}`);
+    const minimum = [5, 8, 11, 15, 18, 22, 25][Math.min(round, 7) - 1] + Math.max(0, round - 7) * 3;
+    const maximum = minimum + (round < 3 ? 2 : round < 5 ? 4 : 5);
+    const maxHeight = Math.min(5, 2 + Math.floor(round / 3)),
+      stackChance = Math.min(0.7, 0.3 + round * 0.03);
+    const floor = Number(seed.match(/:minimum=(\d+)$/)?.[1] ?? 0);
+    const total = Math.max(
+      minimum + Math.floor(rng() * (maximum - minimum + 1)),
+      Math.min(maximum, floor),
+    );
+    type Column = { x: number; z: number; height: number };
+    let columns: Column[] = [];
+    const visibleTops = (values: Column[]) =>
+      values.every((back) =>
+        values.every((front) => {
+          const distance = back.x - front.x;
+          return (
+            distance <= 0 ||
+            back.x - back.z !== front.x - front.z ||
+            back.height + distance * 0.857 > front.height + 0.15
+          );
+        }),
+      );
+    for (let placed = 0; placed < total; placed++) {
+      const ground: Column[] = [],
+        stacks: Column[] = [];
+      for (let x = 0; x < rules.gridSize!; x++)
+        for (let z = 0; z < rules.gridSize!; z++) {
+          const existing = columns.find((c) => c.x === x && c.z === z);
+          if ((existing?.height ?? 0) >= maxHeight) continue;
+          const candidate = { x, z, height: (existing?.height ?? 0) + 1 };
+          const next = [...columns.filter((c) => c !== existing), candidate];
+          if (visibleTops(next)) (existing ? stacks : ground).push(candidate);
+        }
+      const adjacent = ground.filter((c) =>
+        columns.some((p) => Math.abs(c.x - p.x) + Math.abs(c.z - p.z) === 1),
+      );
+      const isolated = ground.filter(
+        (c) => !columns.some((p) => Math.abs(c.x - p.x) + Math.abs(c.z - p.z) <= 1),
+      );
+      let choices = ground;
+      if (stacks.length && rng() < stackChance) choices = stacks;
+      else if (rules.difficulty === 'easy' && isolated.length && rng() < 0.7) choices = isolated;
+      else if (adjacent.length && rng() < 0.55) choices = adjacent;
+      if (!choices.length) choices = [...ground, ...stacks];
+      if (!choices.length) {
+        const size = rules.gridSize!,
+          cubes: Puzzle['cubes'] = [];
+        const cells = Array.from({ length: size * size }, (_, i) => ({
+          x: i % size,
+          z: Math.floor(i / size),
+          tie: rng(),
+        })).sort((a, b) => b.x + b.z - a.x - a.z || a.tie - b.tie);
+        let remaining = total;
+        for (const cell of cells) {
+          const height = Math.min(maxHeight, remaining);
+          for (let y = 0; y < height; y++) cubes.push({ x: cell.x, z: cell.z, y });
+          remaining -= height;
+          if (!remaining) break;
+        }
+        return { puzzle: { cubes, gridSize: size }, answer: total };
+      }
+      const selected = choices[Math.floor(rng() * choices.length)];
+      columns = [...columns.filter((c) => c.x !== selected.x || c.z !== selected.z), selected];
+    }
+    const cubes: Puzzle['cubes'] = [];
+    for (const c of columns.sort((a, b) => a.x - b.x || a.z - b.z))
+      for (let y = 0; y < c.height; y++) cubes.push({ x: c.x, y, z: c.z });
+    return { puzzle: { cubes, gridSize: rules.gridSize }, answer: cubes.length };
+  },
+  score(expected, submitted) {
+    return expected === submitted ? 1 : 0;
+  },
+};
+
+export const countingBoxesV6: MiniGame<Puzzle, number> = {
+  id: GAME_ID,
+  version: 6,
+  rules(level) {
+    if (!Number.isInteger(level) || level < 1 || level > 30) throw new Error('Invalid level');
+    return {
+      difficulty: level < 4 ? 'easy' : level < 8 ? 'medium' : 'hard',
+      gridSize: level <= 3 ? 4 : level <= 7 ? 5 : 6,
+      displayMs: level <= 3 ? 4000 : level <= 5 ? 5000 : level <= 7 ? 6000 : level === 8 ? 7000 : 8000,
+      answerMs: 30000,
+      feedbackMs: 14000,
+    };
+  },
+  generate(seed, round) {
+    const rules = countingBoxesV6.rules(round);
+    const rng = random(`${GAME_ID}:v6:${seed}:${round}`);
+    const minimum = [3, 5, 6, 8, 10, 12, 14, 16, 19][Math.min(round, 9) - 1] + Math.max(0, round - 9) * 2;
+    const maximum = minimum + [2, 2, 3, 3, 3, 4, 4, 5, 5][Math.min(round, 9) - 1];
+    const maxHeight = Math.min(4, 2 + Math.floor((round - 1) / 5)),
+      stackChance = Math.min(0.6, 0.22 + round * 0.025);
+    const floor = Number(seed.match(/:minimum=(\d+)$/)?.[1] ?? 0);
+    const total = Math.max(
+      minimum + Math.floor(rng() * (maximum - minimum + 1)),
+      Math.min(maximum, floor),
+    );
+    type Column = { x: number; z: number; height: number };
+    let columns: Column[] = [];
+    const visibleTops = (values: Column[]) =>
+      values.every((back) =>
+        values.every((front) => {
+          const distance = back.x - front.x;
+          return (
+            distance <= 0 ||
+            back.x - back.z !== front.x - front.z ||
+            back.height + distance * 0.857 > front.height + 0.15
+          );
+        }),
+      );
+    for (let placed = 0; placed < total; placed++) {
+      const ground: Column[] = [],
+        stacks: Column[] = [];
+      for (let x = 0; x < rules.gridSize!; x++)
+        for (let z = 0; z < rules.gridSize!; z++) {
+          const existing = columns.find((c) => c.x === x && c.z === z);
+          if ((existing?.height ?? 0) >= maxHeight) continue;
+          const candidate = { x, z, height: (existing?.height ?? 0) + 1 };
+          const next = [...columns.filter((c) => c !== existing), candidate];
+          if (visibleTops(next)) (existing ? stacks : ground).push(candidate);
+        }
+      const adjacent = ground.filter((c) =>
+        columns.some((p) => Math.abs(c.x - p.x) + Math.abs(c.z - p.z) === 1),
+      );
+      const isolated = ground.filter(
+        (c) => !columns.some((p) => Math.abs(c.x - p.x) + Math.abs(c.z - p.z) <= 1),
+      );
+      let choices = ground;
+      if (stacks.length && rng() < stackChance) choices = stacks;
+      else if (rules.difficulty === 'easy' && isolated.length && rng() < 0.7) choices = isolated;
+      else if (adjacent.length && rng() < 0.55) choices = adjacent;
+      if (!choices.length) choices = [...ground, ...stacks];
+      if (!choices.length) {
+        const size = rules.gridSize!,
+          cubes: Puzzle['cubes'] = [];
+        const cells = Array.from({ length: size * size }, (_, i) => ({
+          x: i % size,
+          z: Math.floor(i / size),
+          tie: rng(),
+        })).sort((a, b) => b.x + b.z - a.x - a.z || a.tie - b.tie);
+        let remaining = total;
+        for (const cell of cells) {
+          const height = Math.min(maxHeight, remaining);
+          for (let y = 0; y < height; y++) cubes.push({ x: cell.x, z: cell.z, y });
+          remaining -= height;
+          if (!remaining) break;
+        }
+        return { puzzle: { cubes, gridSize: size }, answer: total };
+      }
+      const selected = choices[Math.floor(rng() * choices.length)];
+      columns = [...columns.filter((c) => c.x !== selected.x || c.z !== selected.z), selected];
+    }
+    const cubes: Puzzle['cubes'] = [];
+    for (const c of columns.sort((a, b) => a.x - b.x || a.z - b.z))
+      for (let y = 0; y < c.height; y++) cubes.push({ x: c.x, y, z: c.z });
+    return { puzzle: { cubes, gridSize: rules.gridSize }, answer: cubes.length };
+  },
+  score(expected, submitted) {
+    return expected === submitted ? 1 : 0;
+  },
+};
+
 const registry = new Map<string, MiniGame<Puzzle, number>>([
   [`${GAME_ID}@1`, countingBoxes],
   [`${GAME_ID}@2`, countingBoxesV2],
   [`${GAME_ID}@3`, countingBoxesV3],
   [`${GAME_ID}@4`, countingBoxesV4],
+  [`${GAME_ID}@5`, countingBoxesV5],
+  [`${GAME_ID}@6`, countingBoxesV6],
+  [`${GAME_ID}@7`, countingBoxesV7],
+  [`${GAME_ID}@8`, countingBoxesV8],
 ]);
 export function getGame(id: string, version: number) {
   const game = registry.get(`${id}@${version}`);
   if (!game) throw new Error(`Unsupported game rules: ${id}@${version}`);
   return game;
 }
+
+export * from './number-memory.js';
+
+export * from './reaction-time.js';
+export * from './odd-one-out.js';

@@ -66,6 +66,27 @@ final class HomeHistoryTests: XCTestCase {
     XCTAssertTrue(otherServer.dismissedBattleIDs.isEmpty)
   }
 
+  @MainActor func testUnifiedHistoryKeepsRoutesAndDoesNotResumeWaitingOrExpiredChallenges() throws {
+    let app = AppModel(configuration: AppConfiguration(
+      apiURL: URL(string: "https://api.example")!, webURL: URL(string: "https://web.example")!))
+    app.homeHistory = HomeHistory(battles: [
+      HomeBattle(match(id: "waiting", complete: false, winner: nil)),
+      HomeBattle(match(id: "expired", complete: false, yoursComplete: false, winner: nil, expired: true)),
+      HomeBattle(match(id: "playable", complete: false, yoursComplete: false, winner: nil)),
+    ])
+    app.extraActivities = [BattleActivity(id: "ABC234", game: .number, title: "Solo practice",
+      detail: "Level 3", date: Date(timeIntervalSince1970: 100), complete: true, route: .liveRoom("ABC234"))]
+    let items = app.battleActivities
+    XCTAssertEqual(items.first?.id, "ABC234")
+    XCTAssertEqual(items.first?.route, .liveRoom("ABC234"))
+    XCTAssertEqual(items.first?.game, .number)
+    XCTAssertEqual(items.first?.complete, true)
+    XCTAssertEqual(items.first { $0.id == "waiting" }?.resumable, false)
+    XCTAssertEqual(items.first { $0.id == "expired" }?.resumable, false)
+    XCTAssertEqual(items.first { $0.id == "playable" }?.resumable, true)
+    XCTAssertEqual(items.first { $0.id == "waiting" }?.route, .match("waiting"))
+  }
+
   private func match(
     id: String = "match", opponentID: String? = "rival", complete: Bool = true,
     yoursComplete: Bool = true, winner: String? = "you", mode: MatchMode = .challenge,

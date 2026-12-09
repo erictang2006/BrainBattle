@@ -6,6 +6,14 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   poweredByHeader: false,
   transpilePackages: ['@brain/shared'],
+  webpack(configuration) {
+    // Shared ESM modules use .js specifiers while this workspace ships TS source.
+    configuration.resolve.extensionAlias = {
+      ...configuration.resolve.extensionAlias,
+      '.js': ['.ts', '.tsx', '.js'],
+    };
+    return configuration;
+  },
   async rewrites() {
     return [
       {

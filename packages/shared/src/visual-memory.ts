@@ -7,7 +7,7 @@ export const memoryTapInput = z
   .object({
     action: z.literal('memory-tap'),
     level: z.number().int().min(1).max(1_000_000),
-    attempt: z.number().int().min(1).max(3),
+    attempt: z.number().int().min(1).max(100),
     tile: z.number().int().min(0).max(63),
   })
   .strict();
@@ -15,11 +15,13 @@ export const memoryRetryInput = z
   .object({
     action: z.literal('memory-retry'),
     level: z.number().int().min(1).max(1_000_000),
-    attempt: z.number().int().min(1).max(3),
+    attempt: z.number().int().min(1).max(100),
   })
   .strict();
 export type MemoryPhase = 'prepare' | 'display' | 'recall' | 'cleared' | 'lifeLost' | 'finished';
 export type MemoryPlayerView = {
+  completedLevel?: number;
+  eliminatedAt?: number;
   playerId: string;
   level: number;
   attempt: number;
@@ -31,15 +33,32 @@ export type MemoryPlayerView = {
   targetCount: number;
   phase: MemoryPhase;
   startsAt: number;
+  // Optional for saved/older rooms. displayUntil remains the start of recall.
+  fullyVisibleAt?: number;
+  fadeOutAt?: number;
   displayUntil: number;
   nextAt?: number;
+  feedbackUntil?: number;
   correct: number[];
   wrong: number[];
   highlighted?: number[];
   finishReason?: 'eliminated' | 'time' | 'left';
-  lifeLossReason?: 'mistakes' | 'retry';
+  lifeLossReason?: 'mistakes' | 'retry' | 'timeout';
+};
+export type MemoryReveal = {
+  startsAt?: number;
+  level: number;
+  attempt: number;
+  nextAt: number;
+  players: { playerId: string; completed: boolean; mistakes: number; heartsLost: number; hearts: number; eliminated: boolean }[];
 };
 export type MemoryView = {
+  polished?: boolean;
+  refined?: boolean;
+  shared?: boolean;
+  level?: number;
+  deadline?: number;
+  reveal?: MemoryReveal;
   startsAt: number;
   endsAt: number | null;
   players: MemoryPlayerView[];

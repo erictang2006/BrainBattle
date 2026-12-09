@@ -26,10 +26,8 @@ import XCTest
       }
       XCTAssertTrue(app.buttons["tab.games"].waitForExistence(timeout: 10))
       app.buttons["tab.games"].tap()
-      reveal(app.buttons["playVisualMemory"], app: app)
-      app.buttons["playVisualMemory"].tap()
-      reveal(app.buttons["memorySolo"], app: app)
-      app.buttons["memorySolo"].tap()
+      reveal(app.buttons["game.visual-memory"], app: app)
+      app.buttons["game.visual-memory"].tap()
       XCTAssertTrue(app.staticTexts["memoryLevel"].waitForExistence(timeout: 15))
       XCTAssertEqual(app.staticTexts["memoryLevel"].label, "Level 1")
       for remaining in stride(from: 2, through: 0, by: -1) {
@@ -99,17 +97,15 @@ import XCTest
       }
       XCTAssertTrue(app.buttons["tab.games"].waitForExistence(timeout: 10))
       app.buttons["tab.games"].tap()
-      reveal(app.buttons["playVisualMemory"], app: app)
-      app.buttons["playVisualMemory"].tap()
-      reveal(app.buttons["memoryLive"], app: app)
-      app.buttons["memoryLive"].tap()
-      XCTAssertTrue(app.segmentedControls["liveGameSelection"].waitForExistence(timeout: 10))
-      XCTAssertTrue(app.segmentedControls["liveGameSelection"].buttons["Visual Memory"].isSelected)
+      app.segmentedControls["gamesMode"].buttons["Live"].tap()
+      reveal(app.buttons["game.visual-memory"], app: app)
+      app.buttons["game.visual-memory"].tap()
       app.segmentedControls.buttons["Party Mode"].tap()
       reveal(app.buttons["createLiveRoom"], app: app)
       app.buttons["createLiveRoom"].tap()
+      app.buttons["confirmCreateLiveRoom"].tap()
       XCTAssertTrue(app.buttons["liveReady"].waitForExistence(timeout: 15))
-      XCTAssertTrue(app.staticTexts["Visual Memory · 2 minutes · 3 hearts"].exists)
+      XCTAssertTrue(app.staticTexts["Visual Memory"].exists)
     #endif
   }
   private func reveal(_ element: XCUIElement, app: XCUIApplication) {
