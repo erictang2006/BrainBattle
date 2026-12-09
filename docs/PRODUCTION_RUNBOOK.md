@@ -185,10 +185,41 @@ having not exists (select 1 from public.guest_deletions where completed_at is nu
 ## P0-02 public privacy and support pages
 
 1. Review and approve the drafts against [the App Store privacy disclosures](APP_STORE_PRIVACY_DISCLOSURES.md). Confirm the privacy operator identity, intended audience, storefront obligations, provider protections, logging and retention, and the policy effective date. Verify a monitored public support mailbox and its handling for privacy, account ownership, abuse and security requests.
-2. On the approved **web** host, set `BRAIN_SUPPORT_EMAIL` and `BRAIN_PRIVACY_EFFECTIVE_DATE` (ISO calendar date) before building the existing `@brain/web` workspace with `npm run build -w @brain/web`. Publish the resulting Next.js app under the owner-approved HTTPS origin. These routes are statically rendered with build-time configuration. Rebuild to change the address or effective date. Keep the legal pages routable directly to the web app when the gameplay API is down. If gameplay is also hosted there, configure its server-side API_URL to the approved backend. The legal pages do not require an API URL, credentials, or a guest account.
+2. Publish the approved standalone website using the [Render Static Site settings](#render-static-site-settings). The site needs only the public legal build settings.
 3. Set the iOS Release build setting `BRAIN_LEGAL_ORIGIN` to that HTTPS origin. Keep the API origin and existing web invitation compatibility origin independently configured. For an xcconfig assignment use Xcode's existing slash convention, `https:/$()/` followed by the approved hostname. Inspect `BrainLegalOrigin` in the signed archive's Info.plist.
 4. On the signed device, open Privacy Policy, Terms of Use and Support and Contact before creating a guest and from Settings afterward. Verify URLs and browser behavior on a clean network and verify that the browser shows a recoverable offline state. Test an actual support message to the monitored inbox. Confirm the Privacy and Support URLs in an unsigned-in browser, including after interrupting access to the gameplay API.
 5. Once approved, use the public `/privacy` and `/support` URLs in App Store Connect. Review the archived privacy report against the proposed questionnaire and actual provider settings before submitting. Publication and App Store Connect edits require separate authorization.
+
+### Render Static Site settings
+
+The build uses the canonical privacy, support and terms components under `apps/web/src/legal/`. The separate Next.js gameplay deployment can keep serving its existing routes. The static site does not proxy gameplay or include its JavaScript.
+
+1. Use the approved public operator Eric Tang and `etang.support@gmail.com`. Set the effective date to the actual publication date. Check local requirements for the intended audience of 13+ and worldwide distribution. Guest profiles and game history are kept until deletion, with shared-result and operational exceptions. Confirm retention for deletion ledgers, moderation, support, logs and backups. Confirm Render and Supabase protections and retention, as well as any email provider. Finalize privacy-rights handling and moderation ownership, response coverage and escalation. Edit the shared legal content with approved details. [Privacy disclosures](APP_STORE_PRIVACY_DISCLOSURES.md) · [Moderation runbook](MODERATION_RUNBOOK.md)
+2. After approval, open **Render Dashboard → New → Static Site** and connect the reviewed GitHub source. Review the workspace’s bandwidth and build-minute allowances and confirm the existing API’s Auto-Deploy policy before pushing to a shared branch. Use the included Render hostname or an approved domain.
+3. Enter the following dashboard settings. Apply only after authorization, since creating the site starts its first deployment.
+
+| Setting | Value |
+| --- | --- |
+| Repository | `https://github.com/erictang2006/BrainBattle` |
+| Branch | `main`, after the approved site commit is present |
+| Root Directory | Leave blank (repository root, for the workspace lockfile and shared components) |
+| Build Command | `npm ci --include=dev && npm run build:legal -w @brain/web` |
+| Publish Directory | `apps/web/legal-site/dist` |
+| Auto-Deploy | Off, so reviewed legal changes can be published intentionally |
+| Environment | `NODE_VERSION=24`, `SKIP_INSTALL_DEPS=true`, `BRAIN_SUPPORT_EMAIL=etang.support@gmail.com` (approved default), `BRAIN_PRIVACY_EFFECTIVE_DATE` = actual publication date in `YYYY-MM-DD` (required), `BRAIN_PRIVACY_OPERATOR=Eric Tang` (approved default) |
+
+4. In **Redirects/Rewrites**, add three exact **Rewrite** rules. The root is served from `index.html` and unknown paths should return 404.
+
+   | Source | Destination | Action |
+   | --- | --- | --- |
+   | `/privacy` | `/privacy.html` | Rewrite |
+   | `/support` | `/support.html` | Rewrite |
+   | `/terms` | `/terms.html` | Rewrite |
+
+5. Verify each exact route in a private browser on mobile and desktop. Check HTTP 200 with a verified certificate, verify the distinct document titles and send a test email from the support link. Rebuild after changing any legal build variable. Use `npm run build:legal -w @brain/web -- --draft` for a local preview with missing values. The draft includes a visible banner and `noindex` and is for local preview only.
+6. In `apps/ios/Configuration/Release.xcconfig`, set `BRAIN_LEGAL_ORIGIN = https:/$()/APPROVED_HOST` after verifying the public origin. Supply the origin without a page path. Leave native API and invitation origins as configured. Verify all three in-app links during onboarding and via **Edit Profile → Privacy, Support and Account** from the signed release. In **App Store Connect → Apps → Brain Battle → App Privacy**, use the verified full HTTPS `/privacy` URL. In **Distribution → iOS version → Version Information**, set the Support URL to the verified full HTTPS `/support` URL. Review the current disclosures before publication.
+
+[Render Static Sites](https://render.com/docs/static-sites) · [Render routing](https://render.com/docs/redirects-rewrites) · [Apple App Privacy](https://developer.apple.com/app-store/app-privacy-details/)
 
 ## P0-03 and P1-06 safety and session rollout
 

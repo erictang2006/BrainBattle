@@ -47,7 +47,7 @@ The review command lists up to 50 pending reports in creation order. Verify the 
 
 ## Review practice and retention
 
-- Proposed targets for owner approval are one business day for urgent reports and three business days for routine review. The operator checks the queue and monitors the support inbox during the coverage window. For serious threats or repeated abuse, contact the designated owner and document the limited action needed. Escalate immediate danger through the applicable emergency process. Do not disclose the reporter to the subject.
+- Eric Tang is the designated operator. The public target is to respond to reports within 48 hours. Check the queue and monitor `etang.support@gmail.com` regularly enough to meet that target. Verify coverage and a backup contact before launch. For serious threats or repeated abuse, contact the designated owner and document the limited action needed. Escalate immediate danger through the applicable emergency process. Do not disclose the reporter to the subject.
 - Review the evidence, avoid treating report count as proof, and document the selected category and decision. Reset an objectionable name or restrict only where justified. Route appeals through the verified support contact. Reverse a restriction if the review warrants it. A separate owner reviews disagreements or high-impact restrictions.
 - Account deletion cascades to moderation data as described above. Set a retention policy for unresolved reports, resolved metadata and action logs before launch. Until approved, the system has no automatic moderation purge. Keep the deletion/export backup reconciliation procedure in effect. Agree how to handle records required by law before collecting or preserving any additional evidence.
 
