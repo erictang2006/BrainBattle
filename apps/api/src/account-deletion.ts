@@ -31,60 +31,88 @@ export const deletionLedger = z
   .strict();
 type LedgerEntry = z.infer<typeof deletionLedger>['entries'][number];
 
+const uuidFormat = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// One text parameter per array keeps statements valid for any number of matches;
+// expanding each ID into its own placeholder would hit the 65,535-parameter limit.
+function uuids(values: string[]) {
+  for (const value of values) if (!uuidFormat.test(value)) throw new Error('Expected a UUID.');
+  return sql`${`{${values.join(',')}}`}::uuid[]`;
+}
+
+/**
+ * Removes the guest from asynchronous matches with a fixed number of statements,
+ * however many matches they played. Per match, the rules are unchanged:
+ * - no surviving opponent (pending invite, or an earlier deletion's alias): the
+ *   match, its rounds and attempts, and that alias profile are deleted;
+ * - otherwise the survivor becomes host and a fresh per-match alias takes the
+ *   guest's slot with one settled attempt per round, keeping only the score of an
+ *   already-submitted answer (no raw answer, submission ID or timing).
+ */
 async function scrubMatches(tx: Transaction, id: string) {
   const shared = await tx
-    .select()
+    .select({ id: matches.id, hostId: matches.hostId, guestId: matches.guestId })
     .from(matches)
     .where(or(eq(matches.hostId, id), eq(matches.guestId, id)));
+  const opponentOf = (match: (typeof shared)[number]) =>
+    match.hostId === id ? match.guestId : match.hostId;
+  const opponentIds = [...new Set(shared.map(opponentOf).filter((value) => value !== null))];
+  const opponents = new Map(
+    opponentIds.length
+      ? (
+          await tx
+            .select({ id: profiles.id, isMatchAlias: profiles.isMatchAlias })
+            .from(profiles)
+            .where(sql`${profiles.id} = ANY(${uuids(opponentIds)})`)
+        ).map((row) => [row.id, row])
+      : [],
+  );
+  const dropped: string[] = [];
+  const staleAliases: string[] = [];
+  const kept: { match: string; survivor: string; alias: string }[] = [];
   for (const match of shared) {
-    const opponent = match.hostId === id ? match.guestId : match.hostId;
-    const [remaining] = opponent
-      ? await tx.select().from(profiles).where(eq(profiles.id, opponent))
-      : [];
+    const opponent = opponentOf(match);
+    const remaining = opponent ? opponents.get(opponent) : undefined;
     if (!remaining || remaining.isMatchAlias) {
-      await tx.delete(attempts).where(eq(attempts.matchId, match.id));
-      await tx.delete(rounds).where(eq(rounds.matchId, match.id));
-      await tx.delete(matches).where(eq(matches.id, match.id));
-      if (remaining?.isMatchAlias) await tx.delete(profiles).where(eq(profiles.id, remaining.id));
-      continue;
-    }
-    const alias = randomUUID();
-    await tx
-      .insert(profiles)
-      .values({ id: alias, name: 'Deleted player', createdAt: 0, isMatchAlias: true });
+      dropped.push(match.id);
+      if (remaining) staleAliases.push(remaining.id);
+    } else kept.push({ match: match.id, survivor: remaining.id, alias: randomUUID() });
+  }
+
+  if (dropped.length) {
+    // Children first: none of these foreign keys cascade.
+    await tx.delete(attempts).where(sql`${attempts.matchId} = ANY(${uuids(dropped)})`);
+    await tx.delete(rounds).where(sql`${rounds.matchId} = ANY(${uuids(dropped)})`);
+    await tx.delete(matches).where(sql`${matches.id} = ANY(${uuids(dropped)})`);
+    if (staleAliases.length)
+      await tx.delete(profiles).where(sql`${profiles.id} = ANY(${uuids(staleAliases)})`);
+  }
+
+  if (kept.length) {
+    const keptMatches = uuids(kept.map((entry) => entry.match));
+    const keptAliases = uuids(kept.map((entry) => entry.alias));
+    const keptSurvivors = uuids(kept.map((entry) => entry.survivor));
+    await tx.execute(sql`
+      INSERT INTO ${profiles} (id, name, created_at, is_match_alias)
+      SELECT alias, 'Deleted player', 0, true FROM unnest(${keptAliases}) AS alias`);
     // Preserve the surviving guest's match and allow new rounds under the original rules.
     // The other side is settled, with historical scores and no raw answer, UUID or timing.
-    const [privateAttempts, matchRounds] = await Promise.all([
-      tx
-        .select()
-        .from(attempts)
-        .where(and(eq(attempts.matchId, match.id), eq(attempts.playerId, id))),
-      tx.select({ number: rounds.number }).from(rounds).where(eq(rounds.matchId, match.id)),
-    ]);
-    await tx.delete(attempts).where(and(eq(attempts.matchId, match.id), eq(attempts.playerId, id)));
-    if (matchRounds.length)
-      await tx.insert(attempts).values(
-        matchRounds.map(({ number }) => {
-          const previous = privateAttempts.find(
-            (entry) => entry.round === number && entry.submittedAt !== null,
-          );
-          return {
-            matchId: match.id,
-            round: number,
-            playerId: alias,
-            startedAt: 0,
-            displayUntil: 0,
-            submittedAt: 0,
-            score: previous?.score ?? 0,
-            correct: previous?.correct ?? false,
-            timedOut: previous?.timedOut ?? true,
-          };
-        }),
-      );
+    // Must read the guest's attempts before they are deleted below.
+    await tx.execute(sql`
+      INSERT INTO ${attempts}
+        (match_id, round, player_id, started_at, display_until, submitted_at, score, correct, timed_out)
+      SELECT r.match_id, r.number, k.alias, 0, 0, 0,
+        COALESCE(p.score, 0), COALESCE(p.correct, false), COALESCE(p.timed_out, true)
+      FROM unnest(${keptMatches}, ${keptAliases}) AS k(match_id, alias)
+      JOIN ${rounds} r ON r.match_id = k.match_id
+      LEFT JOIN ${attempts} p ON p.match_id = r.match_id AND p.round = r.number
+        AND p.player_id = ${id}::uuid AND p.submitted_at IS NOT NULL`);
     await tx
-      .update(matches)
-      .set({ hostId: remaining.id, guestId: alias, inviteToken: null })
-      .where(eq(matches.id, match.id));
+      .delete(attempts)
+      .where(and(sql`${attempts.matchId} = ANY(${keptMatches})`, eq(attempts.playerId, id)));
+    await tx.execute(sql`
+      UPDATE ${matches} AS m SET host_id = k.survivor, guest_id = k.alias, invite_token = NULL
+      FROM unnest(${keptMatches}, ${keptSurvivors}, ${keptAliases}) AS k(match_id, survivor, alias)
+      WHERE m.id = k.match_id`);
   }
   await tx.delete(profiles).where(eq(profiles.id, id));
 }
@@ -171,7 +199,7 @@ export class AccountDeletion {
       return current?.completedAt != null;
     }
     try {
-      if (this.erasePhotos && !await this.erasePhotos(entry.pendingUserId)) return false;
+      if (this.erasePhotos && !(await this.erasePhotos(entry.pendingUserId))) return false;
       await this.deleteProviderUser(entry.pendingUserId);
     } catch {
       return false;
