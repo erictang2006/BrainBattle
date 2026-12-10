@@ -42,7 +42,7 @@ struct OddOneOutMenuView: View {
             defer { busy = false }
             do {
               let room = try await APIClient(baseURL: app.configuration.apiURL).createOddSolo(roundCount: validRounds)
-              app.path.append(.liveRoom(room.code))
+              app.path.append(.liveRoom(room.code, solo: true))
             } catch { self.error = error.localizedDescription }
           }
         }.buttonStyle(BattleButtonStyle()).disabled(busy).accessibilityIdentifier("oddSolo")
@@ -57,7 +57,7 @@ struct OddOneOutMenuView: View {
           }
           ForEach(soloOnly ? [] : history.games) { game in
             Button {
-              app.path.append(.liveRoom(game.code))
+              app.path.append(.liveRoom(game.code, solo: game.mode == "solo"))
             } label: {
               HStack {
                 VStack(alignment: .leading, spacing: 5) {

@@ -166,7 +166,7 @@ struct HomeView: View {
   }
 
   private func resumeAction(_ room: LiveSnapshot, title: String, detail: String) -> some View {
-    Button { app.path.append(.liveRoom(room.code)) } label: {
+    Button { app.path.append(.liveRoom(room.code, solo: room.mode == "solo")) } label: {
       HStack(spacing: 10) {
         Image(systemName: "arrow.uturn.forward.circle.fill").font(.title3).accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 3) {

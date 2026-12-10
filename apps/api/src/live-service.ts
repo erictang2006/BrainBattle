@@ -217,7 +217,7 @@ export class LiveService {
           profile,
           roundCount,
           input.solo ? 'solo' : (input.experienceVersion ?? 0) >= 3 ? 'party' : (input.mode ?? 'duel'),
-          (input.experienceVersion ?? 0) >= 3 && !input.solo ? 8 : input.capacity ?? (input.mode === 'party' ? 8 : 2),
+          input.solo ? 1 : (input.experienceVersion ?? 0) >= 3 ? 8 : input.capacity ?? (input.mode === 'party' ? 8 : 2),
           rulesVersion,
           format,
           (room) => {
@@ -228,23 +228,26 @@ export class LiveService {
               if (version >= PROGRESSION_EXPERIENCE && !input.solo) room.progressionMode = defaultProgression(room.format);
               if (room.format === 'counting-boxes') room.rulesVersion = Math.min(version + 3, 8);
             }
-            if (!input.solo) return;
-            const now = this.now();
-            const refined = (version ?? 0) >= 4;
-            if (room.format === 'counting-boxes' && version)
-              room.survival = startBoxes([playerId], now, true, room.rulesVersion);
-            else if (room.format === 'object-memory') room.objectMemory = startObjectMemory([playerId], now, 'solo', objectArtRules(version));
-            else if (room.format === 'quick-math') room.quickMath = startQuickMath([playerId], now);
-            else if (room.format === 'odd-one-out') room.odd = startOdd([playerId], now, true, refined, polishedRoom(version) ? roundCount : undefined);
-            else if (room.format === 'reaction-time') room.reaction = startReaction([playerId], now, true);
-            else if (room.format === 'number-memory') room.numberMemory = startNumberMemory([playerId], now, true, false, false, (version ?? 0) >= 6);
-            else room.memory = startMemory([playerId], now, true, false, refined, (version ?? 0) >= 5, (version ?? 0) >= 6, memoryTransition(version));
-            room.status = 'running';
+            if (input.solo) this.startSolo(room, this.now(), polishedRoom(version) ? roundCount : undefined);
           },
         )).code;
       });
     });
     return this.view(code, playerId);
+  }
+  private startSolo(room: State, now: number, oddRounds?: number) {
+    const ids = [room.players[0].id];
+    const version = room.experienceVersion ?? 0;
+    if (room.format === 'counting-boxes' && version)
+      room.survival = startBoxes(ids, now, true, room.rulesVersion);
+    else if (room.format === 'object-memory')
+      room.objectMemory = startObjectMemory(ids, now, 'solo', objectArtRules(version));
+    else if (room.format === 'quick-math') room.quickMath = startQuickMath(ids, now);
+    else if (room.format === 'odd-one-out') room.odd = startOdd(ids, now, true, version >= 4, oddRounds);
+    else if (room.format === 'reaction-time') room.reaction = startReaction(ids, now, true);
+    else if (room.format === 'number-memory') room.numberMemory = startNumberMemory(ids, now, true, false, false, version >= 6);
+    else room.memory = startMemory(ids, now, true, false, version >= 4, version >= 5, version >= 6, memoryTransition(version));
+    room.status = 'running';
   }
   /**
    * Rejects a new lobby once the guest already hosts `openLobbyLimit` unexpired lobbies. Takes the
@@ -1406,7 +1409,7 @@ export class LiveService {
               player,
               state.roundCount ?? 1,
               state.mode ?? 'duel',
-              state.capacity ?? 2,
+              state.mode === 'solo' ? 1 : state.capacity ?? 2,
               state.format === 'visual-memory' ||
                 state.format === 'number-memory' ||
                 state.format === 'reaction-time' ||
@@ -1418,28 +1421,13 @@ export class LiveService {
                   ? 4
                   : RULES_VERSION,
               state.format ?? 'counting-boxes',
+              room => {
+                room.experienceVersion = state.experienceVersion;
+                if ((room.experienceVersion ?? 0) >= 3) room.matchNumber = 1;
+                if (state.mode === 'solo') this.startSolo(room, now, state.odd?.roundCount);
+              },
             );
-            next.experienceVersion = state.experienceVersion;
-            if ((next.experienceVersion ?? 0) >= 3) next.matchNumber = 1;
-            await tx.update(liveRooms).set({ state: next }).where(eq(liveRooms.id, next.id));
             state.rematchCode = next.code;
-            if (state.mode === 'solo') {
-              if (next.format === 'counting-boxes' && next.experienceVersion)
-                next.survival = startBoxes([id], now, true, next.rulesVersion);
-              else if (next.format === 'object-memory') next.objectMemory = startObjectMemory([id], now, 'solo', objectArtRules(next.experienceVersion));
-              else if (next.format === 'quick-math') next.quickMath = startQuickMath([id], now);
-              else if (next.format === 'odd-one-out') next.odd = startOdd([id], now, true, (next.experienceVersion ?? 0) >= 4, state.odd?.roundCount);
-              else if (next.format === 'reaction-time')
-                next.reaction = startReaction([id], now, true);
-              else if (next.format === 'number-memory')
-                next.numberMemory = startNumberMemory([id], now, true, false, false, (next.experienceVersion ?? 0) >= 6);
-              else next.memory = startMemory([id], now, true, false, (next.experienceVersion ?? 0) >= 4, (next.experienceVersion ?? 0) >= 5, (next.experienceVersion ?? 0) >= 6, memoryTransition(next.experienceVersion));
-              next.status = 'running';
-              await tx.update(liveRooms).set({
-                state: next,
-                ...((next.quickMath || next.objectMemory || next.odd?.roundCount) ? { nextWakeAt: this.nextWake(next, now) } : {}),
-              }).where(eq(liveRooms.id, next.id));
-            }
           }
           return;
         }

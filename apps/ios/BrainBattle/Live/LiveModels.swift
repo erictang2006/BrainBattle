@@ -186,6 +186,8 @@ enum LiveExperience {
   static let quickMath = 8
   static let objectMemory = 9
   static let polish = 10
+  // All shipped Solo formats fit the version understood by pre-Ghost backends.
+  static let solo = polish
   static let progression = 11
   static let current = 12
   static let header = "X-Brain-Live-Experience"

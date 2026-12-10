@@ -131,7 +131,8 @@ struct RootView: View {
           case .memoryLiveMenu: LiveMenuView(initialFormat: "visual-memory",gameSelected:true)
           case .liveMenu: LiveMenuView()
           case .joinRoom: LiveMenuView(joinOnly:true)
-          case .liveRoom(let code): LiveRoomView(code: code, playerID: app.profile?.id ?? "", apiURL: app.configuration.apiURL).id(code)
+          case .liveRoom(let code, let solo):
+            LiveRoomView(code: code, playerID: app.profile?.id ?? "", apiURL: app.configuration.apiURL, solo: solo).id(code)
           case .match(let id): MatchView(id: id, api: app.api).id(id)
           case .invitation(let token): InvitationView(token: token)
           }

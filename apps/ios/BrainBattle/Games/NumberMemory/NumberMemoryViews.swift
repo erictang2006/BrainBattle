@@ -26,7 +26,7 @@ struct NumberMemoryMenuView: View {
           if !history.games.isEmpty { Text("Recent Number Memory games").font(.headline) }
           ForEach(history.games) { game in
             Button {
-              app.path.append(.liveRoom(game.code))
+              app.path.append(.liveRoom(game.code, solo: game.mode == "solo"))
             } label: {
               HStack {
                 VStack(alignment: .leading, spacing: 4) {
@@ -63,7 +63,7 @@ struct NumberMemoryMenuView: View {
         let api = APIClient(baseURL: app.configuration.apiURL)
         _ = try await api.session()
         let room = try await api.createNumberSolo()
-        app.path.append(.liveRoom(room.code))
+        app.path.append(.liveRoom(room.code, solo: true))
       } catch { self.error = error.localizedDescription }
     }
   }

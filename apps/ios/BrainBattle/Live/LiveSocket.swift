@@ -81,7 +81,8 @@ enum SocketIOWire {
   init() {
     session = Self.sharedSession
   }
-  func run(baseURL: URL, credential: String, shouldConnect: () -> Bool = { true }) async throws {
+  func run(baseURL: URL, credential: String, experienceVersion: Int = LiveExperience.current,
+    shouldConnect: () -> Bool = { true }) async throws {
     try Task.checkCancellation()
     guard shouldConnect() else { throw CancellationError() }
     var url = URLComponents(
@@ -92,7 +93,7 @@ enum SocketIOWire {
     ]
     var request = URLRequest(url: url.url!)
     request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
-    request.setValue(String(LiveExperience.current), forHTTPHeaderField: LiveExperience.header)
+    request.setValue(String(experienceVersion), forHTTPHeaderField: LiveExperience.header)
     request.setValue("1", forHTTPHeaderField: "X-Brain-Room-Removal")
     let socket = session.webSocketTask(with: request)
     // A retry can start a new run while the previous one is still unwinding; drop the old socket now

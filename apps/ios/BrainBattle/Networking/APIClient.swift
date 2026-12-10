@@ -113,7 +113,8 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
 
   private func request<T: Decodable & Sendable>(
     _ path: String, method: String = "GET", body: Data? = nil, deleting: Bool = false,
-    retryRotatedSession: Bool = true, allocationKey: String? = nil, query: [URLQueryItem] = []
+    retryRotatedSession: Bool = true, allocationKey: String? = nil, query: [URLQueryItem] = [],
+    liveExperience: Int = LiveExperience.current
   ) async throws -> T {
     if !deleting, try deletionRecord.read() != nil {
       throw APIError(status: 401, message: "Your account deletion is in progress.")
@@ -121,7 +122,7 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     let url = baseURL.appendingPathComponent("api").appendingPathComponent(path)
     var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query))
     if path.hasPrefix("live/") {
-      request.setValue(String(LiveExperience.current), forHTTPHeaderField: LiveExperience.header)
+      request.setValue(String(liveExperience), forHTTPHeaderField: LiveExperience.header)
     }
     request.httpMethod = method
     request.httpBody = body
@@ -367,12 +368,20 @@ extension APIClient {
     return try await request(
       "live/rooms/\(code)/join", method: "POST", body: encode(["experienceVersion": LiveExperience.current]))
   }
-  func liveRoom(code: String) async throws -> LiveSnapshot {
-    try await request("live/rooms/\(code)")
+  func liveRoom(code: String, solo: Bool = false) async throws -> LiveSnapshot {
+    let path = "live/rooms/\(code)"
+    do {
+      return try await request(path, liveExperience: solo ? LiveExperience.solo : LiveExperience.current)
+    } catch let issue as APIError where !solo && issue.code == "client_update_required" {
+      // A saved room code can predate the route's Solo hint.
+      return try await request(path, liveExperience: LiveExperience.solo)
+    }
   }
   func leaveRoom(_ room: LiveSnapshot) async throws {
     struct Body: Encodable { let action = "leave"; let matchNumber: Int? }
-    let _: LiveSnapshot = try await request("live/rooms/\(room.code)/command", method:"POST",body:encode(Body(matchNumber:room.matchNumber)))
+    let _: LiveSnapshot = try await request("live/rooms/\(room.code)/command", method:"POST",
+      body:encode(Body(matchNumber:room.matchNumber)),
+      liveExperience: room.mode == "solo" ? LiveExperience.solo : LiveExperience.current)
   }
   func liveCredential() throws -> String {
     if try deletionRecord.read() != nil {

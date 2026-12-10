@@ -21,7 +21,7 @@ struct QuickMathMenuView: View {
             Label("Personal best · \(best) correct", systemImage: "star.fill").font(.headline)
           }
           ForEach(history.games) { game in
-            Button { app.path.append(.liveRoom(game.code)) } label: {
+            Button { app.path.append(.liveRoom(game.code, solo: game.mode == "solo")) } label: {
               HStack {
                 VStack(alignment: .leading) {
                   Text(game.mode == "solo" ? "Solo practice" : "Play with friends").font(.headline)

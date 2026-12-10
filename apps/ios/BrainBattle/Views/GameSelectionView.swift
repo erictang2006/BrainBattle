@@ -216,7 +216,7 @@ struct GameCatalog: View {
         case .boxes: room = try await api.createBoxesSolo()
         case .mixed: return
         }
-        app.path.append(.liveRoom(room.code))
+        app.path.append(.liveRoom(room.code, solo: true))
       } catch { app.error = error.localizedDescription }
     }
   }

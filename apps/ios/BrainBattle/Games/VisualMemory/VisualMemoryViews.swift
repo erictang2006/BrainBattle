@@ -25,7 +25,7 @@ struct VisualMemoryMenuView: View {
             Text("Recent Visual Memory games").font(.headline)
             ForEach(history.games) { game in
               Button {
-                app.path.append(.liveRoom(game.code))
+                app.path.append(.liveRoom(game.code, solo: game.mode == "solo"))
               } label: {
                 HStack {
                   VStack(alignment: .leading, spacing: 4) {
@@ -64,7 +64,7 @@ struct VisualMemoryMenuView: View {
       defer { busy = false }
       do {
         let room = try await APIClient(baseURL: app.configuration.apiURL).createMemorySolo()
-        app.path.append(.liveRoom(room.code))
+        app.path.append(.liveRoom(room.code, solo: true))
       } catch { self.error = error.localizedDescription }
     }
   }
