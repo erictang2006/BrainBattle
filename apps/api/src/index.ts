@@ -20,6 +20,8 @@ const appOptions = {
   avatarPhotosEnabled: process.env.BRAIN_AVATAR_PHOTOS_ENABLED === 'true',
   avatarCapacity: z.coerce.number().int().min(1).max(50_000)
     .parse(process.env.BRAIN_AVATAR_MAX_OBJECTS ?? '2000'),
+  // Unset (the default) keeps forwarding headers untrusted. See docs/PRODUCTION_RUNBOOK.md.
+  trustProxyHops: process.env.BRAIN_TRUST_PROXY_HOPS ? Number(process.env.BRAIN_TRUST_PROXY_HOPS) : undefined,
 };
 validateAppConfiguration(appOptions);
 // The example/fallback secret is public in this repository. With local sessions on a non-loopback host,

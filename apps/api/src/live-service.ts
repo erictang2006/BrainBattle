@@ -118,6 +118,12 @@ const roomUpdateBatch = 50;
 const roomRetryBatch = 8;
 const disconnectRetryLimit = 5;
 type RoomRetry = { at: number; failures: number; presence: boolean; persistedDeadline: boolean };
+/**
+ * Unexpired lobbies one guest may host at once. A lobby outlives an app that was force-quit for
+ * up to two hours, so this leaves room for a few abandoned lobbies beside the one in use while
+ * still bounding each guest's open rooms independently of how fast they may create them.
+ */
+export const openLobbyLimit = 5;
 /** Equal integer placement steps avoid introducing a rounding tiebreak across games. */
 export function mixedBattlePoints(playerCount: number, rank: number) {
   return 100 * (playerCount - rank);
@@ -191,38 +197,59 @@ export class LiveService {
       await requireActiveGuest(tx, playerId);
       const [profile] = await tx.select().from(profiles).where(eq(profiles.id, playerId));
       if (!profile) throw new AppError(401, 'Restore your guest profile first.');
-      return allocate(tx, playerId, key, `room:create:${JSON.stringify(input)}`, this.now(), async () => (await this.insertRoom(
-        tx,
-        profile,
-        roundCount,
-        input.solo ? 'solo' : (input.experienceVersion ?? 0) >= 3 ? 'party' : (input.mode ?? 'duel'),
-        (input.experienceVersion ?? 0) >= 3 && !input.solo ? 8 : input.capacity ?? (input.mode === 'party' ? 8 : 2),
-        rulesVersion,
-        format,
-        (room) => {
-          const version = input.experienceVersion;
-          if (version) {
-            room.experienceVersion = version;
-            if (version >= 3) room.matchNumber = 1;
-            if (version >= PROGRESSION_EXPERIENCE && !input.solo) room.progressionMode = defaultProgression(room.format);
-            if (room.format === 'counting-boxes') room.rulesVersion = Math.min(version + 3, 8);
-          }
-          if (!input.solo) return;
-          const now = this.now();
-          const refined = (version ?? 0) >= 4;
-          if (room.format === 'counting-boxes' && version)
-            room.survival = startBoxes([playerId], now, true, room.rulesVersion);
-          else if (room.format === 'object-memory') room.objectMemory = startObjectMemory([playerId], now, 'solo', objectArtRules(version));
-          else if (room.format === 'quick-math') room.quickMath = startQuickMath([playerId], now);
-          else if (room.format === 'odd-one-out') room.odd = startOdd([playerId], now, true, refined, polishedRoom(version) ? roundCount : undefined);
-          else if (room.format === 'reaction-time') room.reaction = startReaction([playerId], now, true);
-          else if (room.format === 'number-memory') room.numberMemory = startNumberMemory([playerId], now, true, false, false, (version ?? 0) >= 6);
-          else room.memory = startMemory([playerId], now, true, false, refined, (version ?? 0) >= 5, (version ?? 0) >= 6, memoryTransition(version));
-          room.status = 'running';
-        },
-      )).code);
+      // The slot check runs inside allocate's callback, so replaying a completed idempotent
+      // request returns its room without being counted against the guest's open lobbies.
+      return allocate(tx, playerId, key, `room:create:${JSON.stringify(input)}`, this.now(), async () => {
+        if (!input.solo) await this.reserveLobby(tx, playerId);
+        return (await this.insertRoom(
+          tx,
+          profile,
+          roundCount,
+          input.solo ? 'solo' : (input.experienceVersion ?? 0) >= 3 ? 'party' : (input.mode ?? 'duel'),
+          (input.experienceVersion ?? 0) >= 3 && !input.solo ? 8 : input.capacity ?? (input.mode === 'party' ? 8 : 2),
+          rulesVersion,
+          format,
+          (room) => {
+            const version = input.experienceVersion;
+            if (version) {
+              room.experienceVersion = version;
+              if (version >= 3) room.matchNumber = 1;
+              if (version >= PROGRESSION_EXPERIENCE && !input.solo) room.progressionMode = defaultProgression(room.format);
+              if (room.format === 'counting-boxes') room.rulesVersion = Math.min(version + 3, 8);
+            }
+            if (!input.solo) return;
+            const now = this.now();
+            const refined = (version ?? 0) >= 4;
+            if (room.format === 'counting-boxes' && version)
+              room.survival = startBoxes([playerId], now, true, room.rulesVersion);
+            else if (room.format === 'object-memory') room.objectMemory = startObjectMemory([playerId], now, 'solo', objectArtRules(version));
+            else if (room.format === 'quick-math') room.quickMath = startQuickMath([playerId], now);
+            else if (room.format === 'odd-one-out') room.odd = startOdd([playerId], now, true, refined, polishedRoom(version) ? roundCount : undefined);
+            else if (room.format === 'reaction-time') room.reaction = startReaction([playerId], now, true);
+            else if (room.format === 'number-memory') room.numberMemory = startNumberMemory([playerId], now, true, false, false, (version ?? 0) >= 6);
+            else room.memory = startMemory([playerId], now, true, false, refined, (version ?? 0) >= 5, (version ?? 0) >= 6, memoryTransition(version));
+            room.status = 'running';
+          },
+        )).code;
+      });
     });
     return this.view(code, playerId);
+  }
+  /**
+   * Rejects a new lobby once the guest already hosts `openLobbyLimit` unexpired lobbies. Takes the
+   * guest's allocation lock (the same key allocate() uses, so both nest in one transaction) to
+   * make the count and the following insert atomic against concurrent creates by that guest.
+   * Solo rooms start running and rooms that have started, closed or expired no longer count.
+   */
+  private async reserveLobby(tx: Transaction, hostId: string) {
+    await tx.execute(sql`select pg_advisory_xact_lock(184052, hashtext(${hostId}))`);
+    const open = await tx.select({ id: liveRooms.id }).from(liveRooms).where(and(
+      sql`${liveRooms.state}->>'status' = 'lobby'`,
+      sql`${liveRooms.state}->>'hostId' = ${hostId}`,
+      sql`(${liveRooms.state}->>'expiresAt')::bigint > ${this.now()}`,
+    )).limit(openLobbyLimit);
+    if (open.length >= openLobbyLimit)
+      throw new AppError(429, `You already have ${openLobbyLimit} open rooms. Leave one, or wait for an unused room to expire, before opening another.`);
   }
   private async insertRoom(
     db: Database | Transaction,
@@ -1320,6 +1347,9 @@ export class LiveService {
           if (state.status !== 'completed')
             throw new AppError(409, 'Finish this match before a rematch.');
           if (!state.rematchCode) {
+            // A legacy rematch opens a new lobby hosted by the requester; v3+ party rematches
+            // above reuse this room and joining an existing rematch lobby allocates nothing.
+            if (state.mode !== 'solo') await this.reserveLobby(tx, id);
             const next = await this.insertRoom(
               tx,
               player,

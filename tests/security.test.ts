@@ -188,8 +188,9 @@ it('requires the configured Origin for production cookie mutations and permits n
 
 it('charges one guest across room creation routes without blocking another guest', async () => {
   const first = await player(), second = await player();
+  // Rotate lobby, solo and match routes: one guest may host only a few open lobbies at once.
   for (let i = 0; i < 15; i++) {
-    const route = i % 2 === 0 ? 'live/rooms' : 'matches';
+    const route = ['live/rooms', 'matches', 'quick-math/solo'][i % 3];
     const body = route === 'matches' ? { mode: 'solo' } : {};
     expect((await first.request('POST', route, body)).statusCode).toBe(200);
   }
@@ -204,11 +205,11 @@ it('charges one guest across room creation routes without blocking another guest
 
 it('releases per-player connection capacity when an authenticated client disconnects', async () => {
   const guest = await player();
-  const peers = await Promise.all(Array.from({ length: 8 }, () => connect(guest.headers)));
+  const peers = await Promise.all(Array.from({ length: 6 }, () => connect(guest.headers)));
   try {
     await expect(connect(guest.headers)).rejects.toThrow('Too many connections');
     peers.pop()!.disconnect();
-    await expect.poll(() => server.io.sockets.sockets.size).toBe(7);
+    await expect.poll(() => server.io.sockets.sockets.size).toBe(5);
     peers.push(await connect(guest.headers));
   } finally {
     for (const peer of peers) peer.disconnect();
