@@ -6,6 +6,7 @@ import Observation
   let playerID: String
   let api: APIClient
   var retainedResult: LiveSnapshot?
+  private(set) var ghostIntroductionMatch: Int?
   var displayRoom: LiveSnapshot? { retainedResult ?? room }
   var room: LiveSnapshot?
   var connection = "Connecting…"
@@ -159,8 +160,11 @@ import Observation
       state.memory?.startsAt == update.startsAt, update.player.playerId == playerID,
       let previous = state.memory?.players.first(where: { $0.playerId == playerID })
     else { return false }
-    return previous.turnID == update.player.turnID &&
-      ["prepare", "display", "recall"].contains(previous.phase) && update.player.phase == "recall"
+    let ghost = state.ghostPoints(for: playerID) != nil
+    let sourceOpen = ["prepare", "display", "recall"].contains(previous.phase)
+    let acceptsGhostCompletion = ghost && update.player.phase == "cleared" && state.memory?.reveal == nil
+    return previous.turnID == update.player.turnID && (sourceOpen || (ghost && previous.phase == "cleared")) &&
+      (update.player.phase == "recall" || acceptsGhostCompletion)
   }
   func reconcileMemory(_ update: MemoryUpdate) {
     guard let state = room, update.revision > max(state.revision, memoryReceipt?.revision ?? -1),
@@ -171,6 +175,7 @@ import Observation
     for tile in update.player.correct + update.player.wrong {
       memoryPending.remove("\(update.player.turnID).\(tile)")
     }
+    if update.player.phase == "cleared" { resetMemoryQueue() }
   }
   func reconcile(_ state: LiveSnapshot) {
     guard !removedFromCurrentRoom, state.code == code, state.revision >= (room?.revision ?? -1) else { return }
@@ -296,6 +301,16 @@ import Observation
     }
     if room?.status != "running", state.status == "running" {
       LiveTiming.event("Initial gameplay state applied")
+    }
+    if let previous = room, previous.id == state.id, previous.matchNumber == state.matchNumber,
+      previous.status == "running", state.status == "running", connected,
+      previous.ghostPoints(for: playerID) == nil, state.ghostPoints(for: playerID) != nil {
+      let memoryPhase = state.memory?.players.first { $0.playerId == playerID }?.phase
+      let numberPhase = state.numberMemory?.players.first { $0.playerId == playerID }?.phase
+      if state.round?.results != nil || numberPhase == "finished"
+        || memoryPhase == "finished" || state.objectMemory?.phase == "recognition" {
+        ghostIntroductionMatch = state.matchNumber
+      }
     }
     room = state
     if let pending = oddPending, let game = state.odd,
@@ -788,7 +803,7 @@ import Observation
   func memorySelection(tile: Int) {
     guard connected, let p = memoryPlayer, let clock else { return }
     let now = clock.milliseconds()
-    guard p.canSelect(tile, at: now),
+    guard p.canSelect(tile, at: now, ghost: room?.ghostPoints(for: playerID) != nil),
       room?.memory?.endsAt.map({ now < $0 }) ?? true,
       room?.memory?.deadline.map({ now < $0 }) ?? true
     else { return }
@@ -828,7 +843,7 @@ import Observation
       // Coalesce taps during the same short burst, without waiting for an ACK.
       let measuredRTT = (uncertainty ?? 0) * 2
       // Coalesce more on slower links so a rapid burst can stay within the four outstanding requests.
-      let wait = (room?.experienceVersion ?? 0) >= LiveExperience.current
+      let wait = (room?.experienceVersion ?? 0) >= LiveExperience.progression
         ? min(30, max(8, ceil(measuredRTT / 6))) : 35
       do { try await Task.sleep(for: .milliseconds(wait)) } catch { return }
       guard scope == memoryScope else { return }

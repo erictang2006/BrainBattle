@@ -71,6 +71,30 @@ final class VisualMemoryTests: XCTestCase {
       XCTAssertFalse(try player(phase: phase).canSelect(1, at: 5000))
     }
   }
+  @MainActor func testGhostSelectionAndTerminalReceiptKeepTheRoomRevisionIndependent() throws {
+    let model = LiveRoomModel(code: "ABC234", playerID: "you",
+      apiURL: URL(string: "https://api.example.invalid")!)
+    let ghost = try player(phase: "recall", lives: 0, wrong: [4, 5, 6, 7])
+    XCTAssertTrue(ghost.canSelect(15, at: 3000, ghost: true))
+    XCTAssertFalse(ghost.canSelect(4, at: 3000, ghost: true))
+    XCTAssertFalse(ghost.canSelect(15, at: 3000))
+    let standing = try JSONDecoder().decode(LiveStanding.self, from: Data(
+      #"{"playerId":"you","points":0,"roundWins":0,"totalScore":0,"rank":3,"ghostPoints":0}"#.utf8))
+    XCTAssertEqual(standing.ghostPoints, 0)
+    let state = LiveSnapshot(matchNumber: 1, format: "visual-memory",
+      memory: MemoryGame(startsAt: 1000, endsAt: nil, players: [ghost]),
+      id: "room", code: "ABC234", revision: 3, rulesVersion: 1, status: "running",
+      hostId: "other", mode: "party", capacity: 8, lineup: [], roundCount: 1,
+      expiresAt: 60_000, serverNow: 3000, players: [], standings: [standing], nextAt: nil,
+      rematchCode: nil, round: nil)
+    model.reconcile(state)
+    let cleared = try player(phase: "cleared", lives: 0, correct: [0, 1, 2, 3, 8])
+    model.reconcileMemory(MemoryUpdate(code: state.code, matchNumber: 1, revision: 4,
+      startsAt: 1000, player: cleared))
+    XCTAssertEqual(model.memoryPlayer?.phase, "cleared")
+    XCTAssertEqual(model.room?.revision, 3)
+    XCTAssertNil(model.ghostIntroductionMatch)
+  }
   func testLiveProjectionDecodesIndependentLifeCountersAndFinalResults() throws {
     let object: [String: Any] = [
       "startsAt": 1000, "endsAt": 121000,

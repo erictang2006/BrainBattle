@@ -126,10 +126,14 @@ struct NumberMemoryRoomContent: View {
                   }
                 }
                 Spacer(minLength: 0)
-                Label(
-                  entry.advances ? "Advances" : "Eliminated",
-                  systemImage: entry.advances ? "checkmark.circle" : "xmark.circle"
-                ).font(.caption)
+                if let points = room.ghostPoints(for: entry.playerId) {
+                  GhostBadge(points: points)
+                } else {
+                  Label(
+                    entry.advances ? "Advances" : "Eliminated",
+                    systemImage: entry.advances ? "checkmark.circle" : "xmark.circle"
+                  ).font(.caption)
+                }
               }
             }
             if room.progressionGate == nil, let clock=model.clock {
@@ -137,10 +141,16 @@ struct NumberMemoryRoomContent: View {
                 destination:reveal.players.filter(\.advances).count <= 1 ? "Final results" : "Next level")
             }
           }
+          if room.hasGhosts { rankings }
         } else if p.phase == "finished", room.status != "completed",
           room.numberMemory?.elimination == true
         {
-          Text("Eliminated · Spectating the remaining players").font(.headline)
+          if let points = room.ghostPoints(for: model.playerID) {
+            GhostBadge(points: points)
+            Text("Waiting for the survivors to finish this number.").font(.headline)
+          } else {
+            Text("Eliminated · Spectating the remaining players").font(.headline)
+          }
         } else if room.status == "completed" || p.phase == "finished" {
           results(p)
         } else if let clock = model.clock {
@@ -155,6 +165,9 @@ struct NumberMemoryRoomContent: View {
                 Text("Level \(p.level)").font(.title3.weight(.semibold))
                   .accessibilityIdentifier("numberLevel")
                 Spacer()
+                if let points = room.ghostPoints(for: model.playerID) {
+                  GhostBadge(points: points)
+                }
               }
 
               if !active {
@@ -211,7 +224,7 @@ struct NumberMemoryRoomContent: View {
       Image(systemName: "checkmark.circle.fill").font(.system(size: 62))
         .foregroundStyle(theme.ink).symbolEffect(.bounce, value: p.completedLevel)
         .accessibilityHidden(true)
-      Text("Level \(p.completedLevel) cleared!").font(.title2.bold())
+      Text("Level \(p.level) cleared!").font(.title2.bold())
         .accessibilityIdentifier("numberSuccess")
       Text(
         room.mode != "solo" && p.nextAt == nil
@@ -229,7 +242,7 @@ struct NumberMemoryRoomContent: View {
     VStack(alignment: .leading, spacing: 18) {
       ResultHero(title: resultTitle, identifier: "numberGameOver")
       if room.mode != "solo" && room.status == "completed" {
-        if room.isHeadToHead {
+        if room.isHeadToHead && !room.hasGhosts {
           LiveResultComparison(room: room, playerID: model.playerID)
         } else {
           FinalRankings(room: room) { standing, player in
@@ -288,12 +301,27 @@ struct NumberMemoryRoomContent: View {
   private var rankings: some View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Live progress").font(.headline)
-      if room.players.count > 4 {
+      if room.hasGhosts {
+        if room.players.count > 4 {
+          ScrollView { ghostProgressRows }.frame(maxHeight: 220)
+        } else {
+          ghostProgressRows
+        }
+      } else if room.players.count > 4 {
         ScrollView { progressRows }.frame(maxHeight: 190)
       } else {
         progressRows
       }
     }.padding(12).background(theme.surface, in: RoundedRectangle(cornerRadius: 18))
+  }
+
+  private var ghostProgressRows: some View {
+    LiveRankingRows(room: room) { standing, player in
+      HStack(spacing: 4) {
+        RankedResultRow(standing: standing, player: player, score: "\(standing.totalScore / 1000) levels")
+        if let player { safetyAction(player) }
+      }
+    }
   }
 
   private var progressRows: some View {

@@ -137,6 +137,8 @@ struct LiveRoomView: View {
   @State private var completedReveals: Set<Int> = []
   @State private var showFinalResults = false
   @State private var shownMemoryResultDeadline: Double = 0
+  @State private var showGhostIntroduction = false
+  @State private var introducedGhostMatch: Int?
   init(code: String, playerID: String, apiURL: URL) {
     _model = State(initialValue: LiveRoomModel(code: code, playerID: playerID, apiURL: apiURL))
   }
@@ -148,7 +150,8 @@ struct LiveRoomView: View {
       return room.status == "completed" || (model.memoryPlayer?.phase == "finished" && room.memory?.shared != true)
     }
     if room.isNumberMemory {
-      return room.status == "completed" || (model.numberPlayer?.phase == "finished" && model.room?.numberMemory?.reveal == nil)
+      return room.status == "completed" || (model.numberPlayer?.phase == "finished"
+        && room.ghostPoints(for: model.playerID) == nil && model.room?.numberMemory?.reveal == nil)
     }
     if room.isReactionTime {
       return room.status == "completed" || model.reactionPlayer?.phase == "finished"
@@ -202,6 +205,14 @@ struct LiveRoomView: View {
         }
         .onChange(of: showingResults) { _, showing in
           if showing, model.displayRoom?.isVisualMemory != true { scroll.scrollTo("roomTop", anchor: .top) }
+        }
+        .task(id: model.ghostIntroductionMatch) {
+          guard let match = model.ghostIntroductionMatch, match == model.room?.matchNumber,
+            match != introducedGhostMatch else { return }
+          introducedGhostMatch = match
+          showGhostIntroduction = true
+          try? await Task.sleep(for: .seconds(2))
+          showGhostIntroduction = false
         }
         .task(id: "\(resultActionsVisible):\(memoryResultReadyAt)") {
           guard resultActionsVisible, let room = model.displayRoom, room.isVisualMemory else { return }
@@ -364,10 +375,16 @@ struct LiveRoomView: View {
           ProgressView(value: Double(mixed.games.count), total: Double(mixed.total)).tint(
             theme.purple)
         } else if let round = room.round {
-          Text(
-            room.survival != nil
-              ? "Level \(round.number)" : "Round \(round.number) of \(room.roundCount)"
-          ).font(.caption.bold())
+          HStack {
+            Text(
+              room.survival != nil
+                ? "Level \(round.number)" : "Round \(round.number) of \(room.roundCount)"
+            ).font(.caption.bold())
+            if let points = room.ghostPoints(for: model.playerID) {
+              Spacer(minLength: 8)
+              GhostBadge(points: points)
+            }
+          }
           if room.survival == nil {
             ProgressView(
               value: Double(round.results == nil ? round.number - 1 : round.number),
@@ -380,7 +397,8 @@ struct LiveRoomView: View {
     if let room = model.room, room.isVisualMemory, room.status == "running",
       let p = model.memoryPlayer, let clock = model.clock
     {
-      VisualMemoryStatusHeader(player: p, clock: clock, endsAt: room.memory?.endsAt)
+      VisualMemoryStatusHeader(player: p, clock: clock, endsAt: room.memory?.endsAt,
+        ghostPoints: room.ghostPoints(for: model.playerID))
     }
   }
 
@@ -394,8 +412,7 @@ struct LiveRoomView: View {
     } else if let room = model.displayRoom, room.status == "lobby" {
       lobbyActions(room)
     } else if let room = model.room, let round = room.round, round.results == nil,
-      room.survival?.players.first(where: { $0.playerId == model.playerID })?.eliminated
-        != true,
+      canAnswerBoxes(room),
       let clock = model.clock
     {
       // Submission only arrives with a new snapshot, so skip the 0.1s timer entirely
@@ -435,6 +452,10 @@ struct LiveRoomView: View {
           .font(.footnote).foregroundStyle(theme.muted)
       }
       if let room = model.displayRoom {
+        if showGhostIntroduction, room.status == "running", room.matchNumber == model.ghostIntroductionMatch,
+          room.ghostPoints(for: model.playerID) != nil {
+          GhostIntroduction()
+        }
         if room.status == "lobby" {
           lobby(room)
         } else if room.mixed != nil, room.status == "completed" {
@@ -634,11 +655,16 @@ struct LiveRoomView: View {
               }
             }
             Spacer()
-            Text(
-              room.survival != nil
-                ? "\(result.submittedAnswer.map(String.init) ?? "—") · \(result.forfeited ? "Forfeited" : result.correct ? "Advances" : "Eliminated")"
-                : "\(result.score)"
-            ).bold()
+            if room.ghostPoints(for: result.playerId) != nil {
+              Text("\(result.submittedAnswer.map(String.init) ?? "—") · \(result.correct ? "Correct" : "Incorrect")")
+                .font(.subheadline.bold())
+            } else {
+              Text(
+                room.survival != nil
+                  ? "\(result.submittedAnswer.map(String.init) ?? "—") · \(result.forfeited ? "Forfeited" : result.correct ? "Advances" : "Eliminated")"
+                  : "\(result.score)"
+              ).bold()
+            }
             if room.mode == "party" && room.survival == nil {
               Text("+\(result.points ?? 0) pts").font(.caption.bold())
             }
@@ -662,6 +688,7 @@ struct LiveRoomView: View {
       }
     }
     if room.survival == nil { standings(room) }
+    if room.hasGhosts { participants(room) }
   }
 
   private func progressionReadiness(_ room: LiveSnapshot, gate: LiveProgressionGate) -> some View {
@@ -726,7 +753,7 @@ struct LiveRoomView: View {
                 }
               }
             }.scrollIndicators(.hidden)
-            if let deadline=room.survival?.readyDeadline {
+            if mine, let deadline=room.survival?.readyDeadline {
               Text("Ready within \(max(0,Int(ceil((deadline-now)/1000))))s to stay in the match.")
                 .font(.caption).foregroundStyle(theme.muted)
             }
@@ -737,7 +764,11 @@ struct LiveRoomView: View {
             }.buttonStyle(BattleButtonStyle())
               .disabled(!model.connected || model.busy || ready.contains(model.playerID) || now < (room.survival?.reviewUntil ?? 0))
               .accessibilityIdentifier("liveNextReady")
-          } else {Text("Watching the survivors ready up.").font(.subheadline).foregroundStyle(theme.muted)}
+          } else {
+            Text(room.ghostPoints(for: model.playerID) == nil
+              ? "Watching the survivors ready up." : "Your next puzzle starts when the survivors are ready.")
+              .font(.subheadline).foregroundStyle(theme.muted)
+          }
         }
       }
     }
@@ -874,17 +905,20 @@ struct LiveRoomView: View {
     if let clock = model.clock {
       LiveGameView(
         progressive: room.survival != nil,
-        spectating: room.survival?.players.first(where: { $0.playerId == model.playerID })?
-          .eliminated == true, round: round, clock: clock, playerID: model.playerID,
+        spectating: !canAnswerBoxes(room), round: round, clock: clock, playerID: model.playerID,
         count: $model.count,
         active: scenePhase == .active,
         enabled: model.connected && !model.busy && !model.answerAwaitingConfirmation
-          && room.survival?.players.first(where: { $0.playerId == model.playerID })?.eliminated
-            != true
+          && canAnswerBoxes(room)
       ) { Task { _ = await model.command(action: "submit") } }
     } else {
       ProgressView("Synchronizing clocks…")
     }
+  }
+  private func canAnswerBoxes(_ room: LiveSnapshot) -> Bool {
+    if let player = room.players.first(where: { $0.id == model.playerID }), player.forfeited { return false }
+    return room.survival?.players.first(where: { $0.playerId == model.playerID })?.eliminated != true
+      || room.ghostPoints(for: model.playerID) != nil
   }
   private func results(_ room: LiveSnapshot) -> some View {
     let winners = room.standings.filter { standing in
@@ -907,7 +941,7 @@ struct LiveRoomView: View {
           : room.mixed != nil
             ? "Mixed Battle · \(room.mixed?.total ?? 5) games" : "Counting Boxes · \(room.roundCount) rounds"
       ).font(.subheadline).foregroundStyle(theme.muted)
-      if room.isHeadToHead {
+      if room.isHeadToHead && !room.hasGhosts {
         LiveResultComparison(room: room, playerID: model.playerID)
       } else if room.mode != "solo" {
         FinalRankings(room: room) { standing, player in
@@ -1159,18 +1193,27 @@ struct LiveRoomView: View {
   }
   private func participants(_ room: LiveSnapshot) -> some View {
     VStack(spacing: 16) {
-      ForEach(room.players) { player in
-        HStack(spacing: 12) {
-          PlayerAvatar(
-            name: player.name, color: theme.lavender, avatarId: player.avatarId, size: 44)
-          VStack(alignment: .leading, spacing: 3) {
-            Text(player.name + (player.id == model.playerID ? " · You" : "")).font(.headline)
-            Text(playerStatus(player, room: room))
-              .font(.caption).foregroundStyle(theme.muted)
+      if room.hasGhosts {
+        LiveRankingRows(room: room) { standing, player in
+          HStack(spacing: 4) {
+            RankedResultRow(standing: standing, player: player, score: "\(standing.roundWins) levels")
+            if let player { safetyAction(player, room: room) }
           }
-          Spacer()
-          if player.id == room.hostId { Text("Host").font(.caption.bold()) }
-          safetyAction(player, room: room)
+        }
+      } else {
+        ForEach(room.players) { player in
+          HStack(spacing: 12) {
+            PlayerAvatar(
+              name: player.name, color: theme.lavender, avatarId: player.avatarId, size: 44)
+            VStack(alignment: .leading, spacing: 3) {
+              Text(player.name + (player.id == model.playerID ? " · You" : "")).font(.headline)
+              Text(playerStatus(player, room: room))
+                .font(.caption).foregroundStyle(theme.muted)
+            }
+            Spacer()
+            if player.id == room.hostId { Text("Host").font(.caption.bold()) }
+            safetyAction(player, room: room)
+          }
         }
       }
     }.padding(20).background(theme.surface, in: RoundedRectangle(cornerRadius: 24))

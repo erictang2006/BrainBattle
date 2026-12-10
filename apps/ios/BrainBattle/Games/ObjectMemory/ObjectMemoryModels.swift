@@ -111,6 +111,7 @@ struct ObjectMemoryGame: Decodable, Sendable {
     let selected: Bool?
     let until: Double
     let object: MemoryObject?
+    var ghostAnswer: Bool? = nil
   }
 
   struct PrivateView: Decodable, Sendable {

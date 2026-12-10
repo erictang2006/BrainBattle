@@ -27,7 +27,7 @@ import { clientAddress, isIntermediaryAddress, maxTrustProxyHops, minuteBudget, 
 import { GuestEnrollment } from './guest-enrollment.js';
 import { AccountDeletion } from './account-deletion.js';
 import { LiveService } from './live-service.js';
-import { liveCode, liveCommand, createLiveInput, liveExperience, POLISH_EXPERIENCE, PROGRESSION_EXPERIENCE } from '@brain/shared/live';
+import { liveCode, liveCommand, createLiveInput, liveExperience, POLISH_EXPERIENCE, PROGRESSION_EXPERIENCE, GHOST_EXPERIENCE } from '@brain/shared/live';
 import type { LiveAck } from '@brain/shared';
 
 type Options = {
@@ -132,7 +132,7 @@ export async function createApp(options: Options) {
   const service = new GameService(options.db, options.origin, options.now);
   const live = new LiveService(options.db, options.now, undefined, options.multiplayerTrace);
   const liveCapability = (value: unknown) =>
-    [PROGRESSION_EXPERIENCE, POLISH_EXPERIENCE, OBJECT_MEMORY_EXPERIENCE, QUICK_MATH_EXPERIENCE]
+    [GHOST_EXPERIENCE, PROGRESSION_EXPERIENCE, POLISH_EXPERIENCE, OBJECT_MEMORY_EXPERIENCE, QUICK_MATH_EXPERIENCE]
       .find(version => String(version) === value) ?? 0;
   const moderation = new ModerationService(options.db, live, options.now);
   await app.register(cookie, { secret: options.secret });

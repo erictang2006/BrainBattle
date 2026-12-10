@@ -74,6 +74,7 @@ struct ObjectMemoryRoomContent: View {
   let active: Bool
 
   private var me: ObjectMemoryProgress? { game.players.first { $0.playerId == model.playerID } }
+  private var ghostPoints: Int? { room.ghostPoints(for: model.playerID) }
   private var feedbackID: String? {
     game.you?.feedback.map { "\(game.stageStartedAt).\(game.level).\($0.index)" }
   }
@@ -90,7 +91,7 @@ struct ObjectMemoryRoomContent: View {
             Label("Your timer keeps running.", systemImage: "eye.slash").font(.headline)
           } else if game.phase == "review" {
             review(now: now)
-          } else if (me?.lives ?? 0) == 0 && game.you?.feedback == nil {
+          } else if (me?.lives ?? 0) == 0 && ghostPoints == nil && game.you?.feedback == nil {
             waiting(eliminated: true)
           } else if now < game.memorizeAt {
             VStack(spacing: 14) {
@@ -123,7 +124,8 @@ struct ObjectMemoryRoomContent: View {
       if feedback.correct {
         SoundEffects.shared.play(.correct, scope: audioScope, event: key)
       } else {
-        SoundEffects.shared.play((me?.lives ?? 0) == 0 ? .heartLoss : .incorrect, scope: audioScope, event: key)
+        SoundEffects.shared.play((me?.lives ?? 0) == 0 && feedback.ghostAnswer != true ? .heartLoss : .incorrect,
+          scope: audioScope, event: key)
         if !reduceMotion {
           shake = 0
           withAnimation(.linear(duration: 0.26)) { shake = 1 }
@@ -146,14 +148,18 @@ struct ObjectMemoryRoomContent: View {
       Text("Level \(game.level)").font(theme.display(.title3))
         .accessibilityIdentifier("objectMemoryLevel")
       Spacer(minLength: 8)
-      HStack(spacing: 4) {
-        ForEach(0..<3, id: \.self) { index in
-          Image(systemName: index < (me?.lives ?? 0) ? "heart.fill" : "heart")
-            .foregroundStyle(index < (me?.lives ?? 0) ? theme.orange : theme.muted)
-        }
-      }.accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(me?.lives ?? 0) lives remaining")
-        .accessibilityIdentifier("objectMemoryLives")
+      if let ghostPoints {
+        GhostBadge(points: ghostPoints)
+      } else {
+        HStack(spacing: 4) {
+          ForEach(0..<3, id: \.self) { index in
+            Image(systemName: index < (me?.lives ?? 0) ? "heart.fill" : "heart")
+              .foregroundStyle(index < (me?.lives ?? 0) ? theme.orange : theme.muted)
+          }
+        }.accessibilityElement(children: .ignore)
+          .accessibilityLabel("\(me?.lives ?? 0) lives remaining")
+          .accessibilityIdentifier("objectMemoryLives")
+      }
     }
   }
 
@@ -207,6 +213,9 @@ struct ObjectMemoryRoomContent: View {
         if let feedback {
           if feedback.correct {
             Label("Correct", systemImage: "checkmark").accessibilityIdentifier("objectMemoryFeedback")
+          } else if feedback.ghostAnswer == true {
+            Label(feedback.selected == nil ? "Time’s up" : "Incorrect", systemImage: "xmark.circle")
+              .foregroundStyle(theme.orange).accessibilityIdentifier("objectMemoryFeedback")
           } else {
             Label(feedback.selected == nil ? "Time’s up · One life lost" : "One life lost", systemImage: "heart.slash")
               .foregroundStyle(theme.orange).accessibilityIdentifier("objectMemoryFeedback")
@@ -242,17 +251,20 @@ struct ObjectMemoryRoomContent: View {
 
   private func waiting(eliminated: Bool) -> some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(eliminated ? "Spectating" : "Level complete").font(theme.display(.title2))
-      Text("\(me?.correct ?? 0) correct · \(me?.lives ?? 0) lives left")
-        .font(.subheadline.monospacedDigit())
-      Text("The other players are finishing this level.").font(.subheadline).foregroundStyle(theme.muted)
+      Text(eliminated ? "Spectating" : "Level complete")
+        .font(theme.display(.title2))
+      if ghostPoints == nil {
+        Text("\(me?.correct ?? 0) correct · \(me?.lives ?? 0) lives left")
+          .font(.subheadline.monospacedDigit())
+      }
+      Text("The survivors are finishing this level.").font(.subheadline).foregroundStyle(theme.muted)
     }.accessibilityIdentifier("objectMemoryWaiting")
   }
 
   private func review(now: Double) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Level \(game.level) complete").font(theme.display(.title2))
-      if let me {
+      if let me, ghostPoints == nil {
         Text("\(me.levelCorrect) correct this level · \(me.lives) lives left").font(.subheadline.monospacedDigit())
       }
       if room.progressionGate == nil, let next = game.reviewUntil {
@@ -265,19 +277,28 @@ struct ObjectMemoryRoomContent: View {
   private var playerProgress: some View {
     VStack(alignment: .leading, spacing: 5) {
       Text(game.phase == "review" ? "Level summary" : "Around the room").font(.subheadline.bold())
-      ForEach(room.players) { player in
-        if let progress = game.players.first(where: { $0.playerId == player.id }) {
-          HStack(spacing: 8) {
-            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 24)
-            Text(player.name).lineLimit(1)
-            Spacer(minLength: 6)
-            if game.phase == "review" {
-              Text("\(progress.levelCorrect) correct · \(progress.lives) lives")
-            } else {
-              Text(player.forfeited ? "Left" : progress.lives == 0 ? "Spectating" :
-                progress.waiting ? "Ready for next level" : "\(progress.lives) lives")
-            }
-          }.font(.caption)
+      if room.hasGhosts {
+        LiveRankingRows(room: room) { standing, player in
+          let progress = game.players.first { $0.playerId == standing.playerId }
+          let score = standing.ghostPoints == nil ? "\(progress?.lives ?? 0) lives"
+            : "\(progress?.correct ?? 0) correct"
+          RankedResultRow(standing: standing, player: player, score: score)
+        }
+      } else {
+        ForEach(room.players) { player in
+          if let progress = game.players.first(where: { $0.playerId == player.id }) {
+            HStack(spacing: 8) {
+              PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 24)
+              Text(player.name).lineLimit(1)
+              Spacer(minLength: 6)
+              if game.phase == "review" {
+                Text("\(progress.levelCorrect) correct · \(progress.lives) lives")
+              } else {
+                Text(player.forfeited ? "Left" : progress.lives == 0 ? "Spectating" :
+                  progress.waiting ? "Ready for next level" : "\(progress.lives) lives")
+              }
+            }.font(.caption)
+          }
         }
       }
     }.padding(10).battleCard(theme.surface, radius: theme.controlRadius)
@@ -326,13 +347,11 @@ struct ObjectMemoryRankings: View {
   let game: ObjectMemoryGame
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text("Final rankings").font(.headline).accessibilityAddTraits(.isHeader)
-      ForEach(game.players.sorted { $0.rank < $1.rank }, id: \.playerId) { score in
+    FinalRankings(room: room) { standing, player in
+      if let score = game.players.first(where: { $0.playerId == standing.playerId }) {
         RankedResultRow(
-          standing: LiveStanding(playerId: score.playerId, points: 0, roundWins: 0,
-            totalScore: score.correct, rank: score.rank),
-          player: room.players.first { $0.id == score.playerId },
+          standing: standing,
+          player: player,
           score: "Level \(score.levelReached) · \(score.correct) correct",
           detail: "\(score.accuracy) accuracy · \(score.lives) lives"
         )

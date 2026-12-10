@@ -31,12 +31,12 @@ function boundary(state: ProgressionState) {
   if (memory?.reveal && !memory.reveal.final && !memory.finished) {
     const reveal = memory.reveal;
     return { turn: `memory:${reveal.level}.${reveal.attempt}`,
-      eligible: memory.players.filter(p => p.phase !== 'finished').map(p => p.playerId),
+      eligible: memory.players.filter(p => !p.ghost && p.phase !== 'finished').map(p => p.playerId),
       minimum: 2, endAt: memory.endsAt, schedule: (at: number) => { reveal.nextAt = at; } };
   }
   if (numberMemory?.reveal && !numberMemory.finished) {
     const reveal = numberMemory.reveal;
-    const survivors = numberMemory.players.filter(p => p.phase !== 'finished');
+    const survivors = numberMemory.players.filter(p => !p.ghost && p.phase !== 'finished');
     return { turn: `number:${reveal.level}`, eligible: survivors.map(p => p.playerId),
       minimum: 2, endAt: reveal.level >= 30 ? 0 : numberMemory.endsAt,
       schedule: (at: number) => { reveal.nextAt = at; } };

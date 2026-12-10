@@ -54,6 +54,10 @@ completed levels tie, including simultaneous elimination. Standalone safety limi
 remain 30 levels/10 minutes. Solo continues until failure. Explicit leavers forfeit
 placement while keeping recorded progress. Spectators never block the barrier.
 
+In experience 12 Friends matches, gameplay elimination opens ghost play on
+the next structure. Ghost answers and Ready eligibility are separate from
+survivor progression. [Ghost Mode](../GHOST_MODE.md)
+
 ## Reveal and results
 
 The original structure returns. Cubes count upward in support-first/layer order;

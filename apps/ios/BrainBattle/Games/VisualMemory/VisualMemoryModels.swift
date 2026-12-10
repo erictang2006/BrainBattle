@@ -3,6 +3,7 @@ import Foundation
 struct MemoryPlayer: Decodable, Identifiable, Sendable {
   var id: String { playerId }
   var completedLevel: Int? = nil
+  var eliminatedAt: Int? = nil
   let playerId: String
   let level: Int
   let attempt: Int
@@ -46,8 +47,8 @@ struct MemoryPlayer: Decodable, Identifiable, Sendable {
     let start = fullyVisibleAt ?? startsAt, end = fadeOutAt ?? displayUntil
     return max(0,min(1,(end-now)/max(1,end-start)))
   }
-  func canSelect(_ tile: Int, at now: Double) -> Bool {
-    phase(at: now) == "recall" && lives > 0 && tile >= 0 && tile < gridSize * gridSize
+  func canSelect(_ tile: Int, at now: Double, ghost: Bool = false) -> Bool {
+    phase(at: now) == "recall" && (lives > 0 || ghost) && tile >= 0 && tile < gridSize * gridSize
       && !correct.contains(tile) && !wrong.contains(tile)
   }
 }

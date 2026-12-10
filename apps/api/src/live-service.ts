@@ -1,5 +1,6 @@
 import { advanceBarrier, barrierView, defaultProgression, openBarrier, type ReadyBarrier } from './progression.js';
-import { POLISH_EXPERIENCE, PROGRESSION_EXPERIENCE, type ProgressionMode } from '@brain/shared/live';
+import { GHOST_EXPERIENCE, POLISH_EXPERIENCE, PROGRESSION_EXPERIENCE, type ProgressionMode } from '@brain/shared/live';
+import { ghostPoints } from './ghost-mode.js';
 import { OBJECT_MEMORY_EXPERIENCE, type ObjectMemoryHistory, type ObjectMemoryUpdate } from '@brain/shared';
 import { advanceObjectMemory, leaveObjectMemory, objectMemoryPrivate, objectMemoryProgress, objectMemoryWakeTimes, startObjectMemory, submitObjectMemory, type ObjectMemoryState } from './object-memory.js';
 import { allocate } from './allocation-retries.js';
@@ -405,7 +406,7 @@ export class LiveService {
     }
     if (state.numberMemory) {
       const p = state.numberMemory.players.find((p) => p.playerId === id)!;
-      if (p.phase !== 'finished') {
+      if (p.phase !== 'finished' || state.numberMemory.ghostMode) {
         p.phase = 'finished';
         p.finishReason = 'left';
         delete p.nextAt;
@@ -987,11 +988,15 @@ export class LiveService {
       const objectRelease = answeringObjects &&
         objectBefore.players.some(p => p.feedback?.until === row.nextWakeAt);
       const objectLevelBefore = objectBefore?.level;
+      const objectGhostsBefore = objectBefore?.ghostMode
+        ? objectBefore.players.filter(p => p.ghost).length : undefined;
       const privateTap = profileMemory && viewerId && state.status === 'running' && state.memory &&
         !state.mixed && (state.experienceVersion ?? 0) >= PROGRESSION_EXPERIENCE;
       const previousTilePlayer = privateTap ? state.memory?.players.find(p => p.playerId === viewerId) : undefined;
-      const recall = previousTilePlayer?.phase === 'recall' ? {
+      const recall = previousTilePlayer?.phase === 'recall' ||
+        (previousTilePlayer?.phase === 'cleared' && previousTilePlayer.ghost) ? {
         level: previousTilePlayer.level, attempt: previousTilePlayer.attempt,
+        ghost: previousTilePlayer.ghost !== undefined,
       } : undefined;
       const rosterBefore = answerFormat || recall ? JSON.stringify(state.players) : undefined;
       const currentProfiles = viewerId && !recall ? await tx
@@ -1037,13 +1042,16 @@ export class LiveService {
       const cooldownReleaseOnly = due && cooldownWake && !changed;
       if (!force && state.status === 'running') {
         const current = recall ? projected.memory?.players.find(p => p.playerId === viewerId) : undefined;
-        if (viewerId && recall && current?.phase === 'recall' && current.level === recall.level &&
+        const privateFeedback = current?.phase === 'recall' ||
+          (recall?.ghost && current?.phase === 'cleared' && !projected.memory?.reveal);
+        if (viewerId && recall && current && privateFeedback && current.level === recall.level &&
             current.attempt === recall.attempt && !due && rosterUnchanged && !projected.progressionGate) {
           compact = 'visual-memory';
           this.memoryReceipts.set(projected, { viewerId, sourceSocket });
         } else if (projected.quickMath && (scoreOnly || cooldownReleaseOnly)) compact = 'quick-math';
         else if (answeringObjects && projected.objectMemory?.phase === 'recognition' &&
           projected.objectMemory.level === objectLevelBefore &&
+          (objectGhostsBefore === undefined || objectGhostsBefore === objectBefore.players.filter(p => p.ghost).length) &&
           ((answerFormat === 'object-memory' && !due && rosterUnchanged) ||
             (due && objectRelease && !changed))) compact = 'object-memory';
       }
@@ -1503,6 +1511,7 @@ export class LiveService {
             409,
             'The minimum player count must be met and all players must be connected and ready.',
           );
+        const ghosts = (state.experienceVersion ?? 0) >= GHOST_EXPERIENCE;
         if (state.mixed) state.mixed.prepareUntil = now + ((state.experienceVersion ?? 0) >= 4 ? 5000 : 2500);
         else if (state.format === 'counting-boxes' && state.experienceVersion)
           state.survival = startBoxes(
@@ -1511,9 +1520,10 @@ export class LiveService {
             false,
             state.rulesVersion,
             state.progressionMode === undefined ? undefined : state.progressionMode === 'automatic',
+            ghosts,
           );
         else if (state.format === 'object-memory')
-          state.objectMemory = startObjectMemory(state.players.map(p => p.id), now, 'friends', objectArtRules(state.experienceVersion));
+          state.objectMemory = startObjectMemory(state.players.map(p => p.id), now, 'friends', objectArtRules(state.experienceVersion), ghosts);
         else if (state.format === 'quick-math')
           state.quickMath = startQuickMath(state.players.map(p => p.id), now);
         else if (state.format === 'odd-one-out')
@@ -1541,6 +1551,7 @@ export class LiveService {
             !!state.experienceVersion,
             (state.experienceVersion ?? 0) >= 4,
             (state.experienceVersion ?? 0) >= 6,
+            ghosts,
           );
         else if (state.format === 'visual-memory')
           state.memory = startMemory(
@@ -1552,6 +1563,7 @@ export class LiveService {
             (state.experienceVersion ?? 0) >= 5,
             (state.experienceVersion ?? 0) >= 6,
             memoryTransition(state.experienceVersion),
+            ghosts,
           );
         else this.startRound(state, 1);
         state.status = 'running';
@@ -1693,6 +1705,48 @@ export class LiveService {
     return { processed, lagMs, failed };
   }
   private publicState(state: State): LiveSnapshot {
+    const snapshot = this.roomSnapshot(state);
+    const game = state.survival?.ghostMode ? state.survival
+      : state.numberMemory?.ghostMode ? state.numberMemory
+      : state.memory?.ghostTurn !== undefined ? state.memory
+      : state.objectMemory?.ghostMode ? state.objectMemory : undefined;
+    if (!game?.players.some(p => p.ghost)) return snapshot;
+
+    const lastTurn = state.memory?.ghostTurn ?? state.survival?.level ??
+      state.objectMemory?.level ?? Math.max(...game.players.map(p => 'level' in p ? p.level : 0));
+    const entries = snapshot.standings.map((standing, rosterIndex) => {
+      const ghost = game.players.find(p => p.playerId === standing.playerId)?.ghost;
+      const forfeited = state.players.find(p => p.id === standing.playerId)?.forfeited ?? false;
+      return { standing, ghost, points: ghost ? ghostPoints(ghost) : 0, forfeited, originalRank: standing.rank, rosterIndex };
+    });
+    const noSurvivors = entries.every(p => p.ghost || p.forfeited);
+    // When the entire remaining field falls together, keep the original game's
+    // winner/tie rules for that final cohort.
+    const group = (p: typeof entries[number]) => p.forfeited ? 2 :
+      !p.ghost || (noSurvivors && p.ghost.eliminatedTurn === lastTurn) ? 0 : 1;
+    const compare = (a: typeof entries[number], b: typeof entries[number]) =>
+      group(a) - group(b) || (group(a) === 1
+        ? b.points - a.points ||
+          b.ghost!.eliminatedTurn - a.ghost!.eliminatedTurn ||
+          a.rosterIndex - b.rosterIndex
+        : a.originalRank - b.originalRank);
+
+    for (const entry of entries) {
+      const { standing, ghost, forfeited } = entry;
+      standing.rank = forfeited ? entries.length : 1 + entries.filter(other => compare(other, entry) < 0).length;
+      if (ghost && !forfeited) standing.ghostPoints = entry.points;
+      const objectPlayer = snapshot.objectMemory?.players.find(p => p.playerId === standing.playerId);
+      if (objectPlayer) objectPlayer.rank = standing.rank;
+    }
+    if (snapshot.status === 'completed') {
+      const best = entries.filter(p => p.ghost && p.ghost.accuracy > 0 &&
+        !p.forfeited && p.standing.rank > 1).sort(compare)[0];
+      if (best) best.standing.topGhost = true;
+    }
+    return snapshot;
+  }
+
+  private roomSnapshot(state: State): LiveSnapshot {
     const now = this.now();
     if (state.mixed) return this.mixedSnapshot(state);
     const snapshot: LiveSnapshot = {
@@ -1771,7 +1825,9 @@ export class LiveService {
     };
     if (state.survival) {
       const s = state.survival;
-      snapshot.survival = { level: s.level, endsAt: s.endsAt, players: s.players, reviewUntil: s.reviewUntil, revealDurationMs: s.revealDurationMs, ready: s.ready, manualProgression: s.rulesVersion === 8 && !s.automatic, readyDeadline: s.readyDeadline, inactive: s.inactive };
+      snapshot.survival = { level: s.level, endsAt: s.endsAt,
+        players: s.ghostMode ? s.players.map(({ ghost: _, ...p }) => p) : s.players,
+        reviewUntil: s.reviewUntil, revealDurationMs: s.revealDurationMs, ready: s.ready, manualProgression: s.rulesVersion === 8 && !s.automatic, readyDeadline: s.readyDeadline, inactive: s.inactive };
       snapshot.round = boxesRound(s, now, (state.experienceVersion ?? 0) >= 7);
       snapshot.nextAt = s.nextAt;
       snapshot.lineup = [];
@@ -1976,7 +2032,7 @@ export class LiveService {
   memoryUpdate(state: LiveSnapshot, id: string): MemoryUpdate | undefined {
     if (this.memoryAudience(state)?.viewerId !== id || state.matchNumber === undefined || !state.memory) return;
     const player = state.memory.players.find(p => p.playerId === id);
-    if (!player || player.phase !== 'recall') return;
+    if (!player || (player.phase !== 'recall' && player.phase !== 'cleared')) return;
     const { highlighted: _hidden, ...receipt } = player;
     return { code: state.code, matchNumber: state.matchNumber, revision: state.revision,
       startsAt: state.memory.startsAt, player: receipt };
@@ -2073,7 +2129,8 @@ export class LiveService {
         max(CASE
           WHEN ${game} = 'odd' AND state->>'mode' = 'solo' AND state->>'status' = 'completed'
             AND NOT (p->>'left')::boolean AND state->'odd'->>'roundCount' IS NULL THEN (p->>'level')::integer
-          WHEN ${game} = 'memory' THEN (p->>'level')::integer
+          WHEN ${game} = 'memory' THEN CASE WHEN p ? 'ghost'
+            THEN (p->>'eliminatedAt')::integer / 100 ELSE (p->>'level')::integer END
           WHEN ${game} = 'numberMemory' OR (${game} = 'survival' AND NOT (p->>'left')::boolean)
             THEN (p->>'completedLevel')::integer
         END) AS level
@@ -2145,7 +2202,8 @@ export class LiveService {
       const s = this.publicState(state);
       const p = s.memory!.players.find(p => p.playerId === playerId)!;
       return { code: s.code, mode: s.mode, updatedAt, completed: s.status === 'completed',
-        level: p.level, score: p.score, lives: p.lives,
+        level: p.eliminatedAt !== undefined && state.memory?.ghostTurn !== undefined
+          ? Math.floor(p.eliminatedAt / 100) : p.level, score: p.score, lives: p.lives,
         rank: s.standings.find(entry => entry.playerId === playerId)!.rank };
     }) };
   }

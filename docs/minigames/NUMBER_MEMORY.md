@@ -1,5 +1,9 @@
 # Number Memory
 
+In experience 12 Friends matches, eliminated players can answer subsequent
+shared numbers for ghost points. Only survivor performance changes the
+number difficulty and review timing. [Ghost Mode](../GHOST_MODE.md)
+
 ## Native shared elimination — November 24, 2026
 
 Current Play with Friends rooms use experience version 6 and retain the shared elimination mechanics introduced in version 4. Active players share one
