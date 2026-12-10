@@ -99,7 +99,11 @@ export class GuestEnrollment {
     // Another instance committed this proof first. Return its session, and drop the user created here.
     const winner = committed.enrollment;
     if (winner.guestId !== id && this.discardProviderUser)
-      await this.discardProviderUser(id).catch(() => {});
+      // Best effort: the user was never returned to a client. Surface failures (without the id) so an
+      // operator can notice orphaned anonymous provider users instead of losing them silently.
+      await this.discardProviderUser(id).catch(() => {
+        console.error('Could not remove a provider user created by a lost enrollment race');
+      });
     if (winner.expiresAt <= this.now())
       throw new AppError(401, 'This signup attempt expired.', 'guest_terminal');
     await requireGuest(this.db, winner.guestId);
