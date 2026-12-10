@@ -169,7 +169,7 @@ export class AccountDeletion {
       if (!entry) throw new AppError(409, 'This deletion reference is already in use.');
       await retireAvatarRecords(tx, id, this.now());
       await scrubMatches(tx, id);
-      const rooms = await this.live.scrubGuest(tx, id);
+      const rooms = await this.live.scrubGuest(tx, id, 'indexed');
       return { entry, rooms };
     });
   }
@@ -259,7 +259,8 @@ export class AccountDeletion {
           });
       for (const id of ids) {
         await scrubMatches(tx, id);
-        await this.live.scrubGuest(tx, id);
+        // Restore is the one path that keeps the full text scan: coverage over latency.
+        await this.live.scrubGuest(tx, id, 'exhaustive');
       }
       return ids.size;
     });

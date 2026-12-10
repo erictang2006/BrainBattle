@@ -42,14 +42,22 @@ async function seedMatch(playerId: string, matchId = randomUUID()) {
   return matchId;
 }
 
-it('applies on a fresh database, journals 13, drops unused indexes and keeps the recency indexes', async () => {
-  expect(requiredMigration).toBe(13);
-  expect((await rows(sql`SELECT max(version)::int AS v, count(*)::int AS n FROM brain_migrations`))[0]).toEqual({ v: 13, n: 13 });
+it('applies on a fresh database, journals the latest version, drops unused indexes and keeps the recency indexes', async () => {
+  expect(requiredMigration).toBe(14);
+  expect((await rows(sql`SELECT max(version)::int AS v, count(*)::int AS n FROM brain_migrations`))[0]).toEqual({ v: 14, n: 14 });
   const present = (await rows(sql`SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`)).map((r) => r.indexname);
   for (const name of dropped) expect(present).not.toContain(name);
   for (const name of [...kept, 'live_rooms_code_key', 'attempt_submission_id']) expect(present).toContain(name);
   const journal = (await rows(sql`SELECT relrowsecurity FROM pg_class WHERE relname = 'brain_migrations'`))[0];
   expect(journal.relrowsecurity).toBe(true);
+});
+
+it('0014 adds the live-room host and rematch-link lookups used by account deletion', async () => {
+  const defs = Object.fromEntries((await rows(sql`SELECT indexname, indexdef FROM pg_indexes
+    WHERE schemaname = 'public' AND tablename = 'live_rooms'`)).map((r) => [r.indexname, String(r.indexdef)]));
+  expect(defs.live_rooms_host).toContain("btree (((state ->> 'hostId'::text)))");
+  expect(defs.live_rooms_rematch_code).toMatch(/btree \(\(\(state ->> 'rematchCode'::text\)\)\) WHERE \(state \? 'rematchCode'::text\)$/);
+  expect(defs.live_rooms_safety_members).toContain("state -> 'players'");
 });
 
 it('upgrades a database already at 0012 and keeps existing player data, even inconsistent legacy rows', async () => {
@@ -76,7 +84,7 @@ it('upgrades a database already at 0012 and keeps existing player data, even inc
   const upgraded = await openDatabase({ directory: path });
   try {
     const q = async (query: ReturnType<typeof sql>) => (await upgraded.db.execute(query)).rows as Record<string, unknown>[];
-    expect((await q(sql`SELECT version FROM brain_migrations ORDER BY version DESC LIMIT 1`))[0]).toEqual({ version: 13 });
+    expect((await q(sql`SELECT version FROM brain_migrations ORDER BY version DESC LIMIT 1`))[0]).toEqual({ version: 14 });
     expect(await q(sql`SELECT name FROM profiles WHERE id = ${p}`)).toEqual([{ name: 'Legacy Player' }]);
     expect(await q(sql`SELECT submitted_at::int AS s, score FROM attempts WHERE match_id = ${m}`)).toEqual([{ s: 5, score: null }]);
     expect((await q(sql`SELECT count(*)::int AS n FROM player_reports`))[0]).toEqual({ n: 1 });

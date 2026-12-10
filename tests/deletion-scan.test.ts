@@ -1,9 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, expect, it } from 'vitest';
-import { attempts, liveRooms, matches, openDatabase, profiles, rounds } from '@brain/db';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import {
+  attempts,
+  guestDigest,
+  liveRooms,
+  matches,
+  openDatabase,
+  profiles,
+  readRows,
+  rounds,
+} from '@brain/db';
 import { AccountDeletion } from '../apps/api/src/account-deletion.js';
-import { LiveService } from '../apps/api/src/live-service.js';
+import { guestRoomLookup, LiveService, rematchLinkLookup } from '../apps/api/src/live-service.js';
 
 // Where a guest ID can live in live_rooms.state, and how each is found:
 // - Roster-covered (indexed by live_rooms_safety_members on state->'players'):
@@ -17,7 +27,9 @@ import { LiveService } from '../apps/api/src/live-service.js';
 //   legacy/transient host that is no longer on a non-empty roster.
 // - rematchCode holds a room code, not an ID, but a removed room's code must be
 //   cleared from rooms that never contained the guest.
-// These tests pin the observable result so the lookup can change safely.
+// account deletion finds rooms through the roster index (0010) OR live_rooms_host and
+// clears rematch links through live_rooms_rematch_code (0014); only backup restore
+// still casts every room to text. These tests pin the observable result.
 let now = 1_900_000_000_000;
 let db: Awaited<ReturnType<typeof openDatabase>>;
 let live: LiveService;
@@ -169,15 +181,13 @@ it('scrubs many async matches in one pass with the same result as the per-match 
       createdAt: now,
     });
     if (roundCount)
-      await db.db
-        .insert(rounds)
-        .values(
-          Array.from({ length: roundCount }, (_, i) => ({
-            matchId: id,
-            number: i + 1,
-            seed: randomUUID(),
-          })),
-        );
+      await db.db.insert(rounds).values(
+        Array.from({ length: roundCount }, (_, i) => ({
+          matchId: id,
+          number: i + 1,
+          seed: randomUUID(),
+        })),
+      );
     return id;
   };
   const attempt = (
@@ -185,7 +195,7 @@ it('scrubs many async matches in one pass with the same result as the per-match 
     round: number,
     playerId: string,
     submitted: boolean,
-    score: number,
+    score: number | null,
   ) =>
     db.db.insert(attempts).values({
       matchId,
@@ -197,9 +207,10 @@ it('scrubs many async matches in one pass with the same result as the per-match 
       submittedAt: submitted ? now + 1 : null,
       submissionId: randomUUID(),
       answer: 731,
-      score,
-      correct: submitted,
-      timedOut: false,
+      // Migration 0013 requires an open attempt to carry no score, verdict or timeout.
+      ...(submitted
+        ? { score, correct: true, timedOut: false }
+        : { score: null, correct: null, timedOut: null }),
     });
 
   // Shared with a surviving guest: kept, the deleted side becomes a per-match alias.
@@ -207,7 +218,7 @@ it('scrubs many async matches in one pass with the same result as the per-match 
   for (let i = 0; i < 24; i++) {
     const id = i % 2 ? await match(survivor, removed, 3) : await match(removed, survivor, 3);
     await attempt(id, 1, removed, true, 10 + i); // settled score survives
-    await attempt(id, 2, removed, false, 99); // unsubmitted score never survives
+    await attempt(id, 2, removed, false, null); // an open attempt settles as a timeout
     for (const round of [1, 2, 3]) await attempt(id, round, survivor, true, round);
     shared.push(id);
   }
@@ -278,4 +289,55 @@ it('scrubs many async matches in one pass with the same result as the per-match 
         : { score: 0, correct: false, timedOut: true }),
     });
   }
+});
+
+it('locates rooms for account deletion without a text scan; only backup restore casts rooms', async () => {
+  now += 60_000;
+  const removed = await profile('Removed');
+  const survivor = await profile('Survivor');
+  const shared = await live.create(survivor, { experienceVersion: 5 });
+  await live.join(shared.code, removed, 5);
+  const abandoned = await live.create(removed, { experienceVersion: 5 });
+  await live.command(abandoned.code, removed, { action: 'leave', matchNumber: 1 });
+  const issued = vi.spyOn(PgDialect.prototype, 'sqlToQuery');
+  const statements = () =>
+    issued.mock.results.map((result) => (result.value as { sql: string }).sql);
+  try {
+    await deletion.begin(removed, randomUUID());
+    const fromBegin = statements(); // before residue(), which itself scans as text
+    expect(fromBegin.some((text) => text.includes(`->>'hostId' =`))).toBe(true);
+    expect(fromBegin.some((text) => text.includes(`? 'rematchCode'`))).toBe(true);
+    for (const text of fromBegin) expect(text).not.toMatch(/strpos|::text/);
+    expect(await residue(removed)).toEqual(clean);
+
+    // Sanity check that the spy sees the restore path's exhaustive scan.
+    issued.mockClear();
+    const restored = await profile('Restored');
+    await live.create(restored, { experienceVersion: 5 });
+    const ledger = [{ guestDigest: guestDigest(restored), receiptDigest: null }];
+    expect(await new AccountDeletion(db.db, live, undefined, () => now).reconcile(ledger)).toBe(1);
+    expect(statements().some((text) => text.includes('strpos'))).toBe(true);
+    expect(await residue(restored)).toEqual(clean);
+  } finally {
+    issued.mockRestore();
+  }
+});
+
+it('matches the index expressions exactly, so the planner can answer both lookups from indexes', async () => {
+  const plan = (query: ReturnType<typeof sql>) =>
+    db.db.transaction(async (tx) => {
+      // Tiny test tables favour a sequential scan; disabling it shows whether an index applies at all.
+      await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+      const rows = await readRows<Record<string, string>>(tx as never, sql`EXPLAIN ${query}`);
+      return rows.map((row) => Object.values(row)[0]).join('\n');
+    });
+  const rooms = await plan(sql`SELECT id FROM ${liveRooms} WHERE ${guestRoomLookup(randomUUID())}`);
+  expect(rooms).toContain('live_rooms_safety_members');
+  expect(rooms).toContain('live_rooms_host');
+  expect(rooms).not.toContain('Seq Scan');
+  const links = await plan(
+    sql`SELECT id FROM ${liveRooms} WHERE ${rematchLinkLookup(['ABCDEF', 'GHJKLM'])}`,
+  );
+  expect(links).toContain('live_rooms_rematch_code');
+  expect(links).not.toContain('Seq Scan');
 });
