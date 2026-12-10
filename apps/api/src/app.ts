@@ -472,11 +472,12 @@ export async function createApp(options: Options) {
       // A guest needs one socket per open room screen plus overlap while a dropped socket waits
       // for its heartbeat timeout after a reconnect, so six leaves headroom without letting one
       // guest hold more than a sliver of the instance. The address cap stops one source from
-      // minting guests to pin the instance cap. A private or loopback peer is a proxy or local
-      // tooling carrying many users (and the only peer seen behind a proxy unless
-      // BRAIN_TRUST_PROXY_HOPS is set), so it is exempt rather than turned into a global cap.
-      const address = socketPeer(socket.request);
-      const peer = isIntermediaryAddress(address) ? undefined : peerKey(address);
+      // minting guests to pin the instance cap. It applies only when BRAIN_TRUST_PROXY_HOPS is
+      // set: otherwise the TCP peer may be a load balancer or CDN edge (public or private)
+      // carrying many users, and capping it would turn 64 into a service-wide limit. A private or
+      // loopback resolved address is still exempt as defense in depth against a short chain.
+      const address = options.trustProxyHops ? socketPeer(socket.request) : undefined;
+      const peer = address && !isIntermediaryAddress(address) ? peerKey(address) : undefined;
       const count = socketsByPlayer.get(identity) ?? 0;
       const peerCount = peer ? socketsByPeer.get(peer) ?? 0 : 0;
       if (count >= socketLimits.perGuest || peerCount >= socketLimits.perPeer ||

@@ -226,7 +226,7 @@ export class LiveService {
       sql`(${liveRooms.state}->>'expiresAt')::bigint > ${this.now()}`,
     )).limit(openLobbyLimit);
     if (open.length >= openLobbyLimit)
-      throw new AppError(429, `You already have ${openLobbyLimit} open rooms. Leave one before creating another.`);
+      throw new AppError(429, `You already have ${openLobbyLimit} open rooms. Leave one, or wait for an unused room to expire, before opening another.`);
   }
   private async insertRoom(
     db: Database | Transaction,

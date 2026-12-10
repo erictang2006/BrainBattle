@@ -135,7 +135,7 @@ describe('open lobby cap', () => {
     for (let i = 1; i < openLobbyLimit; i++) await openLobby(host, { experienceVersion: 5 });
     const blocked = await host.request('POST', 'live/rooms', {});
     expect(blocked.statusCode).toBe(429);
-    expect(blocked.json()).toEqual({ error: `You already have ${openLobbyLimit} open rooms. Leave one before creating another.` });
+    expect(blocked.json()).toEqual({ error: `You already have ${openLobbyLimit} open rooms. Leave one, or wait for an unused room to expire, before opening another.` });
     // A dropped response retried with the same key returns the room it already allocated.
     const replay = await host.request('POST', 'live/rooms', {}, { 'idempotency-key': key });
     expect(replay.statusCode).toBe(200);
@@ -199,6 +199,7 @@ describe('open lobby cap', () => {
     // A legacy rematch opens a new lobby for the requester, so the capped host is refused...
     const refused = await host.request('POST', `live/rooms/${duel.code}/command`, { action: 'rematch' });
     expect(refused.statusCode).toBe(429);
+    expect(refused.json<{ error: string }>().error).toContain('wait for an unused room to expire');
     // ...but once the friend opens it, the host follows into that existing lobby.
     const opened = await friend.request('POST', `live/rooms/${duel.code}/command`, { action: 'rematch' });
     expect(opened.statusCode).toBe(200);
@@ -260,6 +261,35 @@ describe('socket caps', () => {
     elsewhere.disconnect();
     await expect.poll(() => proxied.io.sockets.sockets.size).toBe(socketLimits.perPeer - 1 + socketLimits.perGuest);
     await connect(last.headers, rotating(socketLimits.perPeer));
+  });
+});
+
+describe('socket caps without trusted proxy hops', () => {
+  it('does not cap a public TCP peer that may be a shared proxy', async () => {
+    const { app, io: direct } = await createApp({ db: database.db, origin: 'http://localhost:3000', secret: randomUUID(), now: () => now });
+    const address = await app.listen({ port: 0, host: '127.0.0.1' });
+    // Make every TCP peer look like one public load balancer or CDN edge address. The engine
+    // connection fires before the namespace handshake middleware runs.
+    direct.engine.on('connection', (raw: { request: { socket: object } }) =>
+      Object.defineProperty(raw.request.socket, 'remoteAddress', { value: '203.0.113.200', configurable: true }));
+    const opened: Socket[] = [];
+    try {
+      const guestCount = Math.ceil((socketLimits.perPeer + 1) / socketLimits.perGuest);
+      const guests = await Promise.all(Array.from({ length: guestCount }, () => player(app)));
+      for (let n = 0; n <= socketLimits.perPeer; n++) {
+        const socket = io(address, { transports: ['websocket'], reconnection: false,
+          extraHeaders: { ...guests[Math.floor(n / socketLimits.perGuest)].headers, 'x-forwarded-for': '198.51.100.1' } });
+        opened.push(socket);
+        await new Promise<void>((resolve, reject) => {
+          socket.once('connect', resolve);
+          socket.once('connect_error', reject);
+        });
+      }
+      expect(direct.sockets.sockets.size).toBe(socketLimits.perPeer + 1);
+    } finally {
+      for (const socket of opened) socket.disconnect();
+      await app.close();
+    }
   });
 });
 
