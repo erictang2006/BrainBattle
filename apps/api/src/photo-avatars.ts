@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, count, eq, inArray, lte, sql } from 'drizzle-orm';
-import { liveRooms, lockGuestData, matches, moderationActions, photoAvatars, profiles, type Database } from '@brain/db';
+import { liveRooms, lockGuestData, lockGuests, matches, moderationActions, photoAvatars, profiles, type Database } from '@brain/db';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import sharp from 'sharp';
 import { allocate } from './allocation-retries.js';
@@ -158,7 +158,9 @@ export class PhotoAvatars {
 
   async clear(ownerId: string) {
     await this.db.transaction(async tx => {
-      await lockGuestData(tx, true);
+      await lockGuestData(tx);
+      // Serializes with a review of this owner's photo, which could otherwise re-approve it.
+      await lockGuests(tx, [ownerId], true);
       await requireGuest(tx, ownerId);
       await retireAvatarRecords(tx, ownerId, this.now());
     });
@@ -207,9 +209,14 @@ export class PhotoAvatars {
   async decide(id: string, operator: string, approve: boolean) {
     if (approve) await this.reviewPhoto(id);
     await this.db.transaction(async tx => {
-      await lockGuestData(tx, true);
+      await lockGuestData(tx);
+      // The owner never changes. Lock the owner before reading the state, so decisions on
+      // the same photo, another photo of the owner, a clear or a preset rename serialize.
+      const [owner] = await tx.select({ id: photoAvatars.ownerId }).from(photoAvatars).where(eq(photoAvatars.id, id));
+      if (!owner) throw new AppError(409, 'That photo is no longer awaiting review.');
+      await lockGuests(tx, [owner.id], true);
       const [row] = await tx.select().from(photoAvatars)
-        .where(and(eq(photoAvatars.id, id), eq(photoAvatars.state, 'pending')));
+        .where(and(eq(photoAvatars.id, id), eq(photoAvatars.state, 'pending'))).for('update');
       if (!row) throw new AppError(409, 'That photo is no longer awaiting review.');
       if (approve) await requireGuest(tx, row.ownerId);
       const now = this.now();
