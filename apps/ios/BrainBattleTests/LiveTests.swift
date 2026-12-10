@@ -229,3 +229,34 @@ final class LiveTests: XCTestCase {
   }
 
 }
+
+// NOTE: written on a machine without a Swift toolchain; not yet compiled or run.
+final class ClockTickTests: XCTestCase {
+  private func round(_ extra: String) throws -> LiveRound {
+    let json =
+      #"{"number":1,"startsAt":1000,"displayUntil":4000,"rules":{"difficulty":"easy","displayMs":3000,"answerMs":6000,"feedbackMs":1000,"gridSize":5},"submitted":["a"]"#
+      + extra + "}"
+    return try JSONDecoder().decode(LiveRound.self, from: Data(json.utf8))
+  }
+  func testLiveRoundTicksOnlyWhileTimeCanChangeThePhase() throws {
+    let timed = try round(#","deadline":10000"#)
+    XCTAssertTrue(timed.isClockDriven(at: 999))
+    XCTAssertTrue(timed.isClockDriven(at: 1000))
+    XCTAssertTrue(timed.isClockDriven(at: 4000))
+    XCTAssertFalse(timed.isClockDriven(at: 10000))
+    let untimed = try round("")
+    XCTAssertEqual(untimed.phase(at: 50000), "answer")
+    XCTAssertFalse(untimed.isClockDriven(at: 50000))
+    XCTAssertTrue(untimed.isClockDriven(at: 2000))
+    let finished = try round(#","deadline":10000,"results":[]"#)
+    XCTAssertFalse(finished.isClockDriven(at: 500))
+  }
+  func testCorrectionBucketIgnoresPollJitterButNotRealCorrections() {
+    let first = ServerClock(serverMilliseconds: 100_100, uptime: 50)
+    let nextPoll = ServerClock(serverMilliseconds: 102_150, uptime: 52)
+    let corrected = ServerClock(serverMilliseconds: 102_500, uptime: 52)
+    XCTAssertNotEqual(first.serverMilliseconds, nextPoll.serverMilliseconds)
+    XCTAssertEqual(first.correctionBucket, nextPoll.correctionBucket)
+    XCTAssertNotEqual(first.correctionBucket, corrected.correctionBucket)
+  }
+}
