@@ -9,6 +9,7 @@ enum AppRoute: Hashable {
   case quickMath
   case objectMemory
   case oddOneOut
+  case oddSoloSetup
   case mixedLiveMenu
   case oddLiveMenu
   case reactionTime
@@ -154,6 +155,7 @@ enum AppRoute: Hashable {
   func connect() async {
     guard loading, !connecting else { return }
     connecting = true
+    LiveTiming.event("App guest restoration started")
     needsOnboarding = false
     defer {
       connecting = false
@@ -176,7 +178,9 @@ enum AppRoute: Hashable {
         }
         return
       }
+      LiveTiming.event("App credential checked")
       let restored = try await api.restoreGuest()
+      LiveTiming.event("App verified guest loaded")
       guard !Task.isCancelled else { return }
       profile = restored
       UserDefaults.standard.set(true, forKey: onboardingKey)
@@ -271,6 +275,7 @@ enum AppRoute: Hashable {
       try await deletionAPI.recordDeletion(pending)
       deletionPending = true
       path = []
+      await PhotoAvatarCache.shared.purge()
       await resolveDeletion(pending)
     } catch { deletionMessage = error.localizedDescription }
   }
@@ -301,6 +306,7 @@ enum AppRoute: Hashable {
         return
       }
       try await deletionAPI.clearGuestSession()
+      await PhotoAvatarCache.shared.purge()
       clearGuestData(playerID: pending.playerID)
       try await deletionAPI.clearDeletionRecord()
       deletionPending = false
@@ -366,6 +372,7 @@ enum AppRoute: Hashable {
     defer { busy = false }
     do {
       try await deletionAPI.clearGuestSession()
+      await PhotoAvatarCache.shared.purge()
       let origin = configuration.apiURL.absoluteString
       if let id = profile?.id { clearGuestData(playerID: id) }
       else {
@@ -396,7 +403,11 @@ enum AppRoute: Hashable {
   func refreshHome() async {
     guard !homeRefreshing, !deletionPending, let playerID = profile?.id else { return }
     homeRefreshing = true
-    defer { homeRefreshing = false }
+    LiveTiming.event("Home match history requested")
+    defer {
+      homeRefreshing = false
+      LiveTiming.event("Home match history finished")
+    }
     let currentAPI = api
     let origin = configuration.apiURL
     do {
@@ -426,7 +437,6 @@ enum AppRoute: Hashable {
       }
       return
     }
-    await refreshGameActivity()
   }
   func rematch(id: String) async {
     guard !busy else { return }

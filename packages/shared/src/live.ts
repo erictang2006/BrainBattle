@@ -1,9 +1,9 @@
 import { OBJECT_MEMORY_EXPERIENCE, objectMemorySubmitInput, type ObjectMemoryUpdate, type ObjectMemoryView } from './object-memory.js';
 import { QUICK_MATH_EXPERIENCE, quickMathSubmitInput, type QuickMathUpdate, type QuickMathView } from './quick-math.js';
-import { oddSubmitInput, type OddView } from './odd-one-out.js';
+import { oddRoundCount, oddSubmitInput, type OddView } from './odd-one-out.js';
 import { z } from 'zod';
 import type { Puzzle, RoundRules } from './index.js';
-import { memoryTapInput, memoryTapsInput, memoryRetryInput, type MemoryView } from './visual-memory.js';
+import { memoryTapInput, memoryTapsInput, memoryRetryInput, type MemoryView, type MemoryUpdate } from './visual-memory.js';
 import { numberSubmitInput, type NumberMemoryView } from './number-memory.js';
 import { reactionStartInput, reactionSubmitInput, type ReactionView } from './reaction-time.js';
 export const liveCode = z
@@ -11,7 +11,12 @@ export const liveCode = z
   .trim()
   .toUpperCase()
   .regex(/^[A-HJ-NP-Z2-9]{6}$/);
-export const liveExperience = z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(QUICK_MATH_EXPERIENCE), z.literal(OBJECT_MEMORY_EXPERIENCE)]);
+export const POLISH_EXPERIENCE = 10;
+export const PROGRESSION_EXPERIENCE = 11;
+export const progressionMode = z.enum(['automatic', 'ready']);
+export type ProgressionMode = z.infer<typeof progressionMode>;
+export type ProgressionGate = { turn: string; deadline: number; ready: string[]; countdownAt?: number; eligible: string[] };
+export const liveExperience = z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(QUICK_MATH_EXPERIENCE), z.literal(OBJECT_MEMORY_EXPERIENCE), z.literal(POLISH_EXPERIENCE), z.literal(PROGRESSION_EXPERIENCE)]);
 const liveFormat = z.enum(['counting-boxes', 'visual-memory', 'number-memory', 'reaction-time', 'odd-one-out', 'quick-math', 'object-memory', 'mixed-battle']);
 export const createLiveInput = z
   .object({
@@ -20,10 +25,13 @@ export const createLiveInput = z
     rulesVersion: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]).default(3),
     capacity: z.number().int().min(2).max(8).optional(),
     roundCount: z.union([z.literal(1), z.literal(5), z.literal(10)]).default(5),
+    oddRoundCount: oddRoundCount.optional(),
     format: liveFormat.default('counting-boxes'),
   })
   .strict()
   .superRefine((input, ctx) => {
+    if (input.oddRoundCount !== undefined && (input.format !== 'odd-one-out' || (input.experienceVersion ?? 0) < POLISH_EXPERIENCE))
+      ctx.addIssue({ code: 'custom', message: 'Round selection requires a compatible Odd One Out room.' });
     if (input.format === 'quick-math' && (input.experienceVersion ?? 0) < QUICK_MATH_EXPERIENCE)
       ctx.addIssue({ code: 'custom', message: 'Update Brain Battle to play Quick Math.' });
     if (input.format === 'object-memory' && (input.experienceVersion ?? 0) < OBJECT_MEMORY_EXPERIENCE)
@@ -46,7 +54,11 @@ export const liveCommand = z.discriminatedUnion('action', [
   memoryRetryInput.extend(matchTag),
   z.object({ ...matchTag, action: z.literal('ready'), ready: z.boolean() }).strict(),
   z.object({ ...matchTag, action: z.literal('start') }).strict(),
+  z.object({ ...matchTag, action: z.literal('set-progression'), mode: progressionMode }).strict(),
+  z.object({ matchNumber: z.number().int().positive(), action: z.literal('progression-ready'),
+    turn: z.string().regex(/^[a-z]+:\d+(?:\.\d+)?$/).max(40) }).strict(),
   z.object({ ...matchTag, action: z.literal('next-ready'), level: z.number().int().min(1).max(30) }).strict(),
+  z.object({ ...matchTag, action: z.literal('odd-round-count'), roundCount: oddRoundCount }).strict(),
   z.object({ ...matchTag, action: z.literal('select-game'), format: liveFormat }).strict(),
   z.object({ ...matchTag, action: z.literal('leave') }).strict(),
   z.object({ ...matchTag, action: z.literal('continue') }).strict(),
@@ -75,6 +87,8 @@ export type LiveSnapshot = {
   experienceVersion?: z.infer<typeof liveExperience>;
   archived?: boolean;
   matchNumber?: number;
+  progressionMode?: ProgressionMode;
+  progressionGate?: ProgressionGate;
   survival?: {
     level: number;
     endsAt: number;
@@ -156,5 +170,5 @@ export type LiveSnapshot = {
   };
 };
 export type LiveAck =
-  | { ok: true; state?: LiveSnapshot; quickMathUpdate?: QuickMathUpdate; objectMemoryUpdate?: ObjectMemoryUpdate; serverNow?: number }
-  | { ok: false; error: string; status?: number };
+  | { ok: true; state?: LiveSnapshot; quickMathUpdate?: QuickMathUpdate; objectMemoryUpdate?: ObjectMemoryUpdate; memoryUpdate?: MemoryUpdate; viewerId?: string; serverNow?: number }
+  | { ok: false; error: string; status?: number; code?: string };

@@ -46,11 +46,11 @@ const needsAnswer = (p: Runner, questionCount: number) => active(p) && p.index <
 const deadline = (state: ObjectMemoryState, p: Runner) =>
   Math.min(p.opensAt + timing.answerMs, state.endsAt ?? Infinity);
 
-export function startObjectMemory(ids: string[], now: number, mode: ObjectMemoryState['mode']): ObjectMemoryState {
+export function startObjectMemory(ids: string[], now: number, mode: ObjectMemoryState['mode'], rulesVersion = 1): ObjectMemoryState {
   const memorizeAt = now + timing.countdownMs;
-  const recognizeAt = memorizeAt + objectMemoryRules(1, mode === 'mixed').memorizeMs;
+  const recognizeAt = memorizeAt + objectMemoryRules(1, mode === 'mixed', rulesVersion).memorizeMs;
   return {
-    seed: randomBytes(32).toString('hex'), rulesVersion: 1, mode, level: 1, phase: 'study',
+    seed: randomBytes(32).toString('hex'), rulesVersion, mode, level: 1, phase: 'study',
     stageStartedAt: now, memorizeAt, recognizeAt,
     endsAt: mode === 'mixed' ? now + timing.mixedLimitMs : undefined,
     players: ids.map(playerId => ({

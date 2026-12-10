@@ -98,6 +98,7 @@ struct NumberMemoryRoomContent: View {
   @Bindable var model: LiveRoomModel
   let room: LiveSnapshot
   let active: Bool
+  var safetyAction: (LivePlayer) -> AnyView = { _ in AnyView(EmptyView()) }
   @State private var bestLevel: Int?
   var body: some View {
     VStack(alignment: .leading, spacing: 20) {
@@ -105,14 +106,13 @@ struct NumberMemoryRoomContent: View {
         if let reveal = room.numberMemory?.reveal, room.status != "completed" {
           VStack(alignment: .leading, spacing: 12) {
             Text("Level \(reveal.level) results").font(.title2.bold())
-            if reveal.players.allSatisfy(\.correct) { Text("Everyone advances!").font(.headline).foregroundStyle(theme.purple) }
             Text("Correct number").font(.caption.bold())
             NumberDigitsView(digits: reveal.number)
             ForEach(reveal.players) { entry in
               HStack(spacing: 10) {
                 PlayerAvatar(
                   name: room.players.first { $0.id == entry.playerId }?.name ?? "Player",
-                  avatarId: room.players.first { $0.id == entry.playerId }?.avatarId, size: 36)
+                  avatarId: room.players.first { $0.id == entry.playerId }?.avatarId, size: 36, photoOwner: entry.playerId)
                 VStack(alignment: .leading, spacing: 3) {
                   Text(room.players.first { $0.id == entry.playerId }?.name ?? "Player").font(
                     .subheadline.bold())
@@ -132,7 +132,7 @@ struct NumberMemoryRoomContent: View {
                 ).font(.caption)
               }
             }
-            if let clock=model.clock {
+            if room.progressionGate == nil, let clock=model.clock {
               SharedReviewCountdown(nextAt:reveal.nextAt,clock:clock,
                 destination:reveal.players.filter(\.advances).count <= 1 ? "Final results" : "Next level")
             }
@@ -152,10 +152,9 @@ struct NumberMemoryRoomContent: View {
             let panelTheme = phase == "display" ? BattleTheme.puzzle : theme
             VStack(spacing: 20) {
               HStack {
-                Text("Level \(p.level)").font(.system(.title, design: .rounded, weight: .bold))
+                Text("Level \(p.level)").font(.title3.weight(.semibold))
                   .accessibilityIdentifier("numberLevel")
                 Spacer()
-                Text("\(p.completedLevel) completed").font(.caption.bold())
               }
 
               if !active {
@@ -168,7 +167,7 @@ struct NumberMemoryRoomContent: View {
               }
             }
             .foregroundStyle(panelTheme.ink)
-            .padding(22).background(panelTheme.lavender, in: RoundedRectangle(cornerRadius: 26))
+            .padding(16).background(panelTheme.surface, in: RoundedRectangle(cornerRadius: 20))
               .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: phase == "cleared")
               .sensoryFeedback(.success, trigger: phase == "cleared")
           }
@@ -235,7 +234,7 @@ struct NumberMemoryRoomContent: View {
         } else {
           FinalRankings(room: room) { standing, player in
             let level = room.numberMemory?.players.first { $0.playerId == standing.playerId }?.completedLevel ?? 0
-            RankedResultRow(standing: standing, player: player, score: "\(level) levels")
+            RankedResultRow(standing: standing, player: player, score: "\(level) \(level == 1 ? "level" : "levels")")
           }
         }
       }
@@ -251,14 +250,8 @@ struct NumberMemoryRoomContent: View {
         let answer = p.submittedAnswer
       {
         NumberAnswerComparison(original: original, answer: answer)
-      } else {
-        Text(
-          p.finishReason == "inactive"
-            ? "The 30-second answer window expired."
-            : p.finishReason == "time"
-              ? "Your completed levels are saved."
-              : "Your completed levels are saved."
-        ).foregroundStyle(theme.muted)
+      } else if p.finishReason == "inactive" {
+        Text("Answer window expired.").font(.subheadline).foregroundStyle(theme.muted)
       }
       if let bestLevel {
         Label("Personal best · Level \(bestLevel)", systemImage: "star.fill").font(.headline)
@@ -293,33 +286,48 @@ struct NumberMemoryRoomContent: View {
     return "\(room.players.first { $0.id == winner.playerId }?.name ?? "Your rival") wins!"
   }
   private var rankings: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text(room.status == "completed" ? "Final rankings" : "Live progress").font(.headline)
-      ForEach(
-        room.standings.sorted { $0.rank == $1.rank ? $0.playerId < $1.playerId : $0.rank < $1.rank }
-      ) { s in
-        HStack {
-          if room.status == "completed" { Text("\(s.rank)").font(.title2.bold()).frame(width: 28) }
-          VStack(alignment: .leading, spacing: 4) {
-            PlayerAvatar(
-              name: "Player", avatarId: room.players.first { $0.id == s.playerId }?.avatarId,
-              size: 32)
-            Text(room.players.first { $0.id == s.playerId }?.name ?? "Player").font(.headline)
-            if let p = room.numberMemory?.players.first(where: { $0.playerId == s.playerId }) {
-              Text(
-                "\(p.completedLevel) completed · \(room.players.first { $0.id == s.playerId }?.forfeited == true ? "Forfeited" : p.phase == "finished" ? "Finished" : "Playing")"
-              )
-              .font(.caption).foregroundStyle(theme.muted)
-            }
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Live progress").font(.headline)
+      if room.players.count > 4 {
+        ScrollView { progressRows }.frame(maxHeight: 190)
+      } else {
+        progressRows
+      }
+    }.padding(12).background(theme.surface, in: RoundedRectangle(cornerRadius: 18))
+  }
+
+  private var progressRows: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      ForEach(room.players) { player in
+        if let progress = room.numberMemory?.players.first(where: { $0.playerId == player.id }) {
+          let level = progress.completedLevel
+          let status = player.forfeited ? "Forfeited" : progress.phase == "finished"
+            ? "Finished" : player.connected ? "Playing" : "Offline"
+          HStack(spacing: 7) {
+            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 24, photoOwner: player.id)
+            ViewThatFits(in: .horizontal) {
+              HStack {
+                Text(player.name).font(.subheadline.weight(.medium))
+                Spacer(minLength: 4)
+                progressText(level, status: status)
+              }.fixedSize(horizontal: true, vertical: false)
+              VStack(alignment: .leading, spacing: 2) {
+                Text(player.name).font(.subheadline.weight(.medium))
+                progressText(level, status: status)
+              }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            safetyAction(player)
           }
-          Spacer(minLength: 4)
-          Text(
-            "\(room.numberMemory?.players.first{$0.playerId == s.playerId}?.completedLevel ?? 0) levels"
-          ).font(.headline).monospacedDigit()
         }
       }
-    }.padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius: 22))
+    }
   }
+
+  private func progressText(_ level: Int, status: String) -> some View {
+    Text("\(level) \(level == 1 ? "level" : "levels") · \(status)")
+      .font(.subheadline).monospacedDigit().foregroundStyle(theme.muted)
+  }
+
 }
 
 struct NumberAnswerComparison: View {
@@ -377,7 +385,8 @@ struct NumberAnswerEntry: View {
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .keyboardType(.numberPad).textInputAutocapitalization(.never).autocorrectionDisabled()
-        .focused($focused).padding(16).background(theme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .focused($focused).padding(14).background(theme.paper, in: RoundedRectangle(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.muted.opacity(0.32)) }
         .accessibilityLabel("Remembered number").accessibilityIdentifier("numberAnswer")
         .disabled(model.numberSubmitting || model.numberAwaitingConfirmation)
         .onChange(of: model.numberDraft) { _, value in

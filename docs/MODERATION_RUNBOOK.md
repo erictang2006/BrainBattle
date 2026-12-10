@@ -1,6 +1,6 @@
 # Brain Battle moderation runbook
 
-Brain Battle is an invite-only game with custom display names and preset avatars. The production operator and monitored contact still need owner assignment. Complete the operational and device checks before describing the process as actively monitored. [Apple App Review Guideline 1.2](https://developer.apple.com/app-store/review/guidelines/#user-generated-content)
+Brain Battle is an invite-only game with custom display names, preset avatars and optional reviewed photo avatars. The production operator and monitored contact still need owner assignment. Complete the operational and device checks before describing the process as actively monitored. [Apple App Review Guideline 1.2](https://developer.apple.com/app-store/review/guidelines/#user-generated-content)
 
 ## Display names and reports
 
@@ -76,3 +76,7 @@ check and suppress stale snapshots. The allocation retry record is private,
 expires after one hour and is removed with its guest. On staging, race a block
 or restriction against join and game switching. Confirm that a restored backup
 does not revive a guest or their retry records. [Release security checks](SECURITY_RELEASE.md)
+
+## Photo avatar queue
+
+When enabled, schedule private review before exposing any submitted photo. Use the existing 48-hour report response target, a primary and backup reviewer, and the existing support inbox. A photo report records the exact image that was current at submission. The `remove-avatar` decision revokes that image and schedules Storage deletion. Review, approval, rejection and recovery are covered in the [photo avatar runbook](PHOTO_AVATARS.md).

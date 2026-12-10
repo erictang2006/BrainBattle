@@ -1,5 +1,9 @@
 import { z } from 'zod';
 
+export const oddRoundCounts = [5, 10, 15, 20] as const;
+export const oddRoundCount = z.union([z.literal(5), z.literal(10), z.literal(15), z.literal(20)]);
+export const oddDefaultRounds = 10;
+
 export const oddSubmitInput = z
   .object({
     action: z.literal('odd-submit'),
@@ -20,6 +24,7 @@ export type OddResult = {
   timedOut: boolean;
 };
 export type OddView = {
+  roundCount?: number;
   round: number;
   level: number;
   startsAt: number;
@@ -41,6 +46,7 @@ export type OddView = {
 export type OddHistory = {
   bestScore: number;
   bestLevel: number;
+  bestScoresByRounds?: Partial<Record<number, number>>;
   games: {
     code: string;
     mode: string;
@@ -49,6 +55,7 @@ export type OddHistory = {
     score: number;
     level: number;
     correct: number;
+    roundCount?: number;
     rank: number;
   }[];
 };

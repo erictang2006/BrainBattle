@@ -1,5 +1,16 @@
 import Foundation
 
+enum ReactionTimeText {
+  static func average(_ milliseconds: Double?) -> String {
+    milliseconds.map { $0.formatted(.number.precision(.fractionLength(0...1))) } ?? "—"
+  }
+
+  static func elapsed(_ milliseconds: Int, outcome: String) -> String {
+    let duration = "\(milliseconds.formatted()) ms"
+    return outcome == "reaction" ? duration : "Penalty · " + duration
+  }
+}
+
 struct ReactionAttempt: Decodable, Identifiable, Sendable {
   var id: Int { attempt }
   let attempt: Int

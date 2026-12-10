@@ -402,3 +402,76 @@ it('lets a level-30 mistake consume one heart before the final correct puzzle an
   expect(history.bestLevel).toBe(0);
   expect(history.games[0].score).toBeGreaterThan(1000);
 });
+
+it('validates v10 round selection and gives only the host authority to update an open Odd One Out lobby', async () => {
+  const version = 10;
+  const [host, guest, outsider] = ids;
+  expect([5, 10, 15, 20].every(roundCount => liveCommand.safeParse({ action: 'odd-round-count', roundCount }).success)).toBe(true);
+  for (const roundCount of [1, 6, 21, 10.5, '10']) {
+    expect(liveCommand.safeParse({ action: 'odd-round-count', roundCount }).success).toBe(false);
+    expect(createLiveInput.safeParse({ format: 'odd-one-out', experienceVersion: version, oddRoundCount: roundCount }).success).toBe(false);
+  }
+  expect(createLiveInput.safeParse({ format: 'odd-one-out', experienceVersion: 9, oddRoundCount: 20 }).success).toBe(false);
+  const lobby = await service.create(host, { format: 'odd-one-out', experienceVersion: version });
+  expect(lobby.roundCount).toBe(10);
+  expect((await service.create(host, { format: 'odd-one-out', experienceVersion: 9 })).roundCount).toBe(5);
+  await expect(service.join(lobby.code, guest, 9)).rejects.toMatchObject({ publicCode: 'client_update_required' });
+  await service.join(lobby.code, guest, version);
+  const change = { action: 'odd-round-count', roundCount: 20, matchNumber: 1 } as const;
+  const command = (id: string, input: Parameters<LiveService['command']>[2]) => service.command(lobby.code, id, input, version);
+  await expect(command(guest, change)).rejects.toMatchObject({ statusCode: 403 });
+  await expect(command(outsider, change)).rejects.toMatchObject({ statusCode: 403 });
+  for (const id of [host, guest]) {
+    await service.watch(lobby.code, id, id, version);
+    await command(id, { action: 'ready', ready: true, matchNumber: 1 });
+  }
+  const changed = await command(host, change);
+  expect(changed.players.every(p => !p.ready)).toBe(true);
+  expect((await service.view(lobby.code, guest, false, version)).roundCount).toBe(20);
+  for (const id of [host, guest]) await command(id, { action: 'ready', ready: true, matchNumber: 1 });
+  expect((await command(host, change)).players.every(p => p.ready)).toBe(true);
+  let match = await command(host, { action: 'start', matchNumber: 1 });
+  expect(match.odd?.roundCount).toBe(20);
+  await expect(command(host, { ...change, roundCount: 15 })).rejects.toMatchObject({ statusCode: 409 });
+  for (let round = 1; round <= 20; round++) {
+    expect(match.odd?.round).toBe(round);
+    now = match.odd!.deadline;
+    match = await service.view(lobby.code, host);
+    expect(match.status).toBe(round === 20 ? 'completed' : 'running');
+    if (round < 20) {
+      now = match.odd!.nextAt!;
+      match = await service.view(lobby.code, host);
+    }
+  }
+  const replay = await command(host, { action: 'rematch', matchNumber: 1 });
+  expect(replay).toMatchObject({ code: lobby.code, status: 'lobby', roundCount: 20, matchNumber: 2 });
+  await command(host, { action: 'select-game', format: 'mixed-battle', matchNumber: 2 });
+  expect((await command(host, { action: 'select-game', format: 'odd-one-out', matchNumber: 2 })).roundCount).toBe(10);
+});
+
+it('finishes all four Solo formats at their selected limit and compares personal bests within each format', async () => {
+  const id = ids[8];
+  const version = 10;
+  for (const rounds of [5, 10, 15, 20]) {
+    let match = await service.create(id, { format: 'odd-one-out', solo: true, experienceVersion: version, oddRoundCount: rounds });
+    for (let round = 1; round <= rounds; round++) {
+      now = match.odd!.startsAt;
+      match = await service.view(match.code, id);
+      const tile = answer(match);
+      // Four early errors keep the same Solo difficulty but cannot end a fixed format.
+      match = await service.command(match.code, id, { action: 'odd-submit', matchNumber: 1,
+        round, tile: round <= 4 ? (tile + 1) % match.odd!.puzzle!.tiles.length : tile, submissionId: randomUUID() }, version);
+      expect(match.status).toBe(round === rounds ? 'completed' : 'running');
+      if (round < rounds) {
+        now = match.odd!.nextAt!;
+        match = await service.view(match.code, id);
+      }
+    }
+    expect(match.odd!.players[0].correct).toBe(rounds - 4);
+    const replay = await service.command(match.code, id, { action: 'rematch', matchNumber: 1 }, version);
+    expect((await service.view(replay.rematchCode!, id)).odd?.roundCount).toBe(rounds);
+  }
+  const history = await service.oddHistory(id);
+  expect(history.bestScoresByRounds).toEqual({ 5: 1500, 10: 9000, 15: 16500, 20: 24000 });
+  expect(history.games.filter(game => game.completed && game.roundCount !== undefined).map(game => game.roundCount).sort((a, b) => a! - b!)).toEqual([5, 10, 15, 20]);
+});

@@ -1,4 +1,17 @@
 import Foundation
+import os
+
+enum LiveTiming {
+  #if DEBUG
+  static let signposter = OSSignposter(subsystem: "com.brainbattle.app", category: "Multiplayer")
+  #endif
+
+  static func event(_ name: StaticString) {
+    #if DEBUG
+    signposter.emitEvent(name)
+    #endif
+  }
+}
 
 /// Engine.IO v4 + Socket.IO v5, default namespace, JSON-only WebSocket transport.
 /// This explicitly implements framing, namespace connect, heartbeat and acknowledgements.
@@ -11,6 +24,9 @@ enum SocketIOWire {
     if text.hasPrefix("0{") { return .open }
     if text.hasPrefix("2") { return .ping(String(text.dropFirst())) }
     if text == "40" || text.hasPrefix("40{") { return .connected }
+    if text.hasPrefix("44"), text.contains("\"Authentication required\"") {
+      throw APIError(status: 401, message: "Restore your guest session to reconnect.")
+    }
     if text == "1" || text.hasPrefix("41") || text.hasPrefix("44") {
       throw APIError(status: 0, message: "The live connection closed. Reconnecting…")
     }
@@ -44,6 +60,7 @@ enum SocketIOWire {
   private var sequence = 0
   private var pending: [Int: CheckedContinuation<LiveAck, Error>] = [:]
   private var timeouts: [Int: Task<Void, Never>] = [:]
+  var memoryReceived: (MemoryUpdate) -> Void = { _ in }
   var objectMemoryReceived: (ObjectMemoryUpdate) -> Void = { _ in }
   var quickMathReceived: (QuickMathUpdate) -> Void = { _ in }
   var stateReceived: (LiveSnapshot) -> Void = { _ in }
@@ -92,18 +109,24 @@ enum SocketIOWire {
       guard case .string(let text) = message else { continue }
       switch try SocketIOWire.decode(text) {
       case .open: try await socket.send(.string("40"))
-      case .connected: connected()
+      case .connected:
+        LiveTiming.event("Socket connected")
+        connected()
       case .ping(let payload): try await socket.send(.string("3" + payload))
       case .event(let name, let data):
         if name == "room:state" {
           stateReceived(try JSONDecoder().decode(LiveSnapshot.self, from: data))
+        } else if name == "room:memory" {
+          memoryReceived(try JSONDecoder().decode(MemoryUpdate.self, from: data))
         } else if name == "room:object-memory" {
           objectMemoryReceived(try JSONDecoder().decode(ObjectMemoryUpdate.self, from: data))
         } else if name == "room:quick-math" {
           quickMathReceived(try JSONDecoder().decode(QuickMathUpdate.self, from: data))
         }
       case .ack(let id, let data):
+        LiveTiming.event("Live ACK received")
         let ack = try JSONDecoder().decode(LiveAck.self, from: data)
+        LiveTiming.event("Live ACK decoded")
         timeouts.removeValue(forKey: id)?.cancel()
         pending.removeValue(forKey: id)?.resume(returning: ack)
       case .ignored: break
@@ -122,12 +145,18 @@ enum SocketIOWire {
         self?.fail(id, error: APIError(status: 0, message: "No reply yet. Please retry."))
       }
       Task { [weak self] in
-        do { try await socket.send(.string(packet)) } catch { self?.fail(id, error: error) }
+        LiveTiming.event("Live command send")
+        do {
+          try await socket.send(.string(packet))
+          LiveTiming.event("Live command queued by WebSocket")
+        } catch {
+          self?.fail(id, error: error)
+        }
       }
     }
     guard ack.ok else {
       throw APIError(
-        status: ack.status ?? 409, message: ack.error ?? "The room could not be updated.")
+        status: ack.status ?? 409, message: ack.error ?? "The room could not be updated.", code: ack.code)
     }
     return ack
   }

@@ -137,7 +137,7 @@ struct QuickMathRoomContent: View {
           .accessibilityLabel("\(seconds) seconds remaining").accessibilityIdentifier("quickMathTimer")
       }
       ProgressView(value: min(1, progress))
-        .tint(seconds <= 5 ? theme.orange : theme.purple)
+        .tint(seconds <= 5 ? theme.orange : gameColor(0xA98641))
         .accessibilityHidden(true)
       HStack {
         if countdown > 0 {
@@ -235,7 +235,7 @@ struct QuickMathRoomContent: View {
       ForEach(Array(visible)) { player in
         if let score = game.players.first(where: { $0.playerId == player.id }) {
           HStack(spacing: 7) {
-            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 23)
+            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 23, photoOwner: player.id)
             Text(player.name).lineLimit(1)
             Spacer(minLength: 4)
             Text("#\(score.rank)  ·  \(score.correct)").monospacedDigit().bold()

@@ -82,7 +82,7 @@ import XCTest
         let skip = app.buttons["skipReveal"]
         if number == 1 {
           // Let the first reveal play through to exercise the full animation.
-          try require(app.staticTexts["correctAnswer"].waitForExistence(timeout: 10))
+          try require(app.descendants(matching: .any)["correctAnswer"].waitForExistence(timeout: 10))
           app.terminate()
           app.launch()
           try require(app.buttons["nextRound"].waitForExistence(timeout: 15))
@@ -90,7 +90,7 @@ import XCTest
           // A three-cube reveal may finish before XCTest's idle wait returns.
           if skip.exists { reveal(skip, app: app) }
           if skip.exists { skip.tap() }
-          try require(app.staticTexts["correctAnswer"].waitForExistence(timeout: 10))
+          try require(app.descendants(matching: .any)["correctAnswer"].waitForExistence(timeout: 10))
         }
         let next = app.buttons["nextRound"]
         try require(next.waitForExistence(timeout: 10))

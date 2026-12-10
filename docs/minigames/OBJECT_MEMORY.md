@@ -33,16 +33,16 @@ Object Memory follows Quick Math as the seventh stage in experience-v9 Mixed Bat
 
 The 30 original shapes are robot, teddy bear, backpack, camera, guitar, skateboard, coffee mug, plant, headphones, umbrella, bicycle, ice cream, sneaker, sunglasses, bottle, book, alarm clock, rocket, suitcase, mushroom, fish, bird, hat, key, watch, lantern, bowling pin, teapot, controller, and hamburger.
 
-Each category has four body colors and four tag designs for **480 canonical variants**. The tags are circle, triangle, square with ribbon, and star with ribbon. Group switches also change certain larger features on the robot, teddy bear, backpack, camera and plant. Study and recognition render the same normalized paths, outline, fixed palette, and card background. Recognition scales the whole card uniformly. Social Rivalry and Game Night customize the surrounding interface and catalog cards.
+Each category has four body colors and two independent detail switches, for **480 canonical versions of the art per library**. Version 2 integrates those details into silhouettes, structural parts, or existing accessories. The robot varies its antenna and eyes, the bicycle its frame and basket, the camera its lens and flash, and the plant its leaves and pot. The complete set of spoken feature pairs lives alongside the native object definitions. [Native object inventory](../../apps/ios/BrainBattle/Games/ObjectMemory/ObjectMemoryModels.swift)
 
-A canonical identity is category, color index, and detail index. The server uses a per-run private seed, HMAC-SHA256 and a versioned level counter to choose distinct study categories and variant details. A recognition answer is correct only when the complete identity was in that level's collection. Independent 50% Yes draws avoid predictable alternating sequences and fixed quotas. Seen objects are cycled through a shuffled collection, so a repeated exact object is possible only when that level draws more Yes prompts than its study count. Negative objects never match the collection and are used without replacement.
+Version 1 retains its original badge shapes for saved and active old rooms. Version 2 attaches the artwork version to each emitted object and uses an independent HMAC domain for generation. The canonical identity includes the artwork version, category, body color, and detail index. Within each level the generator draws unique categories and checks exact identity. Recognition scales the same normalized drawing used for study. Themes affect the interface around the drawing.
 
-- **Different:** a category absent from the collection.
-- **Obvious:** a studied category with different color and tag.
-- **Structural:** the same category and color with a different tag group and ribbon state.
-- **Similar:** the same category, color and ribbon state with a different visible tag shape.
+- **Different** uses a category absent from the collection.
+- **Obvious** uses a studied category with a different color and details.
+- **Structural** changes the first intrinsic detail, and may also change the second.
+- **Similar** changes the second detail alone, with body color and the first detail held constant.
 
-A local macOS contact sheet and linear-RGB protanopia, deuteranopia, and tritanopia simulations were rendered from the actual SwiftUI Canvas. The tag geometry remained distinguishable in the sampled 64-point cards. All 480 variants rendered pixel-identically in both themes at each of the tested sizes, 64 and 156 points. The 16 variants in each category also produced distinct pixels at study size. Labels describe visible features without exposing identifiers, answer keys, or whether a card appeared before. These simulations and labels do not establish equivalent difficulty for blind players or for people playing at time limits with assistive technology. [Machado, Oliveira and Fernandes color-vision simulation paper](https://pubmed.ncbi.nlm.nih.gov/19834201/)
+The macOS contact sheet renders all four same-color detail combinations per category at 64 points. The renderer compares all 480 rasters for uniqueness and measures changes in luminance for all same-color pairs. Color-vision simulations accompany the sheet. A pixel comparison can flag close pairs and cannot establish human recognition accuracy or equivalent difficulty with assistive technology. [Machado et al. simulation](https://pubmed.ncbi.nlm.nih.gov/19834201/)
 
 ## Authority, fairness, and recovery
 
@@ -89,11 +89,11 @@ All 168 answers settled with zero rejected or late. The 220 ms room retained abo
 
 ## Compatibility and release verification
 
-New native rooms use **experience v9**. The updated client can still use v8 Quick Math rooms and earlier supported rooms. V8 Mixed Battle keeps six stages, v7 and earlier keep five, and only v9 hosts can select Object Memory. Earlier clients receive the update message when trying to join a v9 room. Stage counts are derived from the saved experience version. Stage placements use the existing scoring system.
+New native rooms use **experience v10** for artwork version 2. Saved v9 rooms keep artwork version 1. The updated client can still use v8 Quick Math rooms and earlier supported rooms. V8 Mixed Battle keeps six stages, v7 and earlier keep five, and hosts can select Object Memory in rooms at v9 or later. Earlier clients receive the update message when trying to join a room that requires a newer capability. Stage counts are derived from the saved experience version. Stage placements use the existing scoring system.
 
-Local verification passed all 232 Vitest tests, including 11 Object Memory tests and the existing Quick Math tests, and all eight Chrome regressions. TypeScript type checking, Swift source parsing, Xcode project syntax validation, and a Swift 6 type check of shared native code and macOS-adapted SwiftUI views passed. The iOS Xcode build, XCTest suite, Simulator screenshots, and signed-device results still require an Xcode environment.
+Local verification passed all 239 Vitest tests, including Object Memory and Quick Math, and all eight Chrome regressions. TypeScript type checking, Swift source parsing, Xcode project syntax validation, and a Swift 6 type check of shared native code and macOS-adapted SwiftUI views passed. The iOS Xcode build, XCTest suite, Simulator screenshots, and signed-device results still require an Xcode environment.
 
-Deploy the compatible backend to staging before distributing the new client. Stage two and eight players with separate accounts, including one v8 prior signed build. Validate display and tap latency on iPhones across networks, recover a mid-study and mid-recognition run, exercise VoiceOver, Voice Control, Reduce Motion, sound/haptics and both themes, and verify the fixed controls on a small and a large iPhone. Verify that the original study grid never reappears during a resumed recognition phase. Validate drawing performance on the oldest supported hardware. No additional database migration is required.
+Deploy the compatible backend to staging before distributing the new client. Stage two and eight players with separate accounts, including at least one prior signed build. Validate display and tap latency on iPhones across networks, recover a mid-study and mid-recognition run, exercise VoiceOver, Voice Control, Reduce Motion, sound/haptics and both themes, and verify the fixed controls on a small and a large iPhone. Verify that the original study grid never reappears during a resumed recognition phase. Validate drawing performance on the oldest supported hardware. No additional database migration is required.
 
 ## Files and local artwork tooling
 
@@ -111,4 +111,4 @@ swiftc -O -o /tmp/render-object-memory apps/ios/scripts/render-object-memory.swi
 /tmp/render-object-memory
 ```
 
-The PNGs are written under `apps/ios/build/object-memory`. They are local asset references, separate from Simulator screenshots.
+The PNGs are written under `apps/ios/build/object-memory` unless an alternative output directory is passed. They are local asset references, separate from Simulator screenshots.

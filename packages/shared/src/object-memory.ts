@@ -12,6 +12,7 @@ export type MemoryObject = {
   category: typeof objectCategories[number];
   color: number;
   detail: number;
+  artworkVersion?: 2;
 };
 
 export const objectMemorySubmitInput = z.object({

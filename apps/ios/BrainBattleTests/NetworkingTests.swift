@@ -51,6 +51,35 @@ final class NetworkingTests: XCTestCase {
     StubProtocol.handler = nil
     super.tearDown()
   }
+  func testAvatarUploadAndConditionalDownloadUseNativeSession() async throws {
+    let store = MemoryCredentials()
+    try store.write("signed-native-session")
+    let api = client(store: store)
+    let id = UUID()
+    let revision = "\"revision\""
+    StubProtocol.handler = { request in
+      XCTAssertEqual(request.url?.path, "/api/profile/avatar")
+      XCTAssertEqual(request.httpMethod, "PUT")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer signed-native-session")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "image/jpeg")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Idempotency-Key"), id.uuidString)
+      return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+        Data(#"{ "enabled":true,"approved":false,"pending":true,"rejected":false }"#.utf8))
+    }
+    let status = try await api.uploadAvatar(Data([0xff, 0xd8]), key: id)
+    XCTAssertTrue(status.pending)
+    StubProtocol.handler = { request in
+      XCTAssertEqual(request.url?.path, "/api/profile/avatar/\(id.uuidString)")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "If-None-Match"), revision)
+      XCTAssertEqual(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value, "room")
+      return (HTTPURLResponse(url: request.url!, statusCode: 304, httpVersion: nil, headerFields: nil)!, Data())
+    }
+    let reply = try await api.photoAvatar(owner: id.uuidString,
+      context: PhotoAvatarContext(kind: "room", id: id.uuidString), etag: revision)
+    if case .unchanged = reply { return }
+    XCTFail("Expected an authorized cache validation.")
+  }
+
   func testNativeSessionPersistsAndRotatesBearerCredential() async throws {
     let store = MemoryCredentials()
     let tested = client(store: store)

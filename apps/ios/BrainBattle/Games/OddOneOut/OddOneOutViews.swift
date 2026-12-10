@@ -1,44 +1,67 @@
 import SwiftUI
 
+struct OddRoundPicker: View {
+  static let values = [5, 10, 15, 20]
+  @Binding var rounds: Int
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text("Number of rounds").font(.subheadline)
+      Picker("Number of rounds", selection: $rounds) {
+        ForEach(Self.values, id: \.self) { value in
+          Text(String(value)).tag(value).accessibilityLabel("\(value) rounds")
+        }
+      }.pickerStyle(.segmented).accessibilityIdentifier("oddRoundCount")
+    }
+  }
+}
+
 struct OddOneOutMenuView: View {
   @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
   @State private var history: OddHistory?
   @State private var error: String?
   @State private var busy = false
+  var soloOnly = false
+  @AppStorage("oddSoloRoundCount") private var rounds = 10
+  private var validRounds: Int { OddRoundPicker.values.contains(rounds) ? rounds : 10 }
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
         GameArtwork(game: .odd, size: 88)
         Text("Odd One Out").font(.system(.largeTitle, design: theme.displayDesign, weight: .bold))
         Text(
-          "One tile is different. Find it before time runs out. Three hearts to climb as high as you can."
+          "Find the different tile before time runs out."
         )
         .foregroundStyle(theme.muted)
+        OddRoundPicker(rounds: Binding(get: { validRounds }, set: { rounds = $0 }))
+          .disabled(busy)
         Button("Start Solo Practice") {
           busy = true
           Task {
             defer { busy = false }
             do {
-              let room = try await APIClient(baseURL: app.configuration.apiURL).createOddSolo()
+              let room = try await APIClient(baseURL: app.configuration.apiURL).createOddSolo(roundCount: validRounds)
               app.path.append(.liveRoom(room.code))
             } catch { self.error = error.localizedDescription }
           }
         }.buttonStyle(BattleButtonStyle()).disabled(busy).accessibilityIdentifier("oddSolo")
-        Button("Play with Friends") { app.path.append(.oddLiveMenu) }
-          .buttonStyle(BattleButtonStyle(secondary: true))
+        if !soloOnly {
+          Button("Play with Friends") { app.path.append(.oddLiveMenu) }
+            .buttonStyle(BattleButtonStyle(secondary: true))
+        }
         if let history {
-          Label(
-            "Personal best · \(history.bestScore.formatted()) points", systemImage: "trophy.fill"
-          ).font(.headline)
-          Text("Highest level · \(history.bestLevel)").foregroundStyle(theme.muted)
-          ForEach(history.games) { game in
+          if let best = history.bestScoresByRounds?[validRounds] {
+            Label("Personal best · \(best.formatted()) points in \(validRounds) rounds",
+              systemImage: "trophy").font(.subheadline)
+          }
+          ForEach(soloOnly ? [] : history.games) { game in
             Button {
               app.path.append(.liveRoom(game.code))
             } label: {
               HStack {
                 VStack(alignment: .leading, spacing: 5) {
-                  Text(game.mode == "solo" ? "Solo" : "Friends")
+                  Text((game.mode == "solo" ? "Solo" : "Friends") + (game.roundCount.map { " · \($0) rounds" } ?? ""))
                     .font(.headline)
                   Text("Level \(game.level) · \(game.correct) correct · \(game.score) points").font(
                     .caption)
@@ -103,14 +126,15 @@ struct OddOneOutRoomContent: View {
     return VStack(spacing: 18) {
       HStack(alignment: .top) {
         VStack(alignment: .leading, spacing: 4) {
-          Text(room.mode == "solo" ? "Level \(game.level)" : "Round \(game.round) of 5")
+          Text(room.mode == "solo" && game.roundCount == nil ? "Level \(game.level)"
+            : "Round \(game.round) of \(game.roundCount ?? 5)")
             .font(.system(.title2, design: .rounded, weight: .bold)).accessibilityIdentifier(
               "oddLevel")
           Text("\(player.score.formatted()) points · \(player.correct) correct").font(
             .caption.bold())
         }
         Spacer()
-        if room.mode == "solo" {
+        if room.mode == "solo" && game.roundCount == nil {
           Label("\(player.lives)", systemImage: "heart.fill").font(.headline)
             .foregroundStyle(theme.orange).accessibilityLabel(
               "\(player.lives) hearts remaining")
@@ -170,7 +194,7 @@ struct OddOneOutRoomContent: View {
         )
         .font(.headline).accessibilityIdentifier("oddFeedback")
         if room.status != "completed" {
-          if let next=game.nextAt,let clock=model.clock {SharedReviewCountdown(nextAt:next,clock:clock,destination:"Next puzzle")}
+          if room.progressionGate == nil, let next=game.nextAt,let clock=model.clock {SharedReviewCountdown(nextAt:next,clock:clock,destination:"Next puzzle")}
         }
         if room.mode != "solo" {
           ForEach(game.reveal?.results ?? []) { result in
@@ -190,7 +214,7 @@ struct OddOneOutRoomContent: View {
         )
         .font(.subheadline).foregroundStyle(theme.muted)
       }
-    }.padding(18).background(theme.mint.opacity(0.55), in: RoundedRectangle(cornerRadius: 26))
+    }.padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius: 26))
       .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: game.round)
       .sensoryFeedback(.success, trigger: mine?.correct == true)
       .sensoryFeedback(.error, trigger: mine?.correct == false)
@@ -234,12 +258,16 @@ struct OddOneOutRoomContent: View {
         .system(.largeTitle, design: .rounded, weight: .bold)
       )
       .accessibilityIdentifier("oddFinalScore")}
-      Text("Correct answers · \(player.correct) of \(game.round)").font(.headline)
+      if let rounds = game.roundCount ?? (room.mode == "solo" ? nil : 5) {
+        Text("Odd One Out · \(rounds) rounds").font(.subheadline).foregroundStyle(theme.muted)
+      }
+      Text("Correct answers · \(player.correct) of \(game.round)").font(.subheadline)
       Text(player.averageResponseMs.map{"Average response time · \(String(format:"%.1f",$0/1000))s"} ?? "Average response time · —")
         .font(.subheadline).accessibilityIdentifier("oddAverageResponse")
       if player.left { Text("Run ended early.").foregroundStyle(theme.muted) }
-      if room.mode == "solo", let history {
-        Label("Personal best · \(history.bestScore.formatted()) points", systemImage: "trophy.fill")
+      if room.mode == "solo", let history,
+        let best = (game.roundCount == nil ? history.bestScore : history.bestScoresByRounds?[game.roundCount ?? 0]) {
+        Label("Personal best · \(best.formatted()) points", systemImage: "trophy")
           .font(.headline).accessibilityIdentifier("oddPersonalBest")
       }
       ShareLink(
@@ -260,7 +288,7 @@ struct OddOneOutRoomContent: View {
       ) { standing in
         HStack {
           Text("\(standing.rank)").font(.title2.bold()).frame(width: 28)
-          PlayerAvatar(name: name(standing.playerId), avatarId: room.players.first { $0.id == standing.playerId }?.avatarId, size: 32)
+          PlayerAvatar(name: name(standing.playerId), avatarId: room.players.first { $0.id == standing.playerId }?.avatarId, size: 32, photoOwner: standing.playerId)
           VStack(alignment:.leading,spacing:3) {
             Text(name(standing.playerId)).font(.headline)
             if let p=room.odd?.players.first(where:{$0.playerId == standing.playerId}) {

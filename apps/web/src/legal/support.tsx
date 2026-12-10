@@ -27,8 +27,11 @@ export function SupportContent({ supportEmail = defaultSupportEmail }: { support
       <p>The current iPhone game catalog includes Counting Boxes, Visual Memory, Number Memory, Reaction Time, Odd One Out, Quick Math, and Object Memory. Mixed Battle combines all seven games in current rooms. Saved rooms use the lineup from the app version that created them.</p>
       <p>In the separate browser game, you can create a Counting Boxes challenge and share its invitation link.</p>
 
+      <h2>Use or remove a photo avatar</h2>
+      <p>Open your iPhone profile when photo avatars are available. You can take a photo or choose one through Apple’s photo picker, then crop and submit it for review. Your preset or previously approved photo stays visible during review. Choose <strong>Remove Custom Photo</strong> to return to your preset and cancel any pending review.</p>
+
       <h2>Report or block a player</h2>
-      <p>Open the other player’s safety actions in a room or its results, or open Player safety in a web challenge. Choose a report reason and submit it. Blocking leaves shared active games and prevents future sessions together. You can unblock a player in Settings or the web guest profile.</p>
+      <p>Open the other player’s safety actions in a room or its results, or open Player safety in a web challenge. Choose a report reason and submit it. On iPhone, select <strong>Inappropriate avatar photo</strong> for a photo report. Blocking leaves shared active games and prevents future sessions together. You can unblock a player in Settings or the web guest profile.</p>
 
       <p>{moderationOperator} handles moderation reports. We aim to respond to player reports within {reportResponseTargetHours} hours.</p>
 

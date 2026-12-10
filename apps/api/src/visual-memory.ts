@@ -6,6 +6,7 @@ export type MemoryState = {
   patternVersion?: 2;
   polished?: boolean;
   quickTransitions?: boolean;
+  transitionMs?: number;
   patternFade?: boolean;
   refined?: boolean;
   shared?: boolean;
@@ -41,12 +42,12 @@ function newTurn(player: MemoryPlayerView, startsAt: number, fade = false) {
   delete player.feedbackUntil;
   player.score = visualMemoryScore(player.level, 0, player.totalMistakes);
 }
-export function startMemory(ids: string[], now: number, solo: boolean, shared = false, refined = false, polished = false, quickTransitions = false): MemoryState {
+export function startMemory(ids: string[], now: number, solo: boolean, shared = false, refined = false, polished = false, quickTransitions = false, transitionMs?: number): MemoryState {
   const startsAt = now + (solo || refined ? 1000 : 4000);
   const state: MemoryState = {
     patternVersion: 2,
     polished,
-    ...(quickTransitions ? { quickTransitions } : {}),
+    ...(quickTransitions ? { quickTransitions, transitionMs } : {}),
     // Persist the opt-in so already-running rooms retain their original clocks.
     patternFade: refined,
     refined,
@@ -117,7 +118,7 @@ function settleFeedback(state: MemoryState, p: MemoryPlayerView, now: number) {
   // Full flip + optional shake + 0.5s settled board, separate from the review.
   p.feedbackUntil = now + 1150;
   if (!state.shared && p.phase !== 'finished')
-    p.nextAt = state.quickTransitions ? now + 3000 : p.feedbackUntil + 5000;
+    p.nextAt = state.quickTransitions ? now + (state.transitionMs ?? 3000) : p.feedbackUntil + 5000;
 }
 export function tapMemory(state: MemoryState, playerId: string, tile: number, now: number) {
   const p = state.players.find((p) => p.playerId === playerId)!;
@@ -222,6 +223,16 @@ function advanceSharedMemory(s: MemoryState, now: number): boolean {
       if (p.lives === 0) p.eliminatedAt = (s.level ?? 1) * 100 + (s.attempt ?? 1);
     }
   }
+  if (s.transitionMs && now >= s.endsAt!) {
+    for (const player of s.players) {
+      if (player.phase !== 'finished') {
+        player.phase = 'finished';
+        player.finishReason = 'time';
+      }
+    }
+    s.finished = true;
+    return true;
+  }
   const pending = s.players.some(p => ['prepare', 'display', 'recall'].includes(p.phase));
   if (pending) return false;
   const eligible = s.players.filter(p=>s.baseline!.find(b=>b.playerId===p.playerId)?.eligible !== false);
@@ -235,7 +246,7 @@ function advanceSharedMemory(s: MemoryState, now: number): boolean {
     ...(s.polished ? { startsAt: s.quickTransitions ? now : startsAt } : {}),
     ...(s.quickTransitions && final ? { final: true } : {}),
     level: s.level!, attempt: s.attempt!,
-    nextAt: s.quickTransitions ? (final ? startsAt : now + 3000) : startsAt + reviewMs,
+    nextAt: s.quickTransitions ? (final ? startsAt : (s.transitionMs ? Math.min(now + s.transitionMs, s.endsAt!) : now + 3000)) : startsAt + reviewMs,
     players: s.players.map(p => {
       const before = s.baseline!.find(b => b.playerId === p.playerId)!;
       return { playerId: p.playerId, completed: p.phase === 'cleared',

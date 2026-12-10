@@ -70,6 +70,7 @@ struct BrainBattleTabBar: View {
 }
 
 struct FeaturedRivalryCard: View {
+  @Environment(AppModel.self) private var app
   @Environment(\.battleTheme) private var theme
   @Environment(\.dynamicTypeSize) private var typeSize
   let playerName: String
@@ -89,9 +90,10 @@ struct FeaturedRivalryCard: View {
           typeSize.isAccessibilitySize
           ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 8))
         rivalsLayout {
-          rival(name: playerName, wins: rivalry.wins, color: theme.peach)
+          rival(name: playerName, avatarId: app.profile?.avatarId, owner: app.profile?.id, wins: rivalry.wins, color: theme.peach)
           BattleCubeIllustration().frame(width: 80, height: 80).accessibilityHidden(true)
-          rival(name: rivalry.opponent.name, avatarId: rivalry.opponent.avatarId, wins: rivalry.losses, color: theme.blue)
+          rival(name: rivalry.opponent.name, avatarId: rivalry.opponent.avatarId, owner: rivalry.opponent.id,
+            context: PhotoAvatarContext(kind: "match", id: rivalry.lastMatchID), wins: rivalry.losses, color: theme.blue)
         }
         Text(rivalry.message).font(.system(.title3, design: .rounded, weight: .bold))
           .fixedSize(horizontal: false, vertical: true)
@@ -127,9 +129,9 @@ struct FeaturedRivalryCard: View {
     .background(theme.lavender, in: RoundedRectangle(cornerRadius: 24))
     .accessibilityElement(children: .contain).accessibilityIdentifier("featuredRivalry")
   }
-  private func rival(name: String, avatarId: String? = nil, wins: Int, color: Color) -> some View {
+  private func rival(name: String, avatarId: String? = nil, owner: String?, context: PhotoAvatarContext? = nil, wins: Int, color: Color) -> some View {
     VStack(spacing: 7) {
-      PlayerAvatar(name: name, color: color, avatarId: avatarId, size: 48)
+      PlayerAvatar(name: name, color: color, avatarId: avatarId, size: 48, photoOwner: owner, photoContext: context)
         .overlay { Circle().stroke(.white.opacity(0.8), lineWidth: 3) }
       Text(name).font(.system(.subheadline, design: .rounded, weight: .bold))
         .lineLimit(2).multilineTextAlignment(.center)
@@ -151,7 +153,8 @@ struct PendingChallengeCard: View {
       : AnyLayout(HStackLayout(spacing: 12))
     layout {
       HStack(spacing: 12) {
-        PlayerAvatar(name: battle.opponent?.name ?? "You", color: theme.blue, avatarId: battle.opponent?.avatarId)
+        PlayerAvatar(name: battle.opponent?.name ?? "You", color: theme.blue, avatarId: battle.opponent?.avatarId,
+          photoOwner: battle.opponent?.id, photoContext: PhotoAvatarContext(kind: "match", id: battle.id))
         VStack(alignment: .leading, spacing: 4) {
           Text(battle.opponent?.name ?? "Your challenge")
             .font(.system(.subheadline, design: .rounded, weight: .bold)).lineLimit(2)
@@ -225,7 +228,8 @@ struct RecentBattleRow: View {
         : AnyLayout(HStackLayout(spacing: 12))
       layout {
         HStack(spacing: 12) {
-          PlayerAvatar(name: battle.opponent?.name ?? "You", color: theme.blue, avatarId: battle.opponent?.avatarId)
+          PlayerAvatar(name: battle.opponent?.name ?? "You", color: theme.blue, avatarId: battle.opponent?.avatarId,
+          photoOwner: battle.opponent?.id, photoContext: PhotoAvatarContext(kind: "match", id: battle.id))
           VStack(alignment: .leading, spacing: 4) {
             Text(battle.mode == .solo ? "Solo practice" : battle.opponent?.name ?? "Your friend")
               .font(.system(.subheadline, design: .rounded, weight: .bold)).lineLimit(2)
@@ -320,9 +324,9 @@ struct BattleIllustration: View {
         cube(59, 26, scale: 0.88, fill: theme.cubesGame)
         sparkle(101, 19, radius: 8, fill: theme.onHero)
       case .objectMemory:
-        ObjectMemoryArtwork.draw(MemoryObject(category: .robot, color: 0, detail: 1),
+        ObjectMemoryArtwork.draw(MemoryObject(category: .robot, color: 0, detail: 1, artworkVersion: 2),
           in: context, origin: CGPoint(x: 13, y: 7), size: 56)
-        ObjectMemoryArtwork.draw(MemoryObject(category: .camera, color: 1, detail: 2),
+        ObjectMemoryArtwork.draw(MemoryObject(category: .camera, color: 1, detail: 2, artworkVersion: 2),
           in: context, origin: CGPoint(x: 51, y: 17), size: 56)
       case .quickMath:
         bolt(46, 4, fill: theme.accent)
@@ -380,10 +384,10 @@ struct BattleIllustration: View {
         line([(87, 47), (92, 44)])
       case .objectMemory:
         let first = rotated(x: 45, y: 38, degrees: -12)
-        ObjectMemoryArtwork.draw(MemoryObject(category: .plant, color: 0, detail: 3),
+        ObjectMemoryArtwork.draw(MemoryObject(category: .plant, color: 0, detail: 3, artworkVersion: 2),
           in: first.context, origin: CGPoint(x: -27, y: -27), size: 54)
         let second = rotated(x: 76, y: 40, degrees: 10)
-        ObjectMemoryArtwork.draw(MemoryObject(category: .camera, color: 3, detail: 0),
+        ObjectMemoryArtwork.draw(MemoryObject(category: .camera, color: 3, detail: 0, artworkVersion: 2),
           in: second.context, origin: CGPoint(x: -27, y: -27), size: 54)
       case .quickMath:
         numberedCard("7", x: 43, y: 36, degrees: -13, fill: theme.onHero)

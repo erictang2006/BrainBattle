@@ -18,6 +18,36 @@ final class VisualMemoryTests: XCTestCase {
       MemoryPlayer.self,
       from: JSONSerialization.data(withJSONObject: object))
   }
+  @MainActor func testReceiptRevisionDoesNotDiscardAnUnseenRoomUpdate() throws {
+    let model = LiveRoomModel(code: "ABC234", playerID: "you",
+      apiURL: URL(string: "https://api.example.invalid")!)
+    var state = LiveSnapshot(matchNumber: 1, format: "visual-memory",
+      memory: MemoryGame(startsAt: 1000, endsAt: nil, players: [try player(phase: "recall")]),
+      id: "room", code: "ABC234", revision: 3, rulesVersion: 1, status: "running",
+      hostId: "you", mode: "party", capacity: 8, lineup: [], roundCount: 1,
+      expiresAt: 60_000, serverNow: 3000, players: [], standings: [], nextAt: nil,
+      rematchCode: nil, round: nil)
+    model.reconcile(state)
+    let latest = try player(phase: "recall", correct: [0, 2], wrong: [4])
+    model.reconcileMemory(MemoryUpdate(code: state.code, matchNumber: 1, revision: 5,
+      startsAt: 1000, player: latest))
+    model.reconcileMemory(MemoryUpdate(code: state.code, matchNumber: 1, revision: 4,
+      startsAt: 1000, player: try player(phase: "recall", correct: [0])))
+    state.revision = 4
+    state.serverNow += 100
+    model.reconcile(state)
+    XCTAssertEqual(model.room?.revision, 4)
+    XCTAssertEqual(model.memoryPlayer?.correct, [0, 2])
+    XCTAssertEqual(model.memoryPlayer?.wrong, [4])
+    state.revision = 6
+    state.memory?.players = [try player(phase: "cleared", correct: [0, 2, 3])]
+    model.reconcile(state)
+    model.reconcileMemory(MemoryUpdate(code: state.code, matchNumber: 1, revision: 5,
+      startsAt: 1000, player: latest))
+    XCTAssertEqual(model.memoryPlayer?.phase, "cleared")
+    XCTAssertEqual(model.memoryPlayer?.correct, [0, 2, 3])
+  }
+
   func testObservationAndRecallFollowOriginalServerDeadlines() throws {
     let p = try player()
     XCTAssertEqual(p.phase(at: 999), "prepare")

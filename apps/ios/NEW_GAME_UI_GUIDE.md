@@ -11,7 +11,7 @@ rooms rather than automatically entering an old async run.
 Friends opens Create/Join directly. Creation immediately reserves a six-character
 code for an eight-person room. The host opens Choose a Game using the same Games cards; selection updates the shared lobby and resets readiness. Two
 players can start, and more may join before Start without recreating the room.
-The updated client creates `experienceVersion: 9` Friends rooms for Object Memory and seven-stage Mixed Battle. Existing rooms retain their saved rules, capacity, and lineup. Earlier clients receive an update message for v9 rooms.
+The updated client creates `experienceVersion: 10` Friends rooms with the refined game rules and seven-stage Mixed Battle. Existing rooms retain their saved rules, capacity, and lineup. Earlier clients receive an update message for rooms that require a newer capability.
 
 ### Start the backend and run the app
 
@@ -41,10 +41,9 @@ On physical phones use the Mac's LAN address, as described in [README](README.md
 
 New live rooms use common round barriers. Counting Boxes/Number Memory use
 elimination; Visual Memory uses synchronized levels and independent hearts;
-Reaction Time schedules shared future green transitions; Odd One Out keeps its
-shared five rounds. Quick Math uses a shared three-second start and 30-second deadline, with independent turns. Object Memory uses shared study windows and independent recognition turns. Mixed Battle uses equal placement points for seven v9 stages, six v8 stages, and five in earlier rooms. A host can rematch in the same room and change games; prior results are
+Reaction Time schedules shared future green transitions; Odd One Out supports five, ten, fifteen, or twenty standalone rounds and keeps five in Mixed. Quick Math uses a shared three-second start and 30-second deadline, with independent turns. Object Memory uses shared study windows and independent recognition turns. Mixed Battle uses equal placement points for seven v9 stages, six v8 stages, and five in earlier rooms. A host can rematch in the same room and change games; prior results are
 archived transactionally. Commands carry a match number to reject old-game retries.
-Standalone Counting Boxes v8 waits for survivor Ready after its full instructional reveal, then a shared 3s countdown; Solo uses Next Level. Mixed stays automatic. Visual Memory v6 keeps final tile feedback during one synchronized 3s countdown, with silent pattern fades and local sound effects. Number Memory v6 gets a bounded delivery allowance. v7 also releases Counting Boxes geometry and shared Reaction Time cues at the server boundary. Odd One Out retains its existing pacing. Final results persist. Copy contains only the code; Share Invite uses a short native message.
+Standalone Counting Boxes v8 waits for survivor Ready after its full instructional reveal, then a shared 3s countdown; Solo uses Next Level. Mixed stays automatic. Visual Memory v10 keeps final tile feedback during one synchronized 4s countdown, with silent pattern fades and local sound effects. Number Memory v6 gets a bounded delivery allowance. v7 also releases Counting Boxes geometry and shared Reaction Time cues at the server boundary. Odd One Out retains its existing per-round pacing. Final results persist. Copy contains only the code; Share Invite uses a short native message.
 See [multiplayer rules and verification](MULTIPLAYER_POLISH.md).
 
 ## Reuse the existing design system
@@ -64,7 +63,7 @@ All paths below are relative to `apps/ios/BrainBattle/`.
 
 Read `@Environment(\.battleTheme)` inside SwiftUI views. Use `paper` for the screen, `surface` for neutral cards, `ink` for primary text and `muted` for supporting text. Use `BattleButtonStyle` for primary actions and `battleCard` for themed cards. Use `gameColor` and `gameInk` together on game cards.
 
-Settings → Appearance stores the theme on the device. Use the environment for game chrome, with shared stimulus colors and geometry for timed boards. `BattleTheme.puzzle` supplies the existing palette where a stimulus used theme colors. Keep the timing, rendering, player state, and multiplayer commands independent of Appearance.
+Settings → Appearance stores the theme on the device. Game Colors independently sets Visual Memory and Counting Boxes palettes for new runs. [Gameplay polish](PLAYTEST_POLISH.md) Use the environment for game chrome, with shared stimulus colors and geometry for timed boards. `BattleTheme.puzzle` supplies the existing palette where a stimulus used theme colors. Keep the timing, rendering, player state, and multiplayer commands independent of Appearance.
 
 Existing layouts generally use 20–24 points of screen padding, 12–24 points between groups, and 18–24 point corner radii. Prefer semantic rounded fonts and short labels. Keep explanatory copy to a useful sentence; detailed scoring rules belong in the game's guide. Use native SF Symbols or appropriate artwork without adding decorative clutter.
 

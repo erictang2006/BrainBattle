@@ -255,7 +255,7 @@ struct ObjectMemoryRoomContent: View {
       if let me {
         Text("\(me.levelCorrect) correct this level · \(me.lives) lives left").font(.subheadline.monospacedDigit())
       }
-      if let next = game.reviewUntil {
+      if room.progressionGate == nil, let next = game.reviewUntil {
         Text("Next level in \(seconds(until: next, from: now))")
           .font(.headline.monospacedDigit()).accessibilityIdentifier("objectMemoryReview")
       }
@@ -268,7 +268,7 @@ struct ObjectMemoryRoomContent: View {
       ForEach(room.players) { player in
         if let progress = game.players.first(where: { $0.playerId == player.id }) {
           HStack(spacing: 8) {
-            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 24)
+            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 24, photoOwner: player.id)
             Text(player.name).lineLimit(1)
             Spacer(minLength: 6)
             if game.phase == "review" {

@@ -1,4 +1,4 @@
-import { OBJECT_MEMORY_EXPERIENCE, QUICK_MATH_EXPERIENCE } from '@brain/shared';
+import { OBJECT_MEMORY_EXPERIENCE, QUICK_MATH_EXPERIENCE, oddRoundCount } from '@brain/shared';
 import { inArray, sql } from 'drizzle-orm';
 import Fastify, { LogController, type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
@@ -26,7 +26,8 @@ import { pruneAllocationRetries } from './allocation-retries.js';
 import { GuestEnrollment } from './guest-enrollment.js';
 import { AccountDeletion } from './account-deletion.js';
 import { LiveService } from './live-service.js';
-import { liveCode, liveCommand, createLiveInput, liveExperience } from '@brain/shared/live';
+import { PhotoAvatars, avatarMaxBytes, supabaseAvatarStorage, type AvatarStorage } from './photo-avatars.js';
+import { liveCode, liveCommand, createLiveInput, liveExperience, POLISH_EXPERIENCE, PROGRESSION_EXPERIENCE } from '@brain/shared/live';
 import type { LiveAck } from '@brain/shared';
 
 type Options = {
@@ -39,6 +40,10 @@ type Options = {
   supabaseAdminKey?: string;
   now?: () => number;
   logger?: boolean;
+  multiplayerTrace?: (name: string, elapsed: number) => void;
+  avatarPhotosEnabled?: boolean;
+  avatarStorage?: AvatarStorage;
+  avatarCapacity?: number;
 };
 type Session = {
   localId?: string;
@@ -130,9 +135,10 @@ export async function createApp(options: Options) {
     req.log.info({ method: req.method, status: reply.statusCode, elapsedMs: Math.round(reply.elapsedTime) }, 'HTTP response');
   });
   const service = new GameService(options.db, options.origin, options.now);
-  const live = new LiveService(options.db, options.now);
-  const liveCapability = (value: unknown) => value === String(OBJECT_MEMORY_EXPERIENCE)
-    ? OBJECT_MEMORY_EXPERIENCE : value === String(QUICK_MATH_EXPERIENCE) ? QUICK_MATH_EXPERIENCE : 0;
+  const live = new LiveService(options.db, options.now, undefined, options.multiplayerTrace);
+  const liveCapability = (value: unknown) =>
+    [PROGRESSION_EXPERIENCE, POLISH_EXPERIENCE, OBJECT_MEMORY_EXPERIENCE, QUICK_MATH_EXPERIENCE]
+      .find(version => String(version) === value) ?? 0;
   const moderation = new ModerationService(options.db, live, options.now);
   const enrollment = new GuestEnrollment(options.db, service, options.secret, options.now);
   await app.register(cookie, { secret: options.secret });
@@ -171,10 +177,15 @@ export async function createApp(options: Options) {
       ...init, redirect: 'error', signal: AbortSignal.timeout(5000),
     }) },
   }) : null;
+  const photoStorage = options.avatarStorage ?? (adminClient ? supabaseAvatarStorage(adminClient) : undefined);
+  if (options.avatarPhotosEnabled && !photoStorage) throw new Error('Photo avatars require server-side private Storage access.');
+  const avatars = new PhotoAvatars(options.db, photoStorage, options.avatarPhotosEnabled === true, now, options.avatarCapacity);
+  const avatarBudget = minuteBudget(options.now);
+  let activeUploads = 0;
   const deletion = new AccountDeletion(options.db, live, adminClient ? async (id) => {
     const { error } = await adminClient.auth.admin.deleteUser(id, false);
     if (error && error.code !== 'user_not_found') throw error;
-  } : options.supabaseUrl ? undefined : async () => {}, now);
+  } : options.supabaseUrl ? undefined : async () => {}, now, id => avatars.cleanup(id));
   let pendingAuth = 0;
   async function providerCall<T>(operation: () => Promise<T>): Promise<T> {
     if (pendingAuth >= 64) throw new AppError(503, 'Guest sign-in is busy. Please retry.');
@@ -477,12 +488,16 @@ export async function createApp(options: Options) {
   let roomBroadcasts = 0;
   let publication = 0;
   live.onChanged = (state, compact) => {
+    const began = options.multiplayerTrace && state.memory ? performance.now() : undefined;
     const order = ++publication;
     const room = `live:${state.code}`;
     const recipients: Socket<ClientToServerEvents, ServerToClientEvents>[] = [];
+    const memoryAudience = compact === 'visual-memory' ? live.memoryAudience(state) : undefined;
     for (const socketId of io.sockets.adapter.rooms.get(room) ?? []) {
       const client = io.sockets.sockets.get(socketId);
       if (!client) continue;
+      if (memoryAudience && (client.data.playerId !== memoryAudience.viewerId || socketId === memoryAudience.sourceSocket))
+        continue;
       if (!readSession(socketRequest(client.request))) client.disconnect(true);
       else if (!live.canWatch(state, client.data.playerId)) {
         live.unwatch(state.code, client.data.playerId, socketId);
@@ -494,6 +509,8 @@ export async function createApp(options: Options) {
     const ids = [...new Set<string>(recipients.map(client => client.data.playerId))];
     void options.db.select({ id: guestRestrictions.guestId }).from(guestRestrictions)
       .where(inArray(guestRestrictions.guestId, ids)).then((rows) => {
+        if (began !== undefined) options.multiplayerTrace?.('broadcast-authorization', performance.now() - began);
+        const emitting = began === undefined ? undefined : performance.now();
         const blocked = new Set(rows.map(row => row.id));
         for (const client of recipients) {
           if (blocked.has(client.data.playerId)) client.disconnect(true);
@@ -502,8 +519,14 @@ export async function createApp(options: Options) {
             const last = sent.get(room);
             if (last && (last.revision > state.revision ||
                 (last.revision === state.revision && last.order >= order))) continue;
-            sent.set(room, { revision: state.revision, order });
+            // A tile-only receipt cannot supersede an outstanding full roster or phase update.
+            if (!memoryAudience) sent.set(room, { revision: state.revision, order });
             roomBroadcasts++;
+            if (memoryAudience) {
+              const update = live.memoryUpdate(state, client.data.playerId);
+              if (update) client.emit('room:memory', update);
+              continue;
+            }
             const projection = live.forPlayer(state, client.data.playerId);
             const quickMath = compact === 'quick-math' ? live.quickMathUpdate(projection) : undefined;
             const objectMemory = compact === 'object-memory' ? live.objectMemoryUpdate(projection) : undefined;
@@ -512,6 +535,7 @@ export async function createApp(options: Options) {
             else client.emit('room:state', projection);
           }
         }
+        if (emitting !== undefined) options.multiplayerTrace?.('personalize-and-emit', performance.now() - emitting);
       }).catch(() => recipients.forEach(client => client.disconnect(true)));
   };
   // Fast wakeups for known deadlines and a bounded recovery poll for external writes/restarts.
@@ -566,6 +590,7 @@ export async function createApp(options: Options) {
     retryingDeletions = true;
     try {
       await deletion.retryPending();
+      await avatars.cleanup();
       await enrollment.prune();
       await pruneAllocationRetries(options.db, now());
       for (const [key, verified] of verifiedAccess)
@@ -636,6 +661,7 @@ export async function createApp(options: Options) {
           ack({
             ok: false,
             error: message,
+            ...(error instanceof AppError && error.publicCode ? { code: error.publicCode } : {}),
             status:
               error instanceof AppError
                 ? error.statusCode
@@ -659,7 +685,7 @@ export async function createApp(options: Options) {
               throw new AppError(409, 'Reconnect to watch this room.');
             }
             await socket.join(`live:${code}`);
-            return { ok: true, state };
+            return { ok: true, state, viewerId: playerId };
           });
         }),
     );
@@ -673,7 +699,9 @@ export async function createApp(options: Options) {
             .parse(payload);
           limitGameplay(playerId);
           if (command.action === 'rematch') limitAdmission(playerId, 'create');
-          const state = await live.command(code, playerId, command, liveCapability(socket.request.headers['x-brain-live-experience']));
+          const state = await live.command(code, playerId, command, liveCapability(socket.request.headers['x-brain-live-experience']), socket.id);
+          const memoryUpdate = live.memoryUpdate(state, playerId);
+          if (memoryUpdate) return { ok: true, memoryUpdate };
           if (command.action === 'object-memory-submit') {
             const objectMemoryUpdate = live.objectMemoryUpdate(state);
             return objectMemoryUpdate ? { ok: true, objectMemoryUpdate } : { ok: true, state };
@@ -727,9 +755,9 @@ export async function createApp(options: Options) {
     });
   });
   app.post('/api/object-memory/solo', async (req, reply) => {
-    z.object({}).strict().parse(req.body ?? {});
+    const input = z.object({ experienceVersion: z.literal(POLISH_EXPERIENCE).optional() }).strict().parse(req.body ?? {});
     return createRoom(req, reply, { format: 'object-memory', solo: true, capacity: 1,
-      experienceVersion: OBJECT_MEMORY_EXPERIENCE });
+      experienceVersion: input.experienceVersion ?? OBJECT_MEMORY_EXPERIENCE });
   });
   app.get('/api/object-memory/history', async (req, reply) =>
     live.objectMemoryHistory(await identify(req, reply)),
@@ -744,9 +772,13 @@ export async function createApp(options: Options) {
     return live.quickMathHistory(await identify(req, reply), excluding);
   });
   app.post('/api/odd-one-out/solo', async (req, reply) => {
-    const input = z.object({experienceVersion:z.literal(4).optional()}).strict().parse(req.body ?? {});
+    const input = z.object({
+      experienceVersion: z.union([z.literal(4), z.literal(POLISH_EXPERIENCE)]).optional(),
+      oddRoundCount: oddRoundCount.optional(),
+    }).strict().refine(input => input.oddRoundCount === undefined || input.experienceVersion === POLISH_EXPERIENCE).parse(req.body ?? {});
     return createRoom(req, reply, {
       format: 'odd-one-out',
+      oddRoundCount: input.oddRoundCount,
       experienceVersion: input.experienceVersion,
       solo: true,
       capacity: 1,
@@ -783,7 +815,7 @@ export async function createApp(options: Options) {
     live.numberHistory(await identify(req, reply)),
   );
   app.post('/api/visual-memory/solo', async (req, reply) => {
-    const input = z.object({experienceVersion:z.union([z.literal(4),z.literal(5),z.literal(6),z.literal(7)]).optional()}).strict().parse(req.body ?? {});
+    const input = z.object({experienceVersion:z.union([z.literal(4),z.literal(5),z.literal(6),z.literal(7),z.literal(POLISH_EXPERIENCE)]).optional()}).strict().parse(req.body ?? {});
     return createRoom(req, reply, {
       format: 'visual-memory',
       experienceVersion: input.experienceVersion,
@@ -902,7 +934,43 @@ export async function createApp(options: Options) {
   app.patch('/api/profile', async (req, reply) => {
     const id = await identify(req, reply);
     const input = profileInput.parse(req.body);
-    return service.rename(id, input.name, input.avatarId);
+    return service.rename(id, input.name, input.avatarId, input.usePreset);
+  });
+  app.get('/api/profile/avatar', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return avatars.status(await identify(req, reply));
+  });
+  app.addContentTypeParser('image/jpeg', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+  app.put('/api/profile/avatar', { bodyLimit: avatarMaxBytes }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const owner = await identify(req, reply);
+    if (req.headers['content-type'] !== 'image/jpeg' || !Buffer.isBuffer(req.body))
+      throw new AppError(415, 'Upload a JPEG avatar.');
+    const key = z.uuidv4().parse(req.headers['idempotency-key']);
+    if (!avatarBudget(owner, 5) || !avatarBudget('upload:instance', 30) || activeUploads >= 4)
+      throw new AppError(429, 'Photo uploads are busy. Try again in a minute.');
+    activeUploads++;
+    try { return await avatars.upload(owner, key, req.body); }
+    finally { activeUploads--; }
+  });
+  app.delete('/api/profile/avatar', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return avatars.clear(await identify(req, reply));
+  });
+  app.get<{ Params: { owner: string } }>('/api/profile/avatar/:owner', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff');
+    const actor = await identify(req, reply);
+    const owner = z.uuid().parse(req.params.owner);
+    const context = z.object({ kind: z.enum(['room', 'match']), id: z.uuid() }).strict()
+      .optional().parse(Object.keys(req.query as object).length ? req.query : undefined);
+    if (!avatarBudget('read:' + actor, 100)) throw new AppError(429, 'Too many avatar requests.');
+    const revision = await avatars.revision(actor, owner, context);
+    if (!revision) return reply.code(404).send();
+    const etag = `"${revision}"`;
+    if (req.headers['if-none-match'] === etag) return reply.header('ETag', etag).code(304).send();
+    const jpeg = await avatars.bytes(revision);
+    if (!jpeg || await avatars.revision(actor, owner, context) !== revision) return reply.code(404).send();
+    return reply.header('ETag', etag).type('image/jpeg').send(jpeg);
   });
   app.delete('/api/profile', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
     const { receipt } = z.object({ receipt: z.uuidv4() }).strict().parse(req.body);

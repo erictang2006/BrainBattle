@@ -5,6 +5,7 @@ import type { OddResult, OddSubmit, OddView } from '@brain/shared';
 type OddPlayer = OddView['players'][number];
 export type OddState = {
   refined?: boolean;
+  roundCount?: number;
   seed: string;
   solo: boolean;
   round: number;
@@ -18,9 +19,10 @@ export type OddState = {
   results: OddResult[];
   history: OddResult[][];
 };
-export function startOdd(ids: string[], now: number, solo: boolean, refined = false): OddState {
+export function startOdd(ids: string[], now: number, solo: boolean, refined = false, roundCount?: number): OddState {
   return {
     refined,
+    roundCount,
     seed: randomBytes(32).toString('hex'),
     solo,
     round: 1,
@@ -51,7 +53,7 @@ function miss(s: OddState, id: string): OddResult {
   };
 }
 /** Catch up original deadlines after backgrounding or a server restart; never reset a clock. */
-export function advanceOdd(s: OddState, now: number): boolean {
+export function advanceOdd(s: OddState, now: number, prepared = false): boolean {
   while (!s.finished) {
     if (now >= s.startsAt) s.visible = true;
     for (const p of s.players) {
@@ -68,7 +70,9 @@ export function advanceOdd(s: OddState, now: number): boolean {
         if (!r.correct) p.lives = Math.max(0, p.lives - 1);
         p.level = s.level;
       }
-      const end = s.solo
+      const end = s.roundCount !== undefined
+        ? s.round >= s.roundCount || s.players.every(p => p.left)
+        : s.solo
         ? s.players[0].lives === 0 || (s.level >= 30 && s.results[0].correct) || s.players[0].left
         : s.round >= 5 || s.players.every((p) => p.left);
       if (end) {
@@ -84,7 +88,7 @@ export function advanceOdd(s: OddState, now: number): boolean {
       if (s.results[0].correct) s.level++;
     } else s.level = 1 + s.round * 3;
     s.round++;
-    s.startsAt = next + 1000;
+    s.startsAt = next + (prepared ? 0 : 1000);
     s.deadline = s.startsAt + oddRules(s.level).timeMs;
     s.results = [];
     s.visible = false;
@@ -127,6 +131,7 @@ export function oddView(s: OddState, now: number): OddView {
   const generated = now >= s.startsAt ? oddPuzzle(s.seed, s.round, s.level) : undefined;
   return {
     round: s.round,
+    roundCount: s.roundCount ?? (s.solo ? undefined : 5),
     level: s.level,
     startsAt: s.startsAt,
     deadline: s.deadline,

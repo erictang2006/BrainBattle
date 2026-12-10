@@ -1,11 +1,11 @@
 # Visual Memory
 
 Current local behavior as of December 9, 2026. New Solo, Friends and Mixed runs use
-experience version 6. Saved older rooms retain their stored clocks and rules.
+experience version 10. Saved older rooms retain their stored clocks and rules.
 
 ## Pattern and selections
 
-A purple grid appears before each pattern. All targets fade to cream together over
+The selected gameplay palette appears before each pattern. Ocean is the default. Targets fade in together over
 350 ms, remain fully visible for the original memorization duration, then fade back
 over 250 ms. Recall unlocks afterward. The server persists `startsAt`,
 `fullyVisibleAt`, `fadeOutAt` and `displayUntil`; the progress bar starts decreasing
@@ -28,13 +28,13 @@ counts are not exposed during play.
 
 Selections start a two-face vertical flip immediately, approximately 0.36s total.
 The result face appears after validation. A pending tile shows a neutral outline
-and partial flip while the server reply is in transit. Correct tiles stay mint with
-**no checkmark, symbol or text**. Wrong tiles stay soft pink with an upright X.
+while the server reply is in transit. Correct tiles use a muted green fill and checkmark. Wrong tiles use a muted red fill and an upright X.
 Each wrong tile shakes horizontally for 0.26s, up to 6pt, three restrained cycles,
 then returns exactly to its original position. Reduce Motion replaces movement
 with a brief opacity change. The grid itself never shakes. Distinct tiles remain
-responsive. The client groups taps that arrive within 35 ms and sends an ordered
-prefix of the current turn's inputs. Up to four batches can be in flight. If a
+responsive. In v11 Friends rooms the client groups taps within 8–30 ms based on round-trip time and sends an ordered
+prefix of the current turn's inputs. Earlier room versions use a 35 ms window. V11 uses
+a private tile receipt during recall and sends full updates at shared transitions. Up to four batches can be in flight. If a
 longer prefix arrives first, the shorter retry contributes no new tiles.
 The server scores each distinct tile once, in order, and stops accepting inputs
 when the turn is settled. Match, level and attempt identify the turn. V6 patterns
@@ -53,13 +53,15 @@ completion count for that round. Disconnected players keep their original answer
 deadline and are marked offline. Players eliminated in earlier rounds and
 players who forfeited do not count toward the round barrier.
 
-When all eligible players settle, one three-second countdown starts on the
-server. The last tile's 1.15-second feedback window runs during the countdown.
+When all eligible players settle, one four-second countdown starts on the
+server in Automatic mode for experience v10 and later. V11 Friends lobbies can select
+Everyone Ready to keep the completed board visible for up to 60 seconds before the
+synchronized three-second countdown. Versions 6–9 retain the three-second transition. The last tile's 1.15-second feedback window runs during the countdown.
 The board stays mounted for the flip and shake, with a short local hold for a
 late acknowledgment. Mistakes, heart loss and progression appear alongside the
 countdown. At its deadline the next pattern starts its fade. If a heart was lost,
 survivors retry the level together. A final turn keeps tile feedback before
-opening separate match results. Solo uses the same three-second pacing between
+opening separate match results. New Solo uses the same four-second pacing between
 patterns. Earlier v5 rooms retain the separate fixed five-second review.
 
 Solo stays unlimited. Standalone Friends play keeps its five-minute and level 30
@@ -85,7 +87,7 @@ listening checks; Simulator compilation cannot certify those hardware behaviors.
 
 ## Compatibility and verification
 
-New clients create/join with capability 6. New rooms reject older clients with an
+New clients create/join with capability 10. New rooms reject older clients with an
 update message. Older saved rooms retain independent/v3 fixed/v4 adaptive timing,
 old engines and legacy retry API compatibility. Current clients can resume them;
 create a new run/room to use all new behavior. Profiles, avatars, credentials,

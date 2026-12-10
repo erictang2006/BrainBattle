@@ -63,7 +63,7 @@ export function startNumberMemory(
     }),
   };
 }
-export function advanceNumberMemory(state: NumberState, now: number) {
+export function advanceNumberMemory(state: NumberState, now: number, prepared = false) {
   if (state.elimination && state.finished) return true;
   if (state.elimination && state.reveal) {
     if (now < state.reveal.nextAt) return false;
@@ -78,7 +78,7 @@ export function advanceNumberMemory(state: NumberState, now: number) {
     }
     for (const p of remaining) {
       p.level++;
-      newTurn(p, now + 1000, false);
+      newTurn(p, now + (prepared ? 0 : 1000), false);
     }
     delete state.reveal;
   }

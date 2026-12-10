@@ -1,3 +1,4 @@
+import { retireAvatarRecords } from './avatar-records.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq, isNull, lte, sql } from 'drizzle-orm';
 import { attempts, guestEnrollments, lockGuestData, matches, profiles, readRows, rounds, type Database } from '@brain/db';
@@ -67,14 +68,15 @@ export class GameService {
     if (profile.isMatchAlias) throw new AppError(401, 'Restore your guest profile first.');
     return { id: profile.id, name: visibleDisplayName(profile.name), avatarId: profile.avatarId };
   }
-  async rename(id: string, name: string, avatarId?: string) {
+  async rename(id: string, name: string, avatarId?: string, usePreset?: boolean) {
     const safe = acceptedDisplayName(name);
     if (!safe) throw new AppError(400, "Choose a respectful display name using 2–24 letters, numbers, spaces, underscores or hyphens.");
     return this.db.transaction(async (tx) => {
-      await lockGuestData(tx);
+      await lockGuestData(tx, usePreset === true);
       await requireGuest(tx, id);
       await tx.update(profiles).set({ name: safe, ...(avatarId ? { avatarId } : {}) })
         .where(eq(profiles.id, id));
+      if (usePreset) await retireAvatarRecords(tx, id, this.now());
       return this.ensureProfile(tx, id);
     });
   }

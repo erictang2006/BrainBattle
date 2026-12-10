@@ -79,7 +79,14 @@ struct MemoryGame: Decodable, Sendable {
   var reveal: MemoryReveal? = nil
   let startsAt: Double
   let endsAt: Double?
-  let players: [MemoryPlayer]
+  var players: [MemoryPlayer]
+}
+struct MemoryUpdate: Decodable, Sendable {
+  let code: String
+  let matchNumber: Int
+  let revision: Int
+  let startsAt: Double
+  let player: MemoryPlayer
 }
 struct MemoryHistory: Decodable, Sendable {
   let bestLevel: Int

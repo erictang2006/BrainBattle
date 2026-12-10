@@ -22,7 +22,7 @@ where r.rolname in ('anon', 'authenticated')
   and n.nspname = 'public'
   and c.relname in ('profiles', 'matches', 'rounds', 'attempts', 'live_rooms', 'brain_migrations',
     'guest_deletions', 'player_blocks', 'player_reports', 'guest_restrictions', 'moderation_actions',
-    'guest_enrollments', 'allocation_retries')
+    'guest_enrollments', 'allocation_retries', 'photo_avatars')
   and (not c.relrowsecurity
     or has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
     or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'));
@@ -64,3 +64,5 @@ Review all roles reachable by anon and authenticated through membership. Confirm
 The API emits random request correlation IDs, status class and latency. Its room scheduler logs aggregate lag, work and fan-out. The web HTTP proxy omits raw private paths from upstream-failure logs. Verify public health output and every external ingress, socket proxy, provider and web log sink using synthetic markers for authorization, cookies, invite paths and deletion receipts. Operator reports are private output and belong in the approved operator environment.
 
 Local PostgreSQL 17.12 verified thirteen private tables, explicit column grant revocation, strict TLS and recovery of a custom-format backup. The roles were simulated. Hosted access, provider token rotation and the exact iOS archive still require staged verification.
+
+Verify the private Storage bucket and database permissions for migration 0012 with separate staging guests. Check rejection of direct Storage reads and writes, expired membership, blocked participants, conditional cache requests, approved-only delivery, and deletion recovery. [Photo avatar release checks](PHOTO_AVATARS.md)

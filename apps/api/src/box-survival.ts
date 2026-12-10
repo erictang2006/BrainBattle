@@ -5,6 +5,7 @@ const game = (s: BoxSurvival) => getGame('counting-boxes', s.rulesVersion ?? 5);
 export type BoxSurvival = {
   rulesVersion?: number;
   reviewUntil?: number;
+  automatic?: boolean;
   ready?: string[];
   revealDurationMs?: number;
   readyDeadline?: number;
@@ -21,9 +22,10 @@ export type BoxSurvival = {
   nextAt?: number;
   finished: boolean;
 };
-export function startBoxes(ids: string[], now: number, solo: boolean, rulesVersion = 5): BoxSurvival {
+export function startBoxes(ids: string[], now: number, solo: boolean, rulesVersion = 5, automatic?: boolean): BoxSurvival {
   const s: BoxSurvival = {
     rulesVersion,
+    ...(automatic !== undefined ? { automatic } : {}),
     level: 1,
     endsAt: now + 600000,
     solo,
@@ -161,7 +163,7 @@ export function boxesRound(s: BoxSurvival, now: number, gateDisplay = false): No
 /** Only survivors in this settled level can shorten the optional review wait. */
 export function readyBoxes(s: BoxSurvival, id: string, level: number, now = 0) {
   if (s.rulesVersion === 8) {
-    if (s.finished || s.level !== level || s.reviewUntil === undefined || now < s.reviewUntil || s.nextAt !== undefined) return;
+    if (s.automatic || s.finished || s.level !== level || s.reviewUntil === undefined || now < s.reviewUntil || s.nextAt !== undefined) return;
     if (!s.players.some(p => p.playerId === id && !p.eliminated && !p.left)) return;
     if (!(s.ready ??= []).includes(id)) s.ready.push(id);
     if (s.players.filter(p => !p.eliminated && !p.left).every(p => s.ready!.includes(p.playerId)))
@@ -177,7 +179,7 @@ export function readyBoxes(s: BoxSurvival, id: string, level: number, now = 0) {
 function advanceManualBoxes(s: BoxSurvival, now: number): boolean {
   if (s.finished) return true;
   if (s.reviewUntil !== undefined) {
-    if (!s.solo && s.nextAt === undefined && now >= s.readyDeadline!) {
+    if (!s.solo && !s.automatic && s.nextAt === undefined && now >= s.readyDeadline!) {
       for (const p of s.players.filter(p => !p.eliminated && !p.left && !s.ready?.includes(p.playerId))) {
         p.left = true; p.eliminated = true;
         (s.inactive ??= []).push(p.playerId);
@@ -191,6 +193,8 @@ function advanceManualBoxes(s: BoxSurvival, now: number): boolean {
     if (survivors.length <= (s.solo ? 0 : 1) || now >= s.endsAt) {
       s.finished = true; delete s.nextAt; return true;
     }
+    if (s.automatic === false && !s.solo && s.nextAt === undefined && now >= s.reviewUntil &&
+        survivors.every(p => s.ready?.includes(p.playerId))) s.nextAt = now + 3000;
     if (s.nextAt !== undefined && now >= s.nextAt) {
       const previousCount = game(s).generate(s.seed, s.level).answer;
       s.level++;
@@ -214,7 +218,8 @@ function advanceManualBoxes(s: BoxSurvival, now: number): boolean {
   s.revealDurationMs = Math.min(3500, Math.max(1200, count * 100));
   s.reviewUntil = now + s.revealDurationMs;
   s.ready = [];
-  if (!s.solo) s.readyDeadline = s.reviewUntil + 30000;
+  if (s.automatic) s.nextAt = s.reviewUntil + 3000;
+  else if (!s.solo) s.readyDeadline = s.reviewUntil + 30000;
   s.finished = s.players.filter(p => !p.eliminated && !p.left).length <= (s.solo ? 0 : 1)
     || s.level >= 30 || now >= s.endsAt;
   return s.finished;

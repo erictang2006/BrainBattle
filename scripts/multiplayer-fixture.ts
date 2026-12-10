@@ -1,8 +1,9 @@
+import { PROGRESSION_EXPERIENCE } from '@brain/shared/live';
 /** Isolated native multiplayer test API and official Socket.IO peers. No .env or player data. */
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { openDatabase } from '@brain/db';
-import { OBJECT_MEMORY_EXPERIENCE, type LiveCommand, type LiveSnapshot } from '@brain/shared';
+import { type LiveCommand, type LiveSnapshot } from '@brain/shared';
 import { liveCommand } from '@brain/shared/live';
 import { io, type Socket } from 'socket.io-client';
 import { createApp } from '../apps/api/src/app.js';
@@ -30,7 +31,7 @@ async function guest() {
     headers: {
       authorization: `Bearer ${response.headers.get('x-brain-session')}`,
       'content-type': 'application/json',
-      'x-brain-live-experience': String(OBJECT_MEMORY_EXPERIENCE),
+      'x-brain-live-experience': String(PROGRESSION_EXPERIENCE),
     },
   };
 }
@@ -41,13 +42,14 @@ async function peers(
   first?: Awaited<ReturnType<typeof guest>>,
   failCubes = false,
   perfect = false,
+  holdMemory = false,
 ) {
   for (let index = 0; index < count; index++) {
     const player = index === 0 && first ? first : await guest();
     const joined = await fetch(`${base}/api/live/rooms/${code}/join`, {
       method: 'POST',
       headers: player.headers,
-      body: JSON.stringify({ experienceVersion: OBJECT_MEMORY_EXPERIENCE }),
+      body: JSON.stringify({ experienceVersion: PROGRESSION_EXPERIENCE }),
     });
     if (!joined.ok) throw new Error('Peer join failed: ' + joined.status + ' ' + await joined.text());
     const socket = io(base, { transports: ['websocket'], extraHeaders: player.headers });
@@ -131,7 +133,7 @@ async function peers(
           });
         }
         const memory = state.memory?.players.find((p) => p.playerId === player.id);
-        if (memory?.phase === 'recall') {
+        if (!holdMemory && memory?.phase === 'recall') {
           const pattern=patterns.get(`${memory.level}.${memory.attempt}`);
           if(pattern){
             const tile=perfect ? pattern.find(t=>!memory.correct.includes(t))
@@ -207,11 +209,11 @@ const helper = createServer(async (req, res) => {
       res.end(JSON.stringify(observedRounds.get(view[1]) ?? null));
       return;
     }
-    const match = /^\/join\/([A-HJ-NP-Z2-9]{6})\/(duel|party|party-fail|party-perfect|duel-perfect)$/.exec(req.url ?? '');
+    const match = /^\/join\/([A-HJ-NP-Z2-9]{6})\/(duel|party|party-fail|party-perfect|duel-perfect|duel-hold)$/.exec(req.url ?? '');
     let code: string;
     if (match) {
       code = match[1];
-      await peers(code,match[2].startsWith('duel')?1:7,false,undefined,match[2]==='party-fail',match[2].endsWith('perfect'));
+      await peers(code,match[2].startsWith('duel')?1:7,false,undefined,match[2]==='party-fail',match[2].endsWith('perfect'),match[2] === 'duel-hold');
     } else {
       const host = await guest();
       const response = await fetch(`${base}/api/live/rooms`, {

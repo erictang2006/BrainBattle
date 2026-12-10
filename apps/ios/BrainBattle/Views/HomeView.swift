@@ -74,7 +74,7 @@ struct HomeView: View {
           if tab == .home, !typeSize.isAccessibilitySize, let name = app.profile?.name {
             Text(name).font(.subheadline.weight(.semibold)).lineLimit(1)
           }
-          PlayerAvatar(name: app.profile?.name ?? "You", avatarId: app.profile?.avatarId, size: 32)
+          PlayerAvatar(name: app.profile?.name ?? "You", avatarId: app.profile?.avatarId, size: 32, photoOwner: app.profile?.id)
         }
         .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44)
         .background(theme.surface, in: Capsule())
@@ -196,7 +196,7 @@ struct HomeView: View {
 
   private var profile: some View {
     VStack(spacing: 20) {
-      PlayerAvatar(name: app.profile?.name ?? "You", avatarId: app.profile?.avatarId, size: 80)
+      PlayerAvatar(name: app.profile?.name ?? "You", avatarId: app.profile?.avatarId, size: 80, photoOwner: app.profile?.id)
         .accessibilityHidden(false).accessibilityElement(children: .ignore)
         .accessibilityLabel("Avatar: \(app.profile?.avatarId ?? "fox")").accessibilityIdentifier("profileAvatar")
       Text(app.profile?.name ?? "You").font(.system(.title, design: .rounded, weight: .bold))

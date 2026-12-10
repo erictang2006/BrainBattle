@@ -13,6 +13,8 @@ export const profiles = pgTable('profiles', {
   id: uuid('id').primaryKey(),
   name: text('name').notNull(),
   avatarId: text('avatar_id').notNull().default('fox'),
+  photoAvatarId: uuid('photo_avatar_id'),
+  photoRejectedAt: bigint('photo_rejected_at', { mode: 'number' }),
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   isMatchAlias: boolean('is_match_alias').notNull().default(false),
 });
@@ -98,6 +100,7 @@ export const playerReports = pgTable('player_reports', {
   contextKind: text('context_kind').notNull(),
   category: text('category').notNull(),
   evidenceName: text('evidence_name'),
+  evidenceAvatarId: uuid('evidence_avatar_id'),
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   decision: text('decision'),
 });
@@ -109,6 +112,7 @@ export const guestRestrictions = pgTable('guest_restrictions', {
 export const moderationActions = pgTable('moderation_actions', {
   id: uuid('id').primaryKey(),
   targetId: uuid('target_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  avatarId: uuid('avatar_id'),
   reportId: uuid('report_id').references(() => playerReports.id, { onDelete: 'set null' }),
   operatorLabel: text('operator_label').notNull(),
   action: text('action').notNull(),
@@ -130,3 +134,11 @@ export const allocationRetries = pgTable('allocation_retries', {
   resource: text('resource').notNull(),
   expiresAt: bigint('expires_at', { mode: 'number' }).notNull(),
 }, (t) => [primaryKey({ columns: [t.guestId, t.requestKey] })]);
+
+export const photoAvatars = pgTable('photo_avatars', {
+  id: uuid('id').primaryKey(),
+  ownerId: uuid('owner_id').notNull(),
+  state: text('state').$type<'uploading' | 'pending' | 'approved' | 'delete'>().notNull(),
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  retryAt: bigint('retry_at', { mode: 'number' }).notNull(),
+});

@@ -142,7 +142,7 @@ struct RankedResultRow: View {
       : AnyLayout(HStackLayout(spacing: 8))
     HStack(alignment: .top, spacing: 8) {
       ResultPlacement(rank: standing.rank, forfeited: player?.forfeited == true)
-      PlayerAvatar(name: player?.name ?? "Player", avatarId: player?.avatarId, size: 32)
+      PlayerAvatar(name: player?.name ?? "Player", avatarId: player?.avatarId, size: 32, photoOwner: player?.id)
       layout {
         VStack(alignment: .leading, spacing: 3) {
           Text(player?.name ?? "Player").font(theme.label(.subheadline))
@@ -170,6 +170,8 @@ struct ResultScoreCard: View {
   let name: String
   let value: String
   var avatarId: String? = nil
+  var photoOwner: String? = nil
+  var photoContext: PhotoAvatarContext? = nil
   var detail = "points"
   var color: Color?
   var placement: Int?
@@ -178,7 +180,7 @@ struct ResultScoreCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
-        PlayerAvatar(name: name, avatarId: avatarId, size: 36)
+        PlayerAvatar(name: name, avatarId: avatarId, size: 36, photoOwner: photoOwner, photoContext: photoContext)
         if let placement {
           Spacer(minLength: 0)
           ResultPlacement(rank: placement, forfeited: forfeited)
@@ -216,6 +218,7 @@ struct LiveResultComparison: View {
           name: player?.name ?? "Player",
           value: score(for: standing),
           avatarId: player?.avatarId,
+          photoOwner: player?.id,
           detail: detail(for: standing.playerId),
           color: standing.rank == 1 && player?.forfeited != true ? theme.accent : theme.visualGame,
           placement: standing.rank,
@@ -227,8 +230,7 @@ struct LiveResultComparison: View {
 
   private func score(for standing: LiveStanding) -> String {
     if room.isReactionTime {
-      return room.reaction?.players.first { $0.playerId == standing.playerId }?.averageMs
-        .map { "\(Int($0.rounded()))" } ?? "—"
+      return ReactionTimeText.average(room.reaction?.players.first { $0.playerId == standing.playerId }?.averageMs)
     }
     if room.isVisualMemory {
       let memory = room.memory?.players.first { $0.playerId == standing.playerId }
@@ -243,7 +245,10 @@ struct LiveResultComparison: View {
     if room.isOddOneOut {
       return "points · \(room.odd?.players.first { $0.playerId == id }?.correct ?? 0) correct"
     }
-    if room.isReactionTime { return "ms average" }
+    if room.isReactionTime {
+      let fastest = room.reaction?.players.first { $0.playerId == id }?.fastestMs
+      return "ms average\n" + (fastest.map { "Fastest valid · \($0) ms" } ?? "No valid reactions")
+    }
     if room.isVisualMemory {
       return "levels · \(room.memory?.players.first { $0.playerId == id }?.lives ?? 0) hearts"
     }
@@ -259,12 +264,14 @@ struct SharedReviewCountdown: View {
   let clock: ServerClock
   var destination = "Next level"
   var message = "Review the results"
+  var countdownSeconds = 3
+  var identifier = "sharedReviewCountdown"
   var body: some View {
     TimelineView(.periodic(from:.now,by:0.2)) { _ in
       let seconds = max(0,Int(ceil((nextAt-clock.milliseconds())/1000)))
-      Text(seconds == 0 ? "Starting…" : seconds <= 3 ? "\(destination) in \(seconds)" : message)
+      Text(seconds == 0 ? "Starting…" : seconds <= countdownSeconds ? "\(destination) in \(seconds)" : message)
         .font(.caption.bold()).monospacedDigit().foregroundStyle(theme.muted)
-        .accessibilityIdentifier("sharedReviewCountdown")
+        .accessibilityIdentifier(identifier)
     }
   }
 }

@@ -70,6 +70,13 @@ export type MemoryView = {
   endsAt: number | null;
   players: MemoryPlayerView[];
 };
+export type MemoryUpdate = {
+  code: string;
+  matchNumber: number;
+  revision: number;
+  startsAt: number;
+  player: MemoryPlayerView;
+};
 export type MemoryHistory = {
   bestLevel: number;
   games: {

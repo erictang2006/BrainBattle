@@ -27,6 +27,8 @@ extension AppModel {
   func refreshGameActivity() async {
     guard !deletionPending, let playerID = profile?.id, let api = self.api as? APIClient else { return }
     let origin = configuration.apiURL
+    LiveTiming.event("Game histories requested")
+    defer { LiveTiming.event("Game histories finished") }
     var items: [BattleActivity] = []
     var failed: [String] = []
     func title(_ mode: String) -> String {
@@ -57,14 +59,14 @@ extension AppModel {
       let history = try await api.reactionHistory()
       items += history.games.map {
         BattleActivity(id: $0.code, game: .reaction, title: title($0.mode),
-          detail: $0.averageMs.map { "\(Int($0.rounded())) ms average" } ?? "\($0.attempts)/5 attempts",
+          detail: $0.averageMs.map { "\(ReactionTimeText.average($0)) ms average" } ?? "\($0.attempts)/5 attempts",
           date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code))
       }
     } catch { failed.append("Reaction Time"); items += extraActivities.filter { $0.game == .reaction } }
     do {
       let history = try await api.oddHistory()
       items += history.games.map {
-        BattleActivity(id: $0.code, game: .odd, title: title($0.mode),
+        BattleActivity(id: $0.code, game: .odd, title: title($0.mode) + ($0.roundCount.map { " · \($0) rounds" } ?? ""),
           detail: "Level \($0.level) · \($0.correct) correct · \($0.score.formatted()) points" + ($0.completed && $0.mode != "solo" ? " · Rank \($0.rank)" : ""),
           date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code))
       }
@@ -99,9 +101,10 @@ struct BattleActivityRow: View {
     Button { app.path.append(activity.route) } label: {
       HStack(spacing: 12) {
         if let player = activity.player {
-          PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 46)
+          PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 46, photoOwner: player.id,
+            photoContext: PhotoAvatarContext(kind: "match", id: activity.id))
         } else if activity.title == "Solo practice" {
-          PlayerAvatar(name: app.profile?.name ?? "You", avatarId: app.profile?.avatarId, size: 46)
+          PlayerAvatar(name: app.profile?.name ?? "You", avatarId: app.profile?.avatarId, size: 46, photoOwner: app.profile?.id)
         } else { GameArtwork(game: activity.game, size: 46) }
         VStack(alignment: .leading, spacing: 4) {
           Text(activity.title).font(.system(.subheadline, design: .rounded, weight: .bold))
@@ -122,6 +125,11 @@ struct BattleActivityRow: View {
 struct BattleHistoryView: View {
   @Environment(\.battleTheme) private var theme
   @Environment(AppModel.self) private var app
+  private func refresh() async {
+    async let boxMatches: Void = app.refreshHome()
+    async let gameActivity: Void = app.refreshGameActivity()
+    _ = await (boxMatches, gameActivity)
+  }
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
@@ -150,6 +158,7 @@ struct BattleHistoryView: View {
       }.padding(22).frame(maxWidth: 560)
     }.frame(maxWidth: .infinity).background(theme.paper)
       .navigationTitle("Battle History").navigationBarTitleDisplayMode(.inline)
-      .refreshable { await app.refreshHome() }
+      .task { await refresh() }
+      .refreshable { await refresh() }
   }
 }

@@ -3,11 +3,16 @@ import SwiftUI
 @main struct BrainBattleApp: App {
   @State private var app = AppModel()
   @AppStorage(BattleTheme.preferenceKey) private var theme: BattleTheme = .socialRivalry
+  @AppStorage(VisualBoardColor.key) private var visualColor = VisualBoardColor.ocean
+  @AppStorage(CubeBoardColor.key) private var cubeColor = CubeBoardColor.terracotta
+  init() { LiveTiming.event("App initialized") }
+
   var body: some Scene {
     WindowGroup {
       RootView()
         .environment(app)
         .environment(\.battleTheme, theme)
+        .environment(\.gameColors, GameColors(visual: visualColor.rawValue, cubes: cubeColor.rawValue))
         .tint(theme.navigationTint)
     }
   }
@@ -107,6 +112,7 @@ struct RootView: View {
           case .quickMath: QuickMathMenuView()
           case .objectMemory: ObjectMemoryMenuView()
           case .oddOneOut: OddOneOutMenuView()
+          case .oddSoloSetup: OddOneOutMenuView(soloOnly: true)
           case .mixedLiveMenu: LiveMenuView(initialFormat: "mixed-battle")
           case .oddLiveMenu: LiveMenuView(initialFormat: "odd-one-out",gameSelected:true)
           case .reactionTime: ReactionTimeMenuView()

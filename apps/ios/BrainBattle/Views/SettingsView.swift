@@ -6,6 +6,9 @@ struct SettingsView: View {
   @Environment(\.dismiss) private var dismiss
   @State private var name = ""
   @State private var avatarId = "fox"
+  @State private var showPresets = true
+  @State private var usePreset = false
+  @State private var photoStatus: PhotoAvatarStatus?
   @State private var collection = "Characters"
   @State private var busy = false
   @State private var error: String?
@@ -19,11 +22,13 @@ struct SettingsView: View {
     NavigationStack {
       Form {
         AppearanceSection()
+        GameColorsSection()
         if app.profile != nil && !app.deletionPending {
         Section("Your guest profile") {
           TextField("Player name", text: $name).textContentType(.nickname).autocorrectionDisabled()
-          VStack(spacing: 16) {
-            AvatarArtwork(id: avatarId).frame(width: 100, height: 100)
+          PhotoAvatarEditor(preset: avatarId, status: $photoStatus)
+          DisclosureGroup("Choose a Preset Avatar", isExpanded: $showPresets) {
+            VStack(spacing: 16) {
             Picker("Avatar collection", selection: $collection) {
               Text("Characters").tag("Characters")
               Text("Icons").tag("Icons")
@@ -35,6 +40,7 @@ struct SettingsView: View {
               ) { id in
                 Button {
                   avatarId = id
+                  usePreset = photoStatus?.approved == true || photoStatus?.pending == true
                 } label: {
                   AvatarArtwork(id: id).frame(width: 60, height: 60).padding(5)
                     .overlay {
@@ -52,14 +58,23 @@ struct SettingsView: View {
                   .accessibilityIdentifier("avatar.\(id)")
               }
             }
-          }.padding(.vertical, 12)
+            }.padding(.vertical, 12)
+          }
+          if usePreset {
+            Text("Saving this preset removes your current custom photo and cancels any pending review.")
+              .font(.subheadline).foregroundStyle(theme.muted)
+          }
           Button("Save Profile") {
             Task {
               busy = true
               defer { busy = false }
               do {
                 app.profile = try await APIClient(baseURL: app.configuration.apiURL).updateProfile(
-                  name: name, avatarId: avatarId)
+                  name: name, avatarId: avatarId, usePreset: usePreset ? true : nil)
+                if usePreset {
+                  await PhotoAvatarCache.shared.purge()
+                  NotificationCenter.default.post(name: .photoAvatarChanged, object: nil)
+                }
                 dismiss()
               } catch { self.error = error.localizedDescription }
             }
@@ -270,6 +285,7 @@ private struct PlayerSafetySheet: View {
             Text("Harassment or abusive behavior").tag("abuse")
             Text("Cheating or disruptive behavior").tag("disruption")
             Text("Other").tag("other")
+            Text("Inappropriate avatar photo").tag("avatar")
           }
           Button("Submit report") { Task { await send(block: false) } }
             .disabled(category.isEmpty || busy)
@@ -354,5 +370,63 @@ private struct BlockedPlayersView: View {
       if let id { try await api.unblockPlayer(id: id) }
       players = try await api.blockedPlayers()
     } catch { message = error.localizedDescription }
+  }
+}
+
+private struct GameColorsSection: View {
+  @AppStorage(VisualBoardColor.key) private var visual = VisualBoardColor.ocean
+  @AppStorage(CubeBoardColor.key) private var cubes = CubeBoardColor.terracotta
+  @Environment(\.battleTheme) private var theme
+
+  var body: some View {
+    Section {
+      palettePicker("Visual Memory", selection: $visual, options: VisualBoardColor.allCases,
+        title: \.title, colors: \.swatches)
+      palettePicker("Counting Boxes", selection: $cubes, options: CubeBoardColor.allCases,
+        title: \.title, colors: \.swatches)
+      Button("Reset Game Colors") { visual = .ocean; cubes = .terracotta }
+        .disabled(visual == .ocean && cubes == .terracotta)
+    } header: {
+      Text("Game Colors")
+    } footer: {
+      Text("Saved on this device. New matches use your selected colors.")
+    }.listRowBackground(theme.formRow)
+  }
+
+  private func palettePicker<P: Identifiable & Hashable>(_ name: String, selection: Binding<P>,
+    options: [P], title: KeyPath<P, String>, colors: KeyPath<P, [UInt32]>) -> some View {
+    DisclosureGroup {
+      ForEach(options) { option in
+        Button {
+          selection.wrappedValue = option
+        } label: {
+          HStack(spacing: 10) {
+            preview(option[keyPath: colors])
+            Text(option[keyPath: title]).frame(maxWidth: .infinity, alignment: .leading)
+            if selection.wrappedValue == option {
+              Image(systemName: "checkmark").accessibilityHidden(true)
+            }
+          }.frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+          .accessibilityAddTraits(selection.wrappedValue == option ? .isSelected : [])
+      }
+    } label: {
+      VStack(alignment: .leading, spacing: 5) {
+        Text(name)
+        HStack {
+          preview(selection.wrappedValue[keyPath: colors])
+          Text(selection.wrappedValue[keyPath: title]).font(.subheadline).foregroundStyle(theme.muted)
+        }
+      }
+    }.accessibilityIdentifier("gameColors.\(name)")
+  }
+
+  private func preview(_ colors: [UInt32]) -> some View {
+    HStack(spacing: 3) {
+      ForEach(colors, id: \.self) { hex in
+        RoundedRectangle(cornerRadius: 3).fill(gameColor(hex)).frame(width: 14, height: 18)
+          .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(.primary.opacity(0.16)) }
+      }
+    }.accessibilityHidden(true)
   }
 }

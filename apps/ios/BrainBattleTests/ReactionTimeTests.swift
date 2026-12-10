@@ -4,6 +4,12 @@ import QuartzCore
 @testable import BrainBattle
 
 final class ReactionTimeTests: XCTestCase {
+  func testAveragesPreserveAuthoritativeDecimalAndPenaltiesHaveALabel() {
+    XCTAssertEqual(ReactionTimeText.average(248), 248.formatted())
+    XCTAssertNotEqual(ReactionTimeText.average(248), ReactionTimeText.average(248.2))
+    XCTAssertEqual(ReactionTimeText.average(nil), "—")
+    XCTAssertEqual(ReactionTimeText.elapsed(1000, outcome: "interrupted"), "Penalty · \(1000.formatted()) ms")
+  }
   func testRemoteCueWaitsForReleaseAndStartsAtTheFirstGreenFrame() {
     var timer = ReactionTimer(waitMs: 0, waitForServer: true)
     timer.rendered(at: 10)

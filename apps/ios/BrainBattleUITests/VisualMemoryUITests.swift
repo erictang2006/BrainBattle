@@ -2,7 +2,7 @@ import XCTest
 
 /// Start scripts/visual-memory-fixture.ts; uses only its isolated in-memory API on 4016.
 @MainActor final class VisualMemoryUITests: XCTestCase {
-  func testSoloHeartsGameOverAndPlayAgain() async throws {
+  func testSoloBoardStaysInPlaceAcrossRecallAndCanResumeFromHome() throws {
     #if !DEBUG
       throw XCTSkip("Use Debug and the isolated Visual Memory API on 4016.")
     #else
@@ -13,104 +13,41 @@ import XCTest
         "-debug.webOrigin", "http://127.0.0.1:4016",
       ]
       app.launch()
-      if app.textFields["onboardingName"].waitForExistence(timeout: 8) {
-        app.textFields["onboardingName"].tap()
-        app.textFields["onboardingName"].typeText("Memory Tester")
-        app.buttons["onboardingContinue"].tap()
-      }
-      for _ in 0..<6 {
-        if app.buttons["tab.games"].exists { break }
-        if app.navigationBars.buttons.firstMatch.exists {
-          app.navigationBars.buttons.firstMatch.tap()
-        }
-      }
-      XCTAssertTrue(app.buttons["tab.games"].waitForExistence(timeout: 10))
-      app.buttons["tab.games"].tap()
-      reveal(app.buttons["game.visual-memory"], app: app)
-      app.buttons["game.visual-memory"].tap()
-      XCTAssertTrue(app.staticTexts["memoryLevel"].waitForExistence(timeout: 15))
-      XCTAssertEqual(app.staticTexts["memoryLevel"].label, "Level 1")
-      for remaining in stride(from: 2, through: 0, by: -1) {
-        let retry = app.buttons["memoryRetry"]
-        XCTAssertTrue(retry.waitForExistence(timeout: 12))
-        reveal(retry, app: app)
-        XCTAssertTrue(
-          app.descendants(matching: .any).matching(identifier: "memoryLives").firstMatch.isHittable)
-        if remaining == 2 {
-          let capture = XCTAttachment(screenshot: app.screenshot())
-          capture.name = "Visual Memory recall grid"
-          capture.lifetime = .keepAlways
-          add(capture)
-        }
-        retry.tap()
-        app.buttons["Retry · Lose 1 heart"].tap()
-        if remaining > 0 {
-          let hearts = app.descendants(matching: .any).matching(identifier: "memoryLives")
-            .firstMatch
-          XCTAssertTrue(hearts.waitForExistence(timeout: 5))
-          XCTAssertEqual(hearts.label, "\(remaining) lives remaining")
-          // Relaunch while the second pattern is scheduled; the same heart count must survive.
-          if remaining == 1 {
-            app.terminate()
-            app.launch()
-            let resume = app.buttons["resumeSoloGame"]
-            XCTAssertTrue(resume.waitForExistence(timeout: 15))
-            resume.tap()
-            XCTAssertTrue(app.staticTexts["memoryLevel"].waitForExistence(timeout: 15))
-            XCTAssertEqual(
-              app.descendants(matching: .any).matching(identifier: "memoryLives").firstMatch.label,
-              "1 lives remaining")
-          }
-        }
-      }
-      XCTAssertTrue(app.staticTexts["memoryGameOver"].waitForExistence(timeout: 12))
-      XCTAssertTrue(app.staticTexts["memoryFinalScore"].label.contains("0 hearts remaining"))
-      let results = XCTAttachment(screenshot: app.screenshot())
-      results.name = "Visual Memory results"
-      results.lifetime = .keepAlways
-      add(results)
-      reveal(app.buttons["memoryPlayAgain"], app: app)
-      app.buttons["memoryPlayAgain"].tap()
-      XCTAssertTrue(app.staticTexts["memoryLevel"].waitForExistence(timeout: 15))
-      XCTAssertEqual(app.staticTexts["memoryLevel"].label, "Level 1")
-      XCTAssertEqual(
-        app.descendants(matching: .any).matching(identifier: "memoryLives").firstMatch.label,
-        "3 lives remaining")
-    #endif
-  }
-  func testVisualMemoryInBothLiveModeSelectors() throws {
-    #if !DEBUG
-      throw XCTSkip("Use Debug and the isolated Visual Memory API on 4016.")
-    #else
-      let app = XCUIApplication()
-      app.launchArguments = [
-        "-debug.apiOrigin", "http://127.0.0.1:4016", "-debug.webOrigin", "http://127.0.0.1:4016",
-      ]
-      app.launch()
       if app.textFields["onboardingName"].waitForExistence(timeout: 5) {
         app.textFields["onboardingName"].tap()
         app.textFields["onboardingName"].typeText("Memory Tester")
         app.buttons["onboardingContinue"].tap()
       }
-      for _ in 0..<6 {
-        if app.buttons["tab.games"].exists { break }
-        if app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3) {
-          app.navigationBars.buttons.firstMatch.tap()
-        }
-      }
-      XCTAssertTrue(app.buttons["tab.games"].waitForExistence(timeout: 10))
-      app.buttons["tab.games"].tap()
-      app.segmentedControls["gamesMode"].buttons["Live"].tap()
-      reveal(app.buttons["game.visual-memory"], app: app)
-      app.buttons["game.visual-memory"].tap()
-      app.segmentedControls.buttons["Party Mode"].tap()
-      reveal(app.buttons["createLiveRoom"], app: app)
-      app.buttons["createLiveRoom"].tap()
-      app.buttons["confirmCreateLiveRoom"].tap()
-      XCTAssertTrue(app.buttons["liveReady"].waitForExistence(timeout: 15))
-      XCTAssertTrue(app.staticTexts["Visual Memory"].exists)
+      XCTAssertTrue(app.buttons["practiceSolo"].waitForExistence(timeout: 12))
+      app.buttons["practiceSolo"].tap()
+      let game = app.buttons["game.visual-memory"]
+      reveal(game, app: app)
+      game.tap()
+      let tile = app.buttons["memoryTile.0"]
+      XCTAssertTrue(tile.waitForExistence(timeout: 8))
+      let frame = tile.frame
+      let phase = app.staticTexts["memoryPhase"]
+      XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+        predicate: NSPredicate(format: "label == %@", "Tap the pattern"), object: phase)], timeout: 8), .completed)
+      XCTAssertEqual(tile.frame, frame)
+      XCTAssertTrue(tile.isEnabled)
+      let capture = XCTAttachment(screenshot: app.screenshot())
+      capture.name = "Visual Memory recall"
+      capture.lifetime = .keepAlways
+      add(capture)
+      app.buttons["activeMatchBack"].tap()
+      app.buttons["Return Home"].tap()
+      let resume = app.buttons["resumeSoloGame"]
+      XCTAssertTrue(resume.waitForExistence(timeout: 8))
+      reveal(resume, app: app)
+      resume.tap()
+      XCTAssertTrue(tile.waitForExistence(timeout: 8))
+      XCTAssertEqual(app.staticTexts["memoryLevel"].label, "Level 1")
+      XCTAssertEqual(phase.label, "Tap the pattern")
+      XCTAssertFalse(app.buttons["memoryRetry"].exists)
     #endif
   }
+
   private func reveal(_ element: XCUIElement, app: XCUIApplication) {
     for _ in 0..<8 {
       if element.exists && element.isHittable { return }

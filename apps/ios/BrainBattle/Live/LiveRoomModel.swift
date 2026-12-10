@@ -44,17 +44,38 @@ import Observation
   private var memoryBatches: Set<UUID> = []
   private var memoryBatchTask: Task<Void, Never>?
   private var memoryScope = UUID()
+  private var memoryReceipt: MemoryUpdate?
   private struct NumberPresentation: Codable {
     let turn: String
     let until: Double
   }
   private var numberPresentation: NumberPresentation?
   private var numberPresentationKey: String { draftPrefix + ".number-display" }
-  var memoryPlayer: MemoryPlayer? { displayRoom?.memory?.players.first { $0.playerId == playerID } }
+  var memoryPlayer: MemoryPlayer? {
+    if retainedResult == nil, let receipt = memoryReceipt { return receipt.player }
+    return displayRoom?.memory?.players.first { $0.playerId == playerID }
+  }
   private var submissionID = UUID()
   private var pendingAnswer: Int?
   var answerAwaitingConfirmation: Bool { pendingAnswer != nil }
   private let socket = LiveSocket()
+  private var socketAuthorized = false
+  private var watchIssue: APIError?
+  private var provisionalRoom: LiveSnapshot?
+  private enum RoomReceipt {
+    case memory(MemoryUpdate)
+    case objectMemory(ObjectMemoryUpdate)
+    case quickMath(QuickMathUpdate)
+
+    var revision: Int {
+      switch self {
+      case .memory(let update): update.revision
+      case .objectMemory(let update): update.revision
+      case .quickMath(let update): update.revision
+      }
+    }
+  }
+  private var provisionalReceipt: RoomReceipt?
   private var handshake: Task<Void, Never>?
   private var runGeneration = UUID()
   private var gameGeneration = UUID()
@@ -87,9 +108,14 @@ import Observation
     if let data = UserDefaults.standard.data(forKey: oddKey) {
       oddPending = try? JSONDecoder().decode(OddCommand.self, from: data)
     }
-    socket.objectMemoryReceived = { [weak self] in self?.reconcileObjectMemory($0) }
-    socket.quickMathReceived = { [weak self] in self?.reconcileQuickMath($0) }
-    socket.stateReceived = { [weak self] in self?.reconcile($0) }
+    socket.objectMemoryReceived = { [weak self] in self?.receive(.objectMemory($0)) }
+    socket.quickMathReceived = { [weak self] in self?.receive(.quickMath($0)) }
+    socket.memoryReceived = { [weak self] in self?.receive(.memory($0)) }
+    socket.stateReceived = { [weak self] snapshot in
+      guard let self else { return }
+      if socketAuthorized { reconcile(snapshot) }
+      else if snapshot.revision >= (provisionalRoom?.revision ?? -1) { provisionalRoom = snapshot }
+    }
     socket.connected = { [weak self] in
       self?.handshake?.cancel()
       self?.handshake = Task { await self?.subscribe() }
@@ -102,9 +128,40 @@ import Observation
       UserDefaults.standard.set(data, forKey: draftKey)
     }
   }
+  private func receive(_ receipt: RoomReceipt) {
+    guard socketAuthorized else {
+      if receipt.revision > (provisionalReceipt?.revision ?? -1) { provisionalReceipt = receipt }
+      return
+    }
+    switch receipt {
+    case .memory(let update): reconcileMemory(update)
+    case .objectMemory(let update): reconcileObjectMemory(update)
+    case .quickMath(let update): reconcileQuickMath(update)
+    }
+  }
+  private func acceptsMemoryReceipt(_ update: MemoryUpdate, in state: LiveSnapshot) -> Bool {
+    guard state.code == update.code, state.status == "running", state.matchNumber == update.matchNumber,
+      state.memory?.startsAt == update.startsAt, update.player.playerId == playerID,
+      let previous = state.memory?.players.first(where: { $0.playerId == playerID })
+    else { return false }
+    return previous.turnID == update.player.turnID &&
+      ["prepare", "display", "recall"].contains(previous.phase) && update.player.phase == "recall"
+  }
+  func reconcileMemory(_ update: MemoryUpdate) {
+    guard let state = room, update.revision > max(state.revision, memoryReceipt?.revision ?? -1),
+      acceptsMemoryReceipt(update, in: state)
+    else { return }
+    memoryReceipt = update
+    // Keep tile feedback separate from the room snapshot watched by the lobby and results UI.
+    for tile in update.player.correct + update.player.wrong {
+      memoryPending.remove("\(update.player.turnID).\(tile)")
+    }
+  }
   func reconcile(_ state: LiveSnapshot) {
     guard state.code == code, state.revision >= (room?.revision ?? -1) else { return }
     if let previous = room, state.revision == previous.revision, state.serverNow < previous.serverNow { return }
+    if let receipt = memoryReceipt,
+      state.revision >= receipt.revision || !acceptsMemoryReceipt(receipt, in: state) { memoryReceipt = nil }
     if let pending = objectMemoryPending {
       let game = state.objectMemory
       if state.status != "running" || game?.phase != "recognition" ||
@@ -222,6 +279,9 @@ import Observation
       retainedResult=previous
       if previous.isOddOneOut {oddShowingResults=true}
     }
+    if room?.status != "running", state.status == "running" {
+      LiveTiming.event("Initial gameplay state applied")
+    }
     room = state
     if let pending = oddPending, let game = state.odd,
       game.round > pending.round || game.submitted.contains(playerID) || state.status == "completed"
@@ -235,7 +295,7 @@ import Observation
       reactionPending = nil
       UserDefaults.standard.removeObject(forKey: reactionKey)
     }
-    if let active = reactionPlayer?.active, reactionArmedToken != active.token,
+    if socketAuthorized, let active = reactionPlayer?.active, reactionArmedToken != active.token,
       !reactionStarting, reactionPending == nil
     {
       if active.remoteCue == true, active.greenAt == nil {
@@ -268,6 +328,7 @@ import Observation
   }
   private func subscribe() async {
     do {
+      async let watch = socket.ask("room:watch", ["code": code])
       let best = try await withThrowingTaskGroup(of: ClockSample?.self) { group in
         for _ in 0..<3 { group.addTask { try await self.sampleClock() } }
         var best: ClockSample?
@@ -283,8 +344,18 @@ import Observation
       guard clock != nil else {
         throw APIError(status: 0, message: "Could not synchronize the clock.")
       }
-      let ack = try await socket.ask("room:watch", ["code": code])
-      if let state = ack.state { reconcile(state) }
+      let ack = try await watch
+      guard ack.viewerId == playerID, let snapshot = ack.state else {
+        throw APIError(status: 401, message: "Guest identity changed. Return home to sign in.")
+      }
+      guard !Task.isCancelled else { return }
+      socketAuthorized = true
+      reconcile(snapshot)
+      if let provisionalRoom { reconcile(provisionalRoom) }
+      if let provisionalReceipt { receive(provisionalReceipt) }
+      provisionalRoom = nil
+      provisionalReceipt = nil
+      LiveTiming.event("Initial room state applied")
       connection = "Connected"
       error = nil
       memorySentCount = 0
@@ -296,6 +367,9 @@ import Observation
       if pendingAnswer != nil, room?.round != nil { _ = await command(action: "submit") }
     } catch {
       if !Task.isCancelled {
+        if let issue = error as? APIError, [401, 403, 404, 409, 410].contains(issue.status) {
+          watchIssue = issue
+        }
         self.error = error.localizedDescription
         socket.close()
       }
@@ -306,18 +380,51 @@ import Observation
     let generation = UUID()
     runGeneration = generation
     var delay = 1
+    var mustRestore = false
+    var retriedCredential = false
+    var mustRejoin = false
+    var retriedJoin = false
     while !Task.isCancelled && runGeneration == generation {
       connection = room == nil ? "Connecting…" : "Reconnecting…"
       do {
-        let profile = try await api.restoreGuest()
-        guard !Task.isCancelled, runGeneration == generation else { return }
-        guard profile.id == playerID else {
-          throw APIError(status: 401, message: "Guest identity changed. Return home to sign in.")
+        socketAuthorized = false
+        watchIssue = nil
+        provisionalRoom = nil
+        provisionalReceipt = nil
+        if mustRestore || mustRejoin {
+          let profile = try await api.restoreGuest()
+          guard !Task.isCancelled, runGeneration == generation else { return }
+          guard profile.id == playerID else {
+            throw APIError(status: 401, message: "Guest identity changed. Return home to sign in.")
+          }
+          mustRestore = false
         }
-        let snapshot = try await api.joinLiveRoom(code: code)
-        guard !Task.isCancelled, runGeneration == generation else { return }
-        reconcile(snapshot)
-        try await socket.run(baseURL: api.baseURL, credential: api.liveCredential())
+        if mustRejoin {
+          let state = try await api.joinLiveRoom(code: code)
+          guard !Task.isCancelled, runGeneration == generation else { return }
+          reconcile(state)
+          mustRejoin = false
+        }
+        do {
+          LiveTiming.event("Room credential lookup")
+          let credential = try await api.liveCredential()
+          try await socket.run(baseURL: api.baseURL, credential: credential)
+          if let watchIssue { throw watchIssue }
+        } catch {
+          let problem = watchIssue ?? (error as? APIError)
+          if problem?.code == "room_membership_required", !retriedJoin {
+            retriedJoin = true
+            mustRejoin = true
+            continue
+          }
+          if problem?.status == 401, !retriedCredential {
+            retriedCredential = true
+            mustRestore = true
+            continue
+          }
+          if let problem { throw problem }
+          throw error
+        }
       } catch let problem as APIError where [401, 403, 404, 409, 410].contains(problem.status) {
         guard runGeneration == generation else { return }
         self.error = problem.message
@@ -331,6 +438,11 @@ import Observation
       connection = "Reconnecting…"
       interruptReaction()
       handshake?.cancel()
+      if socketAuthorized {
+        delay = 1
+        retriedCredential = false
+        retriedJoin = false
+      }
       guard !Task.isCancelled else { break }
       try? await Task.sleep(for: .seconds(delay))
       delay = min(delay * 2, 8)
@@ -339,6 +451,7 @@ import Observation
   }
   func stop() {
     runGeneration = UUID()
+    socketAuthorized = false
     interruptReaction()
     handshake?.cancel()
     socket.close()
@@ -600,6 +713,7 @@ import Observation
 
     let key = "\(p.turnID).\(tile)"
     guard memoryPending.insert(key).inserted else { return }
+    LiveTiming.event("Visual Memory tap queued")
     if room?.memory?.quickTransitions == true {
       memoryTiles.append(tile)
       scheduleMemoryBatch()
@@ -630,10 +744,15 @@ import Observation
     let scope = memoryScope
     memoryBatchTask = Task {
       // Coalesce taps during the same short burst, without waiting for an ACK.
-      do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
+      let measuredRTT = (uncertainty ?? 0) * 2
+      // Coalesce more on slower links so a rapid burst can stay within the four outstanding requests.
+      let wait = (room?.experienceVersion ?? 0) >= LiveExperience.current
+        ? min(30, max(8, ceil(measuredRTT / 6))) : 35
+      do { try await Task.sleep(for: .milliseconds(wait)) } catch { return }
       guard scope == memoryScope else { return }
       memoryBatchTask = nil
       guard connected, let p = memoryPlayer else { return }
+      LiveTiming.event("Visual Memory batch ready")
       let batch = UUID()
       memoryBatches.insert(batch)
       memorySentCount = memoryTiles.count
@@ -654,6 +773,7 @@ import Observation
     }
     do {
       let ack = try await socket.ask("room:command", Envelope(code: code, command: command))
+      if let update = ack.memoryUpdate { reconcileMemory(update) }
       if let state = ack.state {
         reconcile(state)
         // The estimated device clock can reach recall slightly before the server.
@@ -664,6 +784,7 @@ import Observation
           memorySentCount = 0
         }
       }
+      LiveTiming.event("Visual Memory receipt applied")
     } catch {
       guard scope == memoryScope, !(error is CancellationError) else { return }
       self.error = error.localizedDescription
@@ -675,7 +796,10 @@ import Observation
       }
     }
   }
-  func command(action: String, ready: Bool? = nil, format: String? = nil, level: Int? = nil) async -> Bool {
+  func command(
+    action: String, ready: Bool? = nil, format: String? = nil, level: Int? = nil,
+    roundCount: Int? = nil, mode: String? = nil, turn: String? = nil
+  ) async -> Bool {
     guard !busy, connected else { return false }
     let generation = gameGeneration
     busy = true
@@ -684,9 +808,12 @@ import Observation
       let action: String
       var matchNumber: Int?
       var format: String?
+      var mode: String?
+      var turn: String?
       var level: Int?
       var ready: Bool?
       var round: Int?
+      var roundCount: Int?
       var answer: Int?
       var submissionId: String?
     }
@@ -694,7 +821,7 @@ import Observation
       let code: String
       let command: Command
     }
-    var command = Command(action: action, matchNumber: room?.matchNumber, format: format, level: level, ready: ready)
+    var command = Command(action: action, matchNumber: room?.matchNumber, format: format, mode: mode, turn: turn, level: level, ready: ready, roundCount: roundCount)
     if action == "submit" {
       command.round = room?.round?.number
       if pendingAnswer == nil { pendingAnswer = count }

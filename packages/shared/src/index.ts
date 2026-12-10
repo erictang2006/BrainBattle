@@ -28,6 +28,7 @@ export const avatarIds = [
 export const profileInput = z
   .object({
     avatarId: z.enum(avatarIds).optional(),
+    usePreset: z.literal(true).optional(),
     name: z
       .string()
       .max(96),
@@ -101,6 +102,7 @@ export type InvitationView = {
 };
 export type MatchSummary = { id: string; mode: string; opponent: string | null; createdAt: number };
 import type { LiveAck, LiveCommand, LiveSnapshot } from './live.js';
+import type { MemoryUpdate } from './visual-memory.js';
 import type { QuickMathUpdate } from './quick-math.js';
 import type { ObjectMemoryUpdate } from './object-memory.js';
 export interface ClientToServerEvents {
@@ -115,6 +117,7 @@ export interface ClientToServerEvents {
 export interface ServerToClientEvents {
   'room:state': (payload: LiveSnapshot) => void;
   'room:quick-math': (payload: QuickMathUpdate) => void;
+  'room:memory': (payload: MemoryUpdate) => void;
   'room:object-memory': (payload: ObjectMemoryUpdate) => void;
   'match:changed': (payload: { matchId: string }) => void;
 }

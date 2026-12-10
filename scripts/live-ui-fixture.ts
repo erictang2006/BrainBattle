@@ -1,8 +1,9 @@
+import { PROGRESSION_EXPERIENCE } from '@brain/shared/live';
 /** Test companion only. Talks to the existing API; never opens a database. */
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { io } from 'socket.io-client';
-import { OBJECT_MEMORY_EXPERIENCE, type LiveAck, type LiveSnapshot } from '@brain/shared';
+import { type LiveAck, type LiveSnapshot } from '@brain/shared';
 const base = new URL(process.env.BRAIN_TEST_API ?? 'http://127.0.0.1:4000').origin;
 if (
   !base.startsWith('https://') &&
@@ -15,7 +16,7 @@ async function guest() {
   const token = session.headers.get('x-brain-session');
   if (!token) throw new Error('Native session unavailable');
   return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
-    'X-Brain-Live-Experience': String(OBJECT_MEMORY_EXPERIENCE) };
+    'X-Brain-Live-Experience': String(PROGRESSION_EXPERIENCE) };
 }
 async function fixture(party: boolean, existingCode?: string) {
   const headers = await guest(),
@@ -38,7 +39,7 @@ async function fixture(party: boolean, existingCode?: string) {
       const joined = await fetch(`${base}/api/live/rooms/${room.code}/join`, {
         method: 'POST',
         headers: credential,
-        body: JSON.stringify({ experienceVersion: OBJECT_MEMORY_EXPERIENCE }),
+        body: JSON.stringify({ experienceVersion: PROGRESSION_EXPERIENCE }),
       });
       if (!joined.ok) throw new Error('Could not join companion');
     }

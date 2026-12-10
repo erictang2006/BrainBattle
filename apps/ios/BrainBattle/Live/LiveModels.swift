@@ -85,8 +85,17 @@ struct SurvivalMatch: Decodable, Sendable {
   var readyDeadline: Double? = nil
   var inactive: [String]? = nil
 }
+struct LiveProgressionGate: Decodable, Sendable {
+  let turn: String
+  let deadline: Double
+  let ready: [String]
+  let eligible: [String]
+  let countdownAt: Double?
+}
 struct LiveSnapshot: Decodable, Sendable {
   var experienceVersion:Int? = nil
+  var progressionMode: String? = nil
+  var progressionGate: LiveProgressionGate? = nil
   var archived: Bool? = nil
   var matchNumber: Int? = nil
   var isUnified: Bool { (experienceVersion ?? 0) >= 3 && mode != "solo" }
@@ -142,6 +151,9 @@ struct LiveSnapshot: Decodable, Sendable {
 struct LiveAck: Decodable, Sendable {
   let ok: Bool
   let state: LiveSnapshot?
+  let viewerId: String?
+  let code: String?
+  let memoryUpdate: MemoryUpdate?
   let objectMemoryUpdate: ObjectMemoryUpdate?
   let quickMathUpdate: QuickMathUpdate?
   let serverNow: Double?
@@ -151,7 +163,8 @@ struct LiveAck: Decodable, Sendable {
 enum LiveExperience {
   static let quickMath = 8
   static let objectMemory = 9
-  static let current = objectMemory
+  static let polish = 10
+  static let current = 11
   static let header = "X-Brain-Live-Experience"
 }
 

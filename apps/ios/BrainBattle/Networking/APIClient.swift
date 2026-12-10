@@ -111,6 +111,16 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     _ path: String, method: String = "GET", body: Data? = nil, deleting: Bool = false,
     retryRotatedSession: Bool = true, allocationKey: String? = nil, query: [URLQueryItem] = []
   ) async throws -> T {
+    let (data, _) = try await response(path, method: method, body: body, deleting: deleting,
+      retryRotatedSession: retryRotatedSession, allocationKey: allocationKey, query: query)
+    return try JSONDecoder().decode(T.self, from: data)
+  }
+
+  private func response(
+    _ path: String, method: String = "GET", body: Data? = nil, deleting: Bool = false,
+    retryRotatedSession: Bool = true, allocationKey: String? = nil, query: [URLQueryItem] = [],
+    contentType: String = "application/json", etag: String? = nil, accepted: Set<Int> = []
+  ) async throws -> (Data, HTTPURLResponse) {
     if !deleting, try deletionRecord.read() != nil {
       throw APIError(status: 401, message: "Your account deletion is in progress.")
     }
@@ -123,10 +133,20 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     request.httpBody = body
     if let allocationKey { request.setValue(allocationKey, forHTTPHeaderField: "Idempotency-Key") }
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+    if body != nil { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+    if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
     let token = try credentials.read()
     if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+    let isRoomJoin = path.hasSuffix("/join") && path.hasPrefix("live/")
+    let isRoomAllocation = allocationKey != nil && !path.hasPrefix("matches")
+    let isRestore = method == "GET" && path == "native/session"
+    if isRoomJoin { LiveTiming.event("HTTP room join started") }
+    if isRoomAllocation { LiveTiming.event("HTTP room creation started") }
+    if isRestore { LiveTiming.event("HTTP guest verification started") }
     let (data, response) = try await transport.data(for: request)
+    if isRoomJoin { LiveTiming.event("HTTP room join responded") }
+    if isRoomAllocation { LiveTiming.event("HTTP room creation responded") }
+    if isRestore { LiveTiming.event("HTTP guest verification responded") }
     if !deleting, try deletionRecord.read() != nil || (token != nil && credentials.read() == nil) {
       throw APIError(status: 401, message: "Your guest session has ended.")
     }
@@ -135,12 +155,13 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     }
     if http.statusCode == 401, path == "native/session", method == "GET", retryRotatedSession,
       let current = try credentials.read(), current != token {
-      return try await self.request(path, method: method, body: body, retryRotatedSession: false)
+      return try await self.response(path, method: method, body: body, retryRotatedSession: false)
     }
     if !deleting, let rotated = http.value(forHTTPHeaderField: "X-Brain-Session"), try credentials.read() == token {
       try credentials.write(rotated)
+      if isRestore { LiveTiming.event("Guest credential refreshed") }
     }
-    guard (200..<300).contains(http.statusCode) else {
+    guard (200..<300).contains(http.statusCode) || accepted.contains(http.statusCode) else {
       let error = try? JSONDecoder().decode(ErrorBody.self, from: data)
       throw APIError(status: http.statusCode,
         message: error?.error ?? "The server could not complete this request (\(http.statusCode)).", code: error?.code)
@@ -152,7 +173,7 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
         status: 0,
         message: "This backend does not support native sessions yet. Update the Fastify server.")
     }
-    return try JSONDecoder().decode(T.self, from: data)
+    return (data, http)
   }
 
   private struct PendingAllocation: Codable {
@@ -214,8 +235,35 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     let _: SafetyResponse = try await request("safety/reports", method: "POST", body: encode(
       Report(targetId: action.targetId, contextId: action.contextId, contextKind: action.contextKind, category: category)))
   }
+  func avatarStatus() async throws -> PhotoAvatarStatus {
+    try await request("profile/avatar")
+  }
+
+  func uploadAvatar(_ jpeg: Data, key: UUID) async throws -> PhotoAvatarStatus {
+    let (data, _) = try await response("profile/avatar", method: "PUT", body: jpeg,
+      allocationKey: key.uuidString, contentType: "image/jpeg")
+    return try JSONDecoder().decode(PhotoAvatarStatus.self, from: data)
+  }
+
+  func removeAvatar() async throws -> PhotoAvatarStatus {
+    try await request("profile/avatar", method: "DELETE")
+  }
+
+  func photoAvatar(owner: String, context: PhotoAvatarContext?, etag: String?) async throws -> PhotoAvatarReply {
+    guard UUID(uuidString: owner) != nil else { return .missing }
+    let query = context.map { [URLQueryItem(name: "kind", value: $0.kind), URLQueryItem(name: "id", value: $0.id)] } ?? []
+    let (data, http) = try await response("profile/avatar/\(owner)", query: query, etag: etag, accepted: [304, 404])
+    if http.statusCode == 304 { return .unchanged }
+    if http.statusCode == 404 { return .missing }
+    guard let version = http.value(forHTTPHeaderField: "ETag"),
+      http.mimeType == "image/jpeg", !data.isEmpty, data.count <= 64 * 1024 else { return .missing }
+    return .image(data, version)
+  }
+
   func blockPlayer(_ action: SafetyInteraction) async throws -> [String] {
     let result: SafetyResponse = try await request("safety/blocks", method: "POST", body: encode(action))
+    await PhotoAvatarCache.shared.purge()
+    await MainActor.run { NotificationCenter.default.post(name: .photoAvatarChanged, object: nil) }
     return result.exitedRooms ?? []
   }
   func blockedPlayers() async throws -> [BlockedPlayer] {
@@ -247,10 +295,10 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     try signupRecord.delete()
   }
   func clearDeletionRecord() throws { try deletionRecord.delete() }
-  func updateProfile(name: String, avatarId: String) async throws -> PlayerProfile {
-    try await request("profile", method: "PATCH", body: encode(["name": name, "avatarId": avatarId]))
+  func updateProfile(name: String, avatarId: String, usePreset: Bool? = nil) async throws -> PlayerProfile {
+    struct Body: Encodable { let name: String; let avatarId: String; let usePreset: Bool? }
+    return try await request("profile", method: "PATCH", body: encode(Body(name: name, avatarId: avatarId, usePreset: usePreset)))
   }
-  func profileSummary() async throws -> ProfileSummary { try await request("profile/summary") }
   func rename(_ name: String) async throws -> PlayerProfile {
     try await request("profile", method: "PATCH", body: encode(["name": name]))
   }
@@ -312,11 +360,11 @@ extension APIClient {
   struct BoxesHistory: Decodable { struct Game:Decodable { let code:String;let level:Int;let completed:Bool;let updatedAt:Double;let mode:String }; let bestLevel:Int;let games:[Game] }
   func boxesHistory() async throws -> BoxesHistory { try await request("counting-boxes/history") }
   func createBoxesSolo() async throws -> LiveSnapshot { try await allocate("counting-boxes/solo", body:encode(["experienceVersion":7])) }
-  func createOddSolo() async throws -> LiveSnapshot {
-    try await allocate("odd-one-out/solo", body: encode(["experienceVersion":4]))
+  func createOddSolo(roundCount: Int = 10) async throws -> LiveSnapshot {
+    try await allocate("odd-one-out/solo", body: encode(["experienceVersion": LiveExperience.polish, "oddRoundCount": roundCount]))
   }
   func createObjectMemorySolo() async throws -> LiveSnapshot {
-    try await allocate("object-memory/solo", body: encode([String: String]()))
+    try await allocate("object-memory/solo", body: encode(["experienceVersion": LiveExperience.polish]))
   }
   func objectMemoryHistory() async throws -> ObjectMemoryHistory {
     try await request("object-memory/history")
@@ -343,7 +391,7 @@ extension APIClient {
   }
   func numberHistory() async throws -> NumberMemoryHistory { try await request("number-memory/history") }
   func createMemorySolo() async throws -> LiveSnapshot {
-    try await allocate("visual-memory/solo", body: encode(["experienceVersion":7]))
+    try await allocate("visual-memory/solo", body: encode(["experienceVersion": LiveExperience.polish]))
   }
   func memoryHistory() async throws -> MemoryHistory { try await request("visual-memory/history") }
   func joinLiveRoom(code: String) async throws -> LiveSnapshot {
@@ -361,6 +409,9 @@ extension APIClient {
     let _: LiveSnapshot = try await request("live/rooms/\(room.code)/command", method:"POST",body:encode(Body(matchNumber:room.matchNumber)))
   }
   func liveCredential() throws -> String {
+    if try deletionRecord.read() != nil {
+      throw APIError(status: 401, message: "Your account deletion is in progress.")
+    }
     guard let token = try credentials.read() else {
       throw APIError(status: 401, message: "Restore your guest session first.")
     }

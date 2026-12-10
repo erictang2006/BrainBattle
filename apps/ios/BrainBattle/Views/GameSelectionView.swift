@@ -194,6 +194,10 @@ struct GameCatalog: View {
       app.path.append(.selectedLiveMenu(game.rawValue))
       return
     }
+    if game == .odd {
+      app.path.append(.oddSoloSetup)
+      return
+    }
     guard !app.busy else { return }
     app.busy = true
     app.error = nil
@@ -206,7 +210,7 @@ struct GameCatalog: View {
         case .visual: room = try await api.createMemorySolo()
         case .number: room = try await api.createNumberSolo()
         case .reaction: room = try await api.createReactionSolo()
-        case .odd: room = try await api.createOddSolo()
+        case .odd: return
         case .quickMath: room = try await api.createQuickMathSolo()
         case .objectMemory: room = try await api.createObjectMemorySolo()
         case .boxes: room = try await api.createBoxesSolo()

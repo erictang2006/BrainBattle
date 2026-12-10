@@ -147,10 +147,9 @@ import XCTest
     capture(app,"Survival results")
     reveal(app.buttons["Play Again"],app);app.buttons["Play Again"].tap()
     XCTAssertTrue(app.buttons["liveSubmit"].waitForExistence(timeout:20))
-    app.navigationBars.buttons.firstMatch.tap()
-    XCTAssertTrue(app.buttons["game.counting-boxes"].waitForExistence(timeout:5))
-    XCTAssertFalse(app.segmentedControls["gamesMode"].exists)
-    app.buttons["tab.home"].tap()
+    app.buttons["activeMatchBack"].tap()
+    app.buttons["Return Home"].tap()
+    XCTAssertTrue(app.buttons["resumeSoloGame"].waitForExistence(timeout:5))
     reveal(app.buttons["practiceSolo"],app);app.buttons["practiceSolo"].tap()
     app.buttons["game.counting-boxes"].tap()
     XCTAssertTrue(app.buttons["liveSubmit"].waitForExistence(timeout:20))
@@ -324,7 +323,10 @@ import XCTest
   private func home(_ app: XCUIApplication) {
     for _ in 0..<8 {
       if app.buttons["tab.home"].waitForExistence(timeout: 1) { app.buttons["tab.home"].tap(); break }
-      if app.navigationBars.buttons.firstMatch.exists { app.navigationBars.buttons.firstMatch.tap() }
+      if app.buttons["activeMatchBack"].exists {
+        app.buttons["activeMatchBack"].tap()
+        app.buttons["Return Home"].tap()
+      } else if app.navigationBars.buttons.firstMatch.exists { app.navigationBars.buttons.firstMatch.tap() }
     }
     XCTAssertTrue(app.buttons["playLive"].waitForExistence(timeout: 12))
     reveal(app.buttons["playLive"], app, down: true)
@@ -371,7 +373,10 @@ import XCTest
   private func home(_ app:XCUIApplication){
     for _ in 0..<12 {
       if app.buttons["tab.home"].exists {app.buttons["tab.home"].tap();break}
-      if app.navigationBars.buttons.firstMatch.exists {app.navigationBars.buttons.firstMatch.tap()}
+      if app.buttons["activeMatchBack"].exists {
+        app.buttons["activeMatchBack"].tap()
+        app.buttons["Return Home"].tap()
+      } else if app.navigationBars.buttons.firstMatch.exists {app.navigationBars.buttons.firstMatch.tap()}
     }
     XCTAssertTrue(app.buttons["homeJoinCode"].waitForExistence(timeout:12))
   }
@@ -400,9 +405,16 @@ import XCTest
     reveal(app.buttons["roomGame.\(game)"],app);app.buttons["roomGame.\(game)"].tap()
     XCTAssertTrue(app.staticTexts["liveRoomCode"].waitForExistence(timeout:5))
   }
-  private func start(_ game:String,peers:String="party") async throws -> XCUIApplication {
+  private func start(_ game:String,peers:String="party",oddRounds:Int? = nil) async throws -> XCUIApplication {
     let app=launch();reveal(app.buttons["playLive"],app);app.buttons["playLive"].tap();tapCreate(app)
     if game != "counting-boxes" {choose(game,app)}
+    if let oddRounds {
+      let selection = app.segmentedControls["oddRoundCount"].buttons["\(oddRounds) rounds"]
+      reveal(selection, app)
+      selection.tap()
+      XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+        predicate: NSPredicate(format: "selected == true"), object: selection)], timeout: 5), .completed)
+    }
     _ = try await helper("join/\(code)/\(peers)")
     reveal(app.buttons["liveReady"],app);app.buttons["liveReady"].tap()
     let button=app.buttons["liveStart"];XCTAssertTrue(button.waitForExistence(timeout:10))
@@ -592,7 +604,7 @@ import XCTest
     }
     XCTAssertFalse(number.isEmpty);XCTAssertTrue(app.textFields["numberAnswer"].waitForExistence(timeout:12))
     app.textFields["numberAnswer"].tap();app.textFields["numberAnswer"].typeText(number);reveal(app.buttons["numberSubmit"],app);app.buttons["numberSubmit"].tap()
-    XCTAssertTrue(app.staticTexts["Everyone advances!"].waitForExistence(timeout:3));capture(app,"Two second number success")
+    XCTAssertTrue(app.staticTexts["Level 1 results"].waitForExistence(timeout:3));capture(app,"Two second number success")
     _ = try await helper("fail-after/\(code)/3")
     XCTAssertTrue(app.textFields["numberAnswer"].waitForExistence(timeout:12))
     app.textFields["numberAnswer"].tap();app.textFields["numberAnswer"].typeText("0");reveal(app.buttons["numberSubmit"],app);app.buttons["numberSubmit"].tap()
@@ -614,7 +626,7 @@ import XCTest
     let tile=app.buttons["memoryTile.0"]
     XCTAssertTrue(tile.waitForExistence(timeout:8))
     capture(app,"Solo pattern remains locked while memorizing")
-    let recall=XCTNSPredicateExpectation(predicate:NSPredicate(format:"label == %@","Tap the pattern."),object:app.staticTexts["memoryPhase"])
+    let recall=XCTNSPredicateExpectation(predicate:NSPredicate(format:"label == %@","Tap the pattern"),object:app.staticTexts["memoryPhase"])
     XCTAssertEqual(XCTWaiter.wait(for:[recall],timeout:8),.completed)
     XCTAssertTrue(tile.isEnabled);capture(app,"Solo recall starts after pattern fades out")
     tile.tap();XCTAssertFalse(tile.isEnabled)
@@ -626,7 +638,7 @@ import XCTest
       let p=try await memory(1,attempt:attempt),pattern=try XCTUnwrap(p["highlighted"] as? [Int]),size=try XCTUnwrap(p["gridSize"] as? Int)
       let wrong=Array(0..<size*size).filter{!pattern.contains($0)}
       if attempt==1 {
-        tapTiles([pattern[0]],app);try await Task.sleep(for:.seconds(0.5));capture(app,"Validated mint tile without a symbol")
+        tapTiles([pattern[0]],app);try await Task.sleep(for:.seconds(0.5));capture(app,"Correct tile with a checkmark")
         let duplicate=app.buttons["memoryTile.\(wrong[0])"];reveal(duplicate,app)
         let coordinate=duplicate.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5));coordinate.tap();coordinate.tap()
         tapTiles(Array(wrong[1...2]),app)
@@ -654,7 +666,7 @@ import XCTest
     XCTAssertTrue(button.waitForExistence(timeout:10));reveal(button,app);button.tap()
   }
   func testOddSpeedFeedbackAndNaturalFinalStats() async throws {
-    let app=try await start("odd-one-out")
+    let app=try await start("odd-one-out", oddRounds: 5)
     for round in 1...5 {try await oddRound(round,app);if round<5{XCTAssertTrue(app.staticTexts["oddFeedback"].waitForExistence(timeout:5))}}
     XCTAssertTrue(app.buttons["oddViewResults"].waitForExistence(timeout:10))
     reveal(app.buttons["oddViewResults"],app);app.buttons["oddViewResults"].tap()
@@ -712,6 +724,89 @@ import XCTest
     capture(app, "Seven-game Mixed results")
     reveal(app.buttons["liveRematch"],app);app.buttons["liveRematch"].tap();XCTAssertTrue(app.staticTexts["liveRoomCode"].waitForExistence(timeout:10));XCTAssertEqual(app.staticTexts["liveRoomCode"].label,code)
   }
+  func testVisualEarlyFinisherKeepsTheSameBoardWhilePeerPlays() async throws {
+    let app = try await start("visual-memory", peers: "duel-hold")
+    let round = try await memory(1, attempt: 1)
+    let pattern = try XCTUnwrap(round["highlighted"] as? [Int])
+    let tile = app.buttons["memoryTile.\(pattern[0])"]
+    XCTAssertTrue(tile.waitForExistence(timeout: 7))
+    let before = tile.frame
+    tapTiles(pattern, app)
+    let phase = app.staticTexts["memoryPhase"]
+    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label == %@", "Level complete!"), object: phase)], timeout: 4), .completed)
+    XCTAssertEqual(app.staticTexts["memoryCompletionCount"].label, "1 of 2 players finished")
+    XCTAssertEqual(tile.frame, before)
+    XCTAssertEqual(tile.value as? String, "Correct")
+    XCTAssertFalse(tile.isEnabled)
+    capture(app, "Visual Memory completed board")
+  }
+
+  func testActiveMatchBackAndLeaveHaveSeparateConfirmations() async throws {
+    let app = try await start("counting-boxes", peers: "duel-perfect")
+    let back = app.buttons["activeMatchBack"]
+    XCTAssertTrue(back.waitForExistence(timeout: 5))
+    var deadline: Double?
+    for _ in 0..<20 {
+      deadline = try await helper("view/\(code)")["deadline"] as? Double
+      if deadline != nil { break }
+      try await Task.sleep(for: .milliseconds(150))
+    }
+    let originalDeadline = try XCTUnwrap(deadline)
+    let startEdge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.45))
+    let endEdge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.45))
+    startEdge.press(forDuration: 0.05, thenDragTo: endEdge)
+    XCTAssertTrue(back.exists)
+    back.tap()
+    XCTAssertTrue(app.buttons["Keep Playing"].waitForExistence(timeout: 4))
+    capture(app, "Return to Home confirmation")
+    let duringConfirmation = try await helper("view/\(code)")["deadline"] as? Double
+    XCTAssertEqual(duringConfirmation, originalDeadline)
+    app.buttons["Keep Playing"].tap()
+    XCTAssertTrue(back.exists)
+    back.tap()
+    app.buttons["Return Home"].tap()
+    let resume = app.buttons["resumeLiveRoom"]
+    XCTAssertTrue(resume.waitForExistence(timeout: 8))
+    reveal(resume, app)
+    resume.tap()
+    XCTAssertTrue(back.waitForExistence(timeout: 8))
+    let afterResume = try await helper("view/\(code)")["deadline"] as? Double
+    XCTAssertEqual(afterResume, originalDeadline)
+    let leave = app.buttons["leaveLiveRoom"]
+    reveal(leave, app)
+    leave.tap()
+    XCTAssertTrue(app.buttons["Keep Playing"].waitForExistence(timeout: 4))
+    capture(app, "Destructive leave confirmation")
+    app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Leave Room", "leaveLiveRoom")).firstMatch.tap()
+    XCTAssertTrue(app.buttons["homeJoinCode"].waitForExistence(timeout: 8))
+    XCTAssertFalse(resume.exists)
+  }
+
+  func testGameColorsPersistAndResetIndependently() {
+    let app = launch()
+    app.buttons["openProfile"].tap()
+    let colors = app.descendants(matching: .any)["gameColors.Visual Memory"].firstMatch
+    reveal(colors, app)
+    colors.tap()
+    let forest = app.buttons["Forest"].firstMatch
+    reveal(forest, app)
+    forest.tap()
+    XCTAssertTrue(forest.isSelected)
+    capture(app, "Game Colors options")
+    app.buttons["Done"].tap()
+    app.terminate()
+    app.launch()
+    home(app)
+    app.buttons["openProfile"].tap()
+    let reset = app.buttons["Reset Game Colors"]
+    reveal(reset, app)
+    XCTAssertTrue(reset.isEnabled)
+    reset.tap()
+    XCTAssertFalse(reset.isEnabled)
+    XCTAssertTrue(app.staticTexts["Terracotta"].exists)
+  }
+
   func testObjectMemoryStudyRecognitionAndResultsInBothAppearances() {
     let app = launch()
     for appearance in ["social-rivalry", "game-night"] {
@@ -905,7 +1000,7 @@ import XCTest
     XCTAssertTrue(app.textFields["numberAnswer"].waitForExistence(timeout:10))
     capture(app, "\(themeName) Number Memory recall")
     app.textFields["numberAnswer"].tap();app.textFields["numberAnswer"].typeText(number);reveal(app.buttons["numberSubmit"],app);app.buttons["numberSubmit"].tap()
-    XCTAssertTrue(app.staticTexts["Everyone advances!"].waitForExistence(timeout:4));capture(app,"Paired synchronized success")
+    XCTAssertTrue(app.staticTexts["Level 1 results"].waitForExistence(timeout:4));capture(app,"Paired synchronized success")
     XCTAssertTrue(app.textFields["numberAnswer"].waitForExistence(timeout:12))
     app.textFields["numberAnswer"].tap();app.textFields["numberAnswer"].typeText("0");reveal(app.buttons["numberSubmit"],app);app.buttons["numberSubmit"].tap()
     XCTAssertTrue(app.staticTexts["Level 2 results"].waitForExistence(timeout:5));capture(app,"Paired six second positional reveal")

@@ -27,7 +27,7 @@ export const objectMemoryTimings = {
 } as const;
 
 export function objectMemoryRules(level: number, mixed = false, version = 1) {
-  if (version !== 1 || !Number.isSafeInteger(level) || level < 1)
+  if ((version !== 1 && version !== 2) || !Number.isSafeInteger(level) || level < 1)
     throw new Error('Invalid Object Memory rules');
   const [objects, questions, seconds, weights] = mixed
     ? level === 1 ? [5, 3, 5, levels[2][3]] : [7, 3, 5, levels[4][3]]
@@ -36,7 +36,7 @@ export function objectMemoryRules(level: number, mixed = false, version = 1) {
 }
 
 export function objectIdentity(object: MemoryObject) {
-  return `${object.category}:${object.color}:${object.detail}`;
+  return `${object.artworkVersion === 2 ? 'v2:' : ''}${object.category}:${object.color}:${object.detail}`;
 }
 
 const allVariants = objectCategories.flatMap(category =>
@@ -69,8 +69,9 @@ export function objectMemoryLevel(seed: string, level: number, mixed = false, ve
     }
     return array;
   }
+  const artwork = version === 2 ? { artworkVersion: 2 as const } : {};
   const collection = shuffled(objectCategories).slice(0, rules.objects).map(category => ({
-    category, color: random(4), detail: random(4),
+    category, color: random(4), detail: random(4), ...artwork,
   }));
   const byCategory = new Map(collection.map(object => [object.category, object]));
   const positive = shuffled(collection);
@@ -78,7 +79,8 @@ export function objectMemoryLevel(seed: string, level: number, mixed = false, ve
   const pools: Record<Distractor, MemoryObject[]> = {
     different: [], obvious: [], structural: [], similar: [],
   };
-  for (const variant of allVariants) {
+  for (const original of allVariants) {
+    const variant = { ...original, ...artwork };
     const learned = byCategory.get(variant.category);
     if (!learned) pools.different.push(variant);
     else if (variant.detail !== learned.detail) {

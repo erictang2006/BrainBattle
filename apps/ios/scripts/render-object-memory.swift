@@ -8,28 +8,29 @@ import SwiftUI
     try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
     let categories = ObjectCategory.allCases
     let deck = VStack(alignment: .leading, spacing: 12) {
-      Text("Object Memory · Original artwork").font(.system(size: 26, weight: .heavy))
-      ForEach(0..<5) { row in
-        HStack(alignment: .top, spacing: 12) {
-          ForEach(0..<6) { column in
-            let index = row * 6 + column
+      Text("Object Memory · Intrinsic variants").font(.system(size: 26, weight: .heavy))
+      Text("Each row of four shares a body color. Study-size cards are shown at 64 points.")
+        .font(.subheadline)
+      ForEach(0..<10) { row in
+        HStack(alignment: .top, spacing: 18) {
+          ForEach(0..<3) { column in
+            let index = row * 3 + column
             let category = categories[index]
-            VStack(spacing: 3) {
-              ObjectMemoryArtwork(object: MemoryObject(category: category, color: index % 4, detail: index / 2 % 4))
-                .frame(width: 94, height: 94)
-              Text(category.spokenName.capitalized).font(.caption)
-            }.frame(width: 104)
+            VStack(alignment: .leading, spacing: 3) {
+              Text(category.spokenName.capitalized).font(.caption.weight(.semibold))
+              HStack(spacing: 3) {
+                ForEach(0..<4) { detail in
+                  ObjectMemoryArtwork(object: MemoryObject(category: category,
+                    color: index % 4, detail: detail, artworkVersion: 2))
+                    .frame(width: 64, height: 64)
+                }
+              }
+            }
           }
         }
       }
-      Text("Variants · The tag shape changes within each pair").font(.system(size: 18, weight: .bold))
-      HStack(spacing: 12) {
-        ForEach(0..<4) { detail in
-          ObjectMemoryArtwork(object: MemoryObject(category: .robot, color: 0, detail: detail))
-            .frame(width: 64, height: 64)
-        }
-      }
     }.padding(18).foregroundStyle(Color.black).background(Color(red: 0.98, green: 0.96, blue: 0.92))
+    try verifyVariants(categories)
     let renderer = ImageRenderer(content: deck)
     renderer.scale = 1.6
     guard let image = renderer.cgImage,
@@ -38,6 +39,47 @@ import SwiftUI
     try png.write(to: out.appendingPathComponent("object-library.png"))
     try simulateColorVision(image, in: out)
   }
+  @MainActor private static func verifyVariants(_ categories: [ObjectCategory]) throws {
+    var minimum = 4096
+    var closest = ""
+    func samples(_ object: MemoryObject) throws -> [UInt8] {
+      let renderer = ImageRenderer(content: ObjectMemoryArtwork(object: object).frame(width: 64, height: 64))
+      guard let image = renderer.cgImage,
+        let context = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256,
+          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+        let data = context.data
+      else { throw CocoaError(.coderReadCorrupt) }
+      context.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 64))
+      let pixels = data.assumingMemoryBound(to: UInt8.self)
+      return (0..<4096).map { index in
+        let start = index * 4
+        let red = 54 * Int(pixels[start])
+        let green = 183 * Int(pixels[start + 1])
+        let blue = 19 * Int(pixels[start + 2])
+        return UInt8((red + green + blue) / 256)
+      }
+    }
+    var distinct = Set<Data>()
+    for category in categories {
+      for color in 0..<4 {
+        let variants = try (0..<4).map {
+          try samples(MemoryObject(category: category, color: color, detail: $0, artworkVersion: 2))
+        }
+        for sample in variants { precondition(distinct.insert(Data(sample)).inserted, "Duplicate object render") }
+        for first in 0..<3 {
+          for second in (first + 1)..<4 {
+            let changed = zip(variants[first], variants[second]).filter { abs(Int($0) - Int($1)) >= 30 }.count
+            if changed < minimum {
+              minimum = changed
+              closest = "\(category.spokenName) \(color)/\(first)/\(second)"
+            }
+          }
+        }
+      }
+    }
+    print("\(distinct.count) distinct luminance rasters. Closest same-color variants change \(minimum) of 4096 pixels by at least 30/255 (\(closest)).")
+  }
+
   // Full-severity linear RGB transforms from Machado, Oliveira and Fernandes (2009).
   private static func simulateColorVision(_ image: CGImage, in output: URL) throws {
     let simulations: [(String, [CGFloat])] = [

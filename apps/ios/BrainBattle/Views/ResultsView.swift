@@ -27,11 +27,12 @@ struct ResultsView: View {
       }
       let scoresLayout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
       scoresLayout {
-        ResultScoreCard(name: match.you.name, value: match.total.formatted(), avatarId: match.you.avatarId)
+        ResultScoreCard(name: match.you.name, value: match.total.formatted(), avatarId: match.you.avatarId, photoOwner: match.you.id)
         if match.mode == .challenge {
           ResultScoreCard(name: match.opponent?.name ?? "Your Friend",
             value: match.complete ? match.opponentTotal?.formatted() ?? "—" : "—",
-            avatarId: match.opponent?.avatarId,
+            avatarId: match.opponent?.avatarId, photoOwner: match.opponent?.id,
+            photoContext: PhotoAvatarContext(kind: "match", id: match.id),
             detail: match.complete ? "points" : "Waiting for friend", color: theme.visualGame)
         }
       }

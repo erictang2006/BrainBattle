@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { openDatabase, profiles } from '@brain/db';
-import { createLiveInput, type LiveAck, type LiveCommand, type LiveSnapshot } from '@brain/shared/live';
+import { createLiveInput, type LiveAck, PROGRESSION_EXPERIENCE, type LiveCommand, type LiveSnapshot } from '@brain/shared/live';
 import { io, type Socket } from 'socket.io-client';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createApp } from '../apps/api/src/app.js';
@@ -30,8 +30,9 @@ async function guest() {
 
 type Guest = Awaited<ReturnType<typeof guest>>;
 
-async function subscribe(guest: Guest, code: string) {
-  const socket = io(url, { transports: ['websocket'], extraHeaders: guest.headers, reconnection: false, forceNew: true });
+async function subscribe(guest: Guest, code: string, version?: number) {
+  const headers = version ? { ...guest.headers, 'x-brain-live-experience': String(version) } : guest.headers;
+  const socket = io(url, { transports: ['websocket'], extraHeaders: headers, reconnection: false, forceNew: true });
   try {
     await new Promise<void>((resolve, reject) => {
       socket.once('connect', resolve);
@@ -39,6 +40,7 @@ async function subscribe(guest: Guest, code: string) {
     });
     const ack = await socket.timeout(2000).emitWithAck('room:watch', { code }) as LiveAck;
     if (!ack.ok || !ack.state) throw new Error('Unable to watch fixture room');
+    expect(ack.viewerId).toBe(guest.id);
     return { socket, state: ack.state };
   } catch (error) {
     socket.disconnect();
@@ -134,6 +136,53 @@ it('reconciles overlapping tap prefixes after reordered delivery, waits for an o
   }
 });
 
+it('keeps v11 recall receipts private, accepts reordered prefixes and broadcasts terminal feedback', async () => {
+  const version = PROGRESSION_EXPERIENCE;
+  const [a, b] = await Promise.all([guest(), guest()]);
+  const { code, matchNumber } = await server.live.create(a.id, createLiveInput.parse({
+    format: 'visual-memory', experienceVersion: version,
+  }));
+  await server.live.join(code, b.id, version);
+  const sa = (await subscribe(a, code, version)).socket;
+  const secondDevice = (await subscribe(a, code, version)).socket;
+  const sb = (await subscribe(b, code, version)).socket;
+  try {
+    for (const socket of [sa, sb]) await send(socket, code, { action: 'ready', matchNumber, ready: true });
+    const started = snapshot(await send(sa, code, { action: 'start', matchNumber }));
+    now = started.memory!.startsAt;
+    const displayed = (await server.live.view(code, a.id, false, version)).memory!.players[0];
+    const [first, second, third] = displayed.highlighted!;
+    const miss = Array.from({ length: 9 }, (_, i) => i).find(i => !displayed.highlighted!.includes(i))!;
+    now = displayed.displayUntil;
+    await server.live.tickRoom(code);
+    await wait(20);
+    const observed: LiveSnapshot[] = [];
+    let privateEvents = 0;
+    sb.on('room:state', state => observed.push(state));
+    sb.on('room:memory', () => privateEvents++);
+    const received = new Promise<unknown>(resolve => secondDevice.once('room:memory', resolve));
+    const tap = (tiles: number[]) => ({ action: 'memory-taps' as const, matchNumber, level: 1, attempt: 1, tiles });
+    const [older, newer] = await Promise.all([
+      send(sa, code, tap([first]), 0, 50),
+      send(sa, code, tap([first, miss, second]), 10, 0),
+    ]);
+    expect(older.ok && older.memoryUpdate?.player).toMatchObject({ correct: [first], wrong: [] });
+    expect(newer.ok && newer.memoryUpdate?.player).toMatchObject({ correct: [first, second], wrong: [miss] });
+    expect(older.ok && older.memoryUpdate?.revision).toBeLessThan(newer.ok && newer.memoryUpdate!.revision || 0);
+    expect(await received).toMatchObject({ player: { playerId: a.id, correct: [first] } });
+    expect(newer.ok && newer.state).toBeUndefined();
+    expect(newer.ok && newer.memoryUpdate?.player.highlighted).toBeUndefined();
+    expect(observed).toHaveLength(0);
+    expect(privateEvents).toBe(0);
+    const cleared = snapshot(await send(sa, code, tap([first, miss, second, third])));
+    expect(cleared.memory!.players[0]).toMatchObject({ phase: 'cleared', correct: [first, second, third] });
+    await wait(30);
+    expect(observed.at(-1)?.memory!.players[0]).toMatchObject({ phase: 'cleared', correct: [], wrong: [] });
+  } finally {
+    [sa, sb, secondDevice].forEach(socket => socket.disconnect());
+  }
+});
+
 it('releases Number Memory at the actual server boundary and bounds late delivery and reconnect to the same turn', async () => {
   const [a, b] = await Promise.all([guest(), guest()]);
   const { code, matchNumber } = await server.live.create(a.id, createLiveInput.parse({
@@ -190,7 +239,7 @@ it('switches and replays all formats in one room, rejects stale commands, and ar
   const { code, id: roomId } = state;
   for (const guest of players.slice(1)) await server.live.join(code, guest.id, 6);
   for (const guest of players) state = await server.live.watch(code, guest.id, guest.id);
-  const command = (guest: Guest, input: Exclude<LiveCommand, { action: 'quick-math-submit' | 'object-memory-submit' }>) => server.live.command(code, guest.id, {
+  const command = (guest: Guest, input: Exclude<LiveCommand, { action: 'quick-math-submit' | 'object-memory-submit' | 'progression-ready' }>) => server.live.command(code, guest.id, {
     ...input, matchNumber: state.matchNumber,
   });
   const games = ['counting-boxes', 'visual-memory', 'number-memory', 'reaction-time',

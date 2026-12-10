@@ -218,7 +218,7 @@ import XCTest
     }
     let finalReveal = app.buttons["liveViewResults"]
     if finalReveal.waitForExistence(timeout: 8) {
-      XCTAssertTrue(app.staticTexts["correctAnswer"].exists)
+      XCTAssertTrue(app.descendants(matching: .any)["correctAnswer"].exists)
       reveal(finalReveal, app: app)
       finalReveal.tap()
     } else if localReveal {

@@ -92,6 +92,31 @@ it('averages exactly five durations, uses valid fastest taps, and compares exact
   ).toBeGreaterThan(0);
 });
 
+it('ranks the reported early-tap example and preserves a one-millisecond difference across five attempts', async () => {
+  const game = await start();
+  for (const value of [200, 210, 190, 220, null]) await attempt(game.code, value, ids[0]);
+  for (const value of [250, 240, 260, 250, 240]) await attempt(game.code, value, ids[1]);
+  const final = await service.view(game.code, ids[0]);
+  expect(final.status).toBe('completed');
+  expect(mine(final, ids[0])).toMatchObject({ averageMs: 364, fastestMs: 190 });
+  expect(mine(final, ids[0]).attempts!.at(-1)).toMatchObject({ milliseconds: 1000, outcome: 'early' });
+  expect(mine(final, ids[1])).toMatchObject({ averageMs: 248, fastestMs: 240 });
+  expect(final.standings.map(row => [row.playerId, row.rank])).toEqual([[ids[0], 2], [ids[1], 1]]);
+  expect((await service.reactionHistory(ids[0])).games.find(entry => entry.code === game.code))
+    .toMatchObject({ averageMs: 364, rank: 2 });
+
+  const faster = samples([250, 240, 260, 250, 240]);
+  const slower = samples([250, 240, 260, 251, 240]);
+  expect(reactionStats(slower).averageMs).toBe(248.2);
+  expect(Math.round(reactionStats(slower).averageMs)).toBe(reactionStats(faster).averageMs);
+  expect(compareReaction(faster, slower)).toBeLessThan(0);
+  expect(compareReaction(faster, faster)).toBe(0);
+  const penalties = samples([1000, 1000, 1000, 1000, 1000]).map((sample, i) => ({
+    ...sample, outcome: (['early', 'timeout', 'interrupted', 'invalid', 'deadline'] as const)[i],
+  }));
+  expect(reactionStats(penalties)).toEqual({ averageMs: 1000, totalMs: 5000, fastestMs: null });
+});
+
 it('validates the contract and rejects forged scores, nonfinite durations, wrong counts and cross-field penalties', () => {
   expect(
     createLiveInput.parse({ format: 'reaction-time', mode: 'party', capacity: 8 }).format,

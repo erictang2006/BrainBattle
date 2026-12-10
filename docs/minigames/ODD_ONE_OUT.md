@@ -1,6 +1,6 @@
 # Odd One Out
 
-Current native behavior: November 24, 2026. Solo, Friends (2–8), and Mixed Battle
+Current native behavior includes the experience-v10 formats. Solo, Friends (2–8), and Mixed Battle
 are implemented locally. Hosted use requires the matching API and native build.
 
 ## Play and scoring
@@ -26,13 +26,19 @@ locks the selection immediately and retains its UUID for uncertain retries.
 
 ## Solo and live
 
-Solo starts with three hearts: wrong/time-out costs one heart and retries the
+Saved legacy Solo runs start with three hearts: wrong/time-out costs one heart and retries the
 same difficulty with a new puzzle. Correct advances; zero hearts or level 30 ends
 the run. Grid progression remains 3×3 (1–2), 4×4 (3–5), 5×5 (6–10), 6×6 (11–30).
 The limit starts at 10s and shrinks 0.4s per level to 4s. Existing best/history
 records and internal difficulty are preserved.
 
-Friends has five shared rounds at difficulty levels 1, 4, 7, 10 and 13. Everyone
+New v10 Solo and Friends matches have 5, 10, 15, or 20 rounds. The default is 10.
+Solo remembers its selection and keeps the level after a wrong answer. Fixed
+formats run to their selected count and track separate Solo personal bests.
+Friends uses the same difficulty step of three levels per round, starting at
+level 1. The host can change the count before Start and this resets Ready.
+Same-game replay keeps the selection. Switching away and back resets it to 10.
+Old Friends rooms and Mixed Battle retain five shared rounds. Everyone
 remains eligible regardless of mistakes. All grids, starts and deadlines agree.
 Correctness, points and outlined answers stay hidden until everyone locks or the
 deadline expires. V4 preparation is 1s; review is 2s if everyone is correct, 4s

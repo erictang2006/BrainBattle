@@ -130,3 +130,56 @@ it('restores the original fade-out and recall boundary after an actual database 
     expect(recall.phase).toBe('recall'); expect(recall.highlighted).toBeUndefined(); expect(recall.lives).toBe(3);
   } finally { await database.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+it('keeps the exact settled board private while v10 uses one four-second review and v9 keeps three seconds', () => {
+  for (const delay of [undefined, 4000]) {
+    for (const shared of [false, true]) {
+      const ids = shared ? ['a', 'b'] : ['a'];
+      const state = startMemory(ids, 0, !shared, shared, true, true, true, delay);
+      const p = state.players[0];
+      advanceMemory(state, p.startsAt);
+      const pattern = memoryView(state).players[0].highlighted!;
+      const now = p.displayUntil;
+      advanceMemory(state, now);
+      for (const tile of pattern) tapMemory(state, 'a', tile, now);
+      if (shared) {
+        expect(advanceMemory(state, now)).toBe(false);
+        expect(state.reveal).toBeUndefined();
+        const view = memoryView(state);
+        expect(view.players[0].correct).toEqual(pattern);
+        expect(view.players[0].highlighted).toBeUndefined();
+        expect(view.players[1].highlighted).toBeUndefined();
+        for (const tile of pattern) tapMemory(state, 'b', tile, now);
+        advanceMemory(state, now);
+      }
+      const nextAt = shared ? state.reveal!.nextAt : p.nextAt!;
+      expect(nextAt - now).toBe(delay ?? 3000);
+      advanceMemory(state, nextAt - 1);
+      expect(p.level).toBe(1);
+      advanceMemory(state, nextAt);
+      expect(p.level).toBe(2);
+      expect(p.startsAt).toBe(nextAt);
+      expect(p.correct).toEqual([]);
+    }
+  }
+});
+
+it('does not let a v10 four-second review run past the Mixed stage bound', () => {
+  const state = startMemory(['a', 'b'], 0, false, true, true, true, true, 4000);
+  state.endsAt = state.startsAt + 45_000;
+  let elapsed = state.startsAt;
+  for (let turn = 0; turn < 12 && !state.finished; turn++) {
+    const player = state.players[0];
+    advanceMemory(state, player.startsAt);
+    const pattern = memoryView(state).players[0].highlighted!;
+    elapsed = Math.min(player.displayUntil, state.endsAt);
+    if (advanceMemory(state, elapsed)) break;
+    for (const id of ['a', 'b']) for (const tile of pattern) tapMemory(state, id, tile, elapsed);
+    advanceMemory(state, elapsed);
+    elapsed = state.reveal!.nextAt;
+    expect(elapsed).toBeLessThanOrEqual(state.endsAt);
+    advanceMemory(state, elapsed);
+  }
+  expect(state.finished).toBe(true);
+  expect(elapsed).toBe(state.endsAt);
+});

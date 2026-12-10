@@ -33,6 +33,7 @@ struct OddReveal: Decodable, Sendable {
   let results: [OddResult]
 }
 struct OddGame: Decodable, Sendable {
+  let roundCount: Int?
   let round: Int
   let level: Int
   let startsAt: Double
@@ -57,6 +58,7 @@ struct OddCommand: Codable, Sendable {
 struct OddHistory: Decodable, Sendable {
   let bestScore: Int
   let bestLevel: Int
+  let bestScoresByRounds: [Int: Int]?
   let games: [Game]
   struct Game: Decodable, Identifiable, Sendable {
     var id: String { code }
@@ -67,6 +69,7 @@ struct OddHistory: Decodable, Sendable {
     let score: Int
     let level: Int
     let correct: Int
+    let roundCount: Int?
     let rank: Int
   }
 }

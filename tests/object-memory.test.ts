@@ -85,7 +85,7 @@ it('ranks by the published metrics and awards tied places and sole-survivor prec
 const keySet = (items: Parameters<typeof objectIdentity>[0][]) => new Set(items.map(objectIdentity));
 
 async function fixture(db: Awaited<ReturnType<typeof openDatabase>>, size: number,
-  format: 'object-memory' | 'mixed-battle' = 'object-memory', version: 7 | 8 | 9 = 9) {
+  format: 'object-memory' | 'mixed-battle' = 'object-memory', version: 7 | 8 | 9 | 10 = 9) {
   let now = 1_815_000_000_000;
   const ids = Array.from({ length: size }, () => randomUUID());
   await db.db.insert(profiles).values(ids.map(id => ({ id, name: 'Object Memory tester', createdAt: now })));
@@ -219,7 +219,7 @@ it('recovers from actual database close without renewing answer windows or repla
   }
 });
 
-for (const version of [7, 8, 9] as const) {
+for (const version of [7, 8, 9, 10] as const) {
   it(`keeps the published v${version} Mixed lineup and equal placement weights`, async () => {
     const db = await openDatabase();
     try {
@@ -243,6 +243,7 @@ for (const version of [7, 8, 9] as const) {
           at(start.memorizeAt);
           const study = (await view()).objectMemory!.you!.collection!;
           expect(study).toHaveLength(5);
+          expect(study.every(object => object.artworkVersion === (version === 10 ? 2 : undefined))).toBe(true);
           at(start.recognizeAt);
           const first = (await view()).objectMemory!.you!.turn!;
           await send(ids[0], 1, 1, keySet(study).has(objectIdentity(first.object)));
@@ -253,6 +254,7 @@ for (const version of [7, 8, 9] as const) {
           expect(last.game).toBe('object-memory');
           expect(last.results.map(r => r.points)).toEqual([200, 100, 100]);
         } else {
+          if (name === 'odd-one-out') expect(room.odd?.roundCount ?? room.roundCount).toBe(5);
           for (let guard = 0; room.mixed!.phase === 'playing' && guard < 12; guard++) {
             at(room.serverNow + 120_000);
             room = await view();
@@ -302,7 +304,7 @@ it('keeps a surviving Mixed runner on the complete two-level schedule within the
   }
 });
 
-it('rejects older and unauthorized HTTP/socket requests, settles one selection, and anonymizes active deletion', async () => {
+it.each([9, 10] as const)('gates v%i HTTP/socket requests, settles one selection, and anonymizes active deletion', async (version) => {
   const db = await openDatabase();
   let now = 1_815_000_000_000;
   const server = await createApp({ db: db.db, secret: randomUUID(), origin: 'http://localhost:3000', now: () => now });
@@ -317,14 +319,14 @@ it('rejects older and unauthorized HTTP/socket requests, settles one selection, 
   const header = 'x-brain-live-experience';
   try {
     const [a, b, outsider] = await Promise.all([guest(), guest(), guest()]);
-    const initial = await server.live.create(a.id, { format: 'object-memory', experienceVersion: 9 });
+    const initial = await server.live.create(a.id, { format: 'object-memory', experienceVersion: version });
     const path = `/api/live/rooms/${initial.code}`;
     const request = (method: 'POST' | 'GET', suffix: string, actor: typeof a, version: number, payload?: object) =>
       server.app.inject({ method, url: path + suffix, payload, headers: { ...actor.headers, [header]: String(version) } });
-    expect((await request('POST', '/join', b, 8, { experienceVersion: 8 })).json())
+    expect((await request('POST', '/join', b, version - 1, { experienceVersion: version - 1 })).json())
       .toMatchObject({ code: 'client_update_required' });
-    expect((await request('POST', '/join', b, 9, { experienceVersion: 9 })).statusCode).toBe(200);
-    expect((await request('GET', '', a, 8)).json()).toMatchObject({ code: 'client_update_required' });
+    expect((await request('POST', '/join', b, version, { experienceVersion: version })).statusCode).toBe(200);
+    expect((await request('GET', '', a, version - 1)).json()).toMatchObject({ code: 'client_update_required' });
     const socket = async (user: typeof a, version: number) => {
       const client = io(url, { transports: ['websocket'], forceNew: true, reconnection: false,
         extraHeaders: { ...user.headers, [header]: String(version) } });
@@ -334,7 +336,7 @@ it('rejects older and unauthorized HTTP/socket requests, settles one selection, 
       });
       return client;
     };
-    const [alice, bob, legacy, uninvited] = await Promise.all([socket(a, 9), socket(b, 9), socket(a, 8), socket(outsider, 9)]);
+    const [alice, bob, legacy, uninvited] = await Promise.all([socket(a, version), socket(b, version), socket(a, version - 1), socket(outsider, version)]);
     const watch = (client: typeof alice) => client.timeout(3000).emitWithAck('room:watch', { code: initial.code }) as Promise<LiveAck>;
     expect(await watch(legacy)).toMatchObject({ ok: false, status: 409 });
     expect(await watch(uninvited)).toMatchObject({ ok: false, status: 403 });
@@ -343,22 +345,23 @@ it('rejects older and unauthorized HTTP/socket requests, settles one selection, 
     for (const id of [a.id, b.id]) await server.live.command(initial.code, id, { action: 'ready', matchNumber: 1, ready: true });
     const start = await server.live.command(initial.code, a.id, { action: 'start', matchNumber: 1 });
     now = start.objectMemory!.memorizeAt;
-    const study = (await request('GET', '', a, 9)).json<LiveSnapshot>().objectMemory!.you!.collection!;
+    const study = (await request('GET', '', a, version)).json<LiveSnapshot>().objectMemory!.you!.collection!;
+    expect(study.every(object => object.artworkVersion === (version === 10 ? 2 : undefined))).toBe(true);
     now = start.objectMemory!.recognizeAt;
-    const turn = (await request('GET', '', a, 9)).json<LiveSnapshot>().objectMemory!.you!.turn!;
+    const turn = (await request('GET', '', a, version)).json<LiveSnapshot>().objectMemory!.you!.turn!;
     const command = { action: 'object-memory-submit', matchNumber: 1, level: 1, index: 1,
       seen: keySet(study).has(objectIdentity(turn.object)) };
     const send = (client: typeof alice, payload: object) => client.timeout(3000)
       .emitWithAck('room:command', { code: initial.code, command: payload }) as Promise<LiveAck>;
     expect(await send(uninvited, command)).toMatchObject({ ok: false, status: 403 });
     expect(await send(legacy, command)).toMatchObject({ ok: false, status: 409 });
-    expect((await request('POST', '/command', a, 9, { ...command, lives: 3, score: 90, playerId: b.id })).statusCode).toBe(400);
+    expect((await request('POST', '/command', a, version, { ...command, lives: 3, score: 90, playerId: b.id })).statusCode).toBe(400);
     const [settled, duplicate] = await Promise.all([send(alice, command), send(alice, command)]);
     for (const ack of [settled, duplicate]) {
       expect(ack).toMatchObject({ ok: true, objectMemoryUpdate: { objectMemory: { you: { feedback: { correct: true } } } } });
       expect(JSON.stringify(ack)).not.toContain('collection');
     }
-    const opponent = (await request('GET', '', b, 9)).json<LiveSnapshot>();
+    const opponent = (await request('GET', '', b, version)).json<LiveSnapshot>();
     expect(opponent.objectMemory!.you!.feedback).toBeUndefined();
     expect(opponent.objectMemory!.you!.collection).toBeUndefined();
     expect(opponent.objectMemory!.players[0].correct).toBe(1);
@@ -375,5 +378,23 @@ it('rejects older and unauthorized HTTP/socket requests, settles one selection, 
     for (const client of sockets) client.disconnect();
     await server.app.close();
     await db.close();
+  }
+});
+
+it('keeps legacy objects unversioned and gives every new object a stable, private-puzzle-compatible artwork identity', () => {
+  const seed = 'artwork-version-fixture';
+  for (let level = 1; level <= 10; level++) {
+    const old = objectMemoryLevel(seed, level);
+    const next = objectMemoryLevel(seed, level, false, 2);
+    expect(next).toEqual(objectMemoryLevel(seed, level, false, 2));
+    expect(objectMemoryRules(level, false, 2)).toEqual(objectMemoryRules(level));
+    expect(old.collection.every(item => item.artworkVersion === undefined)).toBe(true);
+    expect(next.collection.every(item => item.artworkVersion === 2)).toBe(true);
+    const seen = new Set(next.collection.map(objectIdentity));
+    for (const question of next.questions) {
+      expect(question.object.artworkVersion).toBe(2);
+      expect(seen.has(objectIdentity(question.object))).toBe(question.seen);
+      expect(objectIdentity(question.object)).not.toBe(objectIdentity({ ...question.object, artworkVersion: undefined }));
+    }
   }
 });

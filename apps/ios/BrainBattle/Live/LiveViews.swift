@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct LiveMenuView: View {
   @Environment(\.battleTheme) private var theme
@@ -126,6 +127,13 @@ struct LiveRoomView: View {
   @Environment(\.dynamicTypeSize) private var typeSize
   @State private var confirmContinue = false
   @State private var confirmLeave = false
+  @State private var confirmBack = false
+  @Environment(\.gameColors) private var gameColors
+  private var paletteMatch: String? {
+    guard let room = model.displayRoom, room.status != "lobby" else { return nil }
+    return "\(room.id).\(room.matchNumber ?? 0)"
+  }
+  private var protectsNavigation: Bool { model.room?.status == "running" && model.retainedResult == nil }
   @State private var completedReveals: Set<Int> = []
   @State private var showFinalResults = false
   @State private var shownMemoryResultDeadline: Double = 0
@@ -153,368 +161,9 @@ struct LiveRoomView: View {
   private var memoryResultReadyAt: Double {
     max(model.memoryPlayer?.feedbackUntil ?? 0, model.memoryFeedbackUntil ?? 0)
   }
-  @ViewBuilder private var roomHeader: some View {
-    if let room = model.room, room.status == "running" {
-      VStack(alignment: .leading, spacing: 6) {
-        if let mixed = room.mixed {
-          Text("Game \(mixed.index) of \(mixed.total) · Mixed Battle").font(.caption.bold())
-          ProgressView(value: Double(mixed.games.count), total: Double(mixed.total)).tint(
-            theme.purple)
-        } else if let round = room.round {
-          Text(
-            room.survival != nil
-              ? "Level \(round.number)" : "Round \(round.number) of \(room.roundCount)"
-          ).font(.caption.bold())
-          if room.survival == nil {
-            ProgressView(
-              value: Double(round.results == nil ? round.number - 1 : round.number),
-              total: Double(room.roundCount)
-            ).tint(theme.purple)
-          }
-        }
-      }.padding(.horizontal, 22).padding(.vertical, 8).background(theme.paper)
-    }
-    if let room = model.room, room.isVisualMemory, room.status == "running",
-      let p = model.memoryPlayer, p.phase != "finished", let clock = model.clock
-    {
-      VisualMemoryStatusHeader(player: p, clock: clock, endsAt: room.memory?.endsAt)
-    }
-  }
-
-  @ViewBuilder private var roomFooter: some View {
-    if resultActionsVisible, let room = model.displayRoom {
-      if !room.isVisualMemory || shownMemoryResultDeadline >= memoryResultReadyAt
-        || (model.clock?.milliseconds() ?? room.serverNow) >= memoryResultReadyAt
-      {
-        resultActions(room)
-      }
-    } else if let room = model.displayRoom, room.status == "lobby" {
-      lobbyActions(room)
-    } else if let room = model.room, let round = room.round, round.results == nil,
-      room.survival?.players.first(where: { $0.playerId == model.playerID })?.eliminated
-        != true,
-      let clock = model.clock
-    {
-      TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-        if round.phase(at: clock.milliseconds()) == "answer"
-          && !round.submitted.contains(model.playerID)
-        {
-          VStack(spacing: 10) {
-            Picker("Answer method", selection: $inputMethod) {
-              Text("Quick Count").tag("Quick Count")
-              Text("Type Answer").tag("Type Answer")
-            }.pickerStyle(.segmented).accessibilityIdentifier("liveInputMethod")
-            Button(model.answerAwaitingConfirmation ? "Saving answer…" : "Done") {
-            Task { _ = await model.command(action: "submit") }
-          }
-          .buttonStyle(BattleButtonStyle()).disabled(
-            !model.connected || model.busy || model.answerAwaitingConfirmation
-          )
-          .accessibilityIdentifier("liveSubmit")
-          }.padding(.horizontal,22).padding(.vertical,10).background(theme.paper)
-        }
-      }.fixedSize(horizontal: false, vertical: true)
-    } else if let room=model.room,room.status != "completed",room.survival?.manualProgression == true,
-      let round=room.round,round.results != nil,completedReveals.contains(round.number) {
-      countingReadiness(room).padding(.horizontal,22).padding(.vertical,12).background(theme.paper)
-    }
-  }
-
-  @ToolbarContentBuilder private var roomToolbar: some ToolbarContent {
-    if model.displayRoom?.status == "lobby", model.accessIssue == nil {
-      ToolbarItem(placement: .topBarTrailing) {
-        Button("Leave", role: .destructive) { confirmLeave = true }
-          .disabled(model.busy)
-          .accessibilityLabel("Leave Room")
-          .accessibilityIdentifier("leaveLiveRoom")
-      }
-    }
-  }
-
-  private var roomTitle: String {
-    switch model.displayRoom?.status {
-    case "lobby": return "Your Room"
-    case "completed": return "Match Results"
-    default:
-      return BattleGame(rawValue: model.room?.activeFormat ?? "counting-boxes")?.title
-        ?? "Counting Boxes"
-    }
-  }
-
   var body: some View {
     ScrollViewReader { scroll in
-      roomPresentation(scroll: scroll)
-    }
-    .navigationTitle(roomTitle)
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar { roomToolbar }
-  }
-
-  private var roomScroll: some View {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 20) {
-          if !model.connected, model.room != nil, model.accessIssue == nil {
-            Label("Reconnecting… Your progress is saved.", systemImage: "wifi.exclamationmark")
-              .font(.footnote).foregroundStyle(theme.muted)
-          }
-          if let room = model.displayRoom {
-            if room.status == "lobby" {
-              lobby(room)
-            } else if room.mixed != nil, room.status == "completed" {
-              results(room)
-            } else if let mixed = room.mixed, mixed.phase != "playing" {
-              mixedTransition(room, mixed: mixed)
-            } else if room.mixed != nil && mixedPlayerFinished {
-              VStack(spacing: 14) {
-                Image(systemName: "checkmark.circle.fill").font(.largeTitle).foregroundStyle(
-                  theme.purple)
-                Text("You’re done!").font(.title2.bold())
-                Text("Your friends are finishing. The next game starts together.").font(
-                  .subheadline
-                ).foregroundStyle(theme.muted)
-                if let end = room.memory?.endsAt ?? room.numberMemory?.endsAt
-                  ?? room.reaction?.endsAt, let clock = model.clock
-                {
-                  TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    Text(
-                      "Up to \(max(0, Int(ceil((end - clock.milliseconds()) / 1000))))s remaining"
-                    )
-                    .font(.caption).monospacedDigit().foregroundStyle(theme.muted)
-                  }
-                }
-                participants(room)
-              }
-            } else if room.isObjectMemory, let objects = room.objectMemory {
-              ObjectMemoryRoomContent(model: model, room: room, game: objects, active: scenePhase == .active)
-            } else if room.isQuickMath, let quickMath = room.quickMath {
-              QuickMathRoomContent(model: model, room: room, game: quickMath, active: scenePhase == .active)
-            } else if room.isOddOneOut, room.odd != nil {
-              OddOneOutRoomContent(model: model, room: room, active: scenePhase == .active)
-            } else if room.isReactionTime, room.reaction != nil {
-              ReactionTimeRoomContent(model: model, room: room, active: scenePhase == .active)
-            } else if room.isNumberMemory, room.numberMemory != nil {
-              NumberMemoryRoomContent(model: model, room: room, active: scenePhase == .active)
-            } else if room.isVisualMemory, room.memory != nil {
-              VisualMemoryRoomContent(model: model, room: room, active: scenePhase == .active)
-            } else if let round = room.round {
-              if room.status == "completed", round.reveal == nil || showFinalResults {
-                results(room)
-              } else if round.results != nil {
-                VStack(alignment: .leading, spacing: 16) {
-                  Text(
-                    room.survival != nil
-                      ? "Level \(round.number) complete" : "Round \(round.number) complete"
-                  ).font(
-                    .system(.title, design: .rounded, weight: .bold))
-                  if let reveal = round.reveal {
-                    let revealNow = model.clock?.milliseconds() ?? room.serverNow
-                    CubeAnswerRevealView(
-                      reveal: AnswerReveal(
-                        puzzle: reveal.puzzle, correctAnswer: reveal.correctAnswer,
-                        submittedAnswer: round.results?.first { $0.playerId == model.playerID }?
-                          .submittedAnswer),
-                      animationDurationLimit: room.survival?.revealDurationMs.map {
-                        room.survival?.manualProgression == true ? $0/1000 : min($0/1000,max(0,((room.survival?.reviewUntil ?? revealNow)-revealNow-(room.mode == "solo" ? 2000 : 5000))/1000))
-                      } ?? min(3,max(0,((room.nextAt ?? (revealNow+3100))-revealNow)/1000-0.1)),
-                      allowsSkipping: room.survival?.manualProgression != true,
-                      missingAnswerText: "No submitted answer is available for this round."
-                    ) { completedReveals.insert(round.number) }
-                    .id(round.number)
-                  }
-                  if round.reveal == nil || completedReveals.contains(round.number) {
-                    if let mine = round.results?.first(where: { $0.playerId == model.playerID }) {
-                      Text(
-                        mine.correct
-                          ? "Spot on!" : mine.timedOut ? "Time’s up." : "A tricky little stack."
-                      )
-                      .font(.title2.bold())
-                      Text(
-                        room.survival != nil
-                          ? (mine.correct ? "Level completed" : "Eliminated")
-                          : "+\(mine.score) points"
-                      ).font(.headline)
-                    }
-                    ForEach(round.results ?? []) { result in
-                      HStack {
-                        PlayerAvatar(name: room.players.first { $0.id == result.playerId }?.name ?? "Player",
-                          avatarId: room.players.first { $0.id == result.playerId }?.avatarId, size: 32)
-                        VStack(alignment: .leading, spacing: 3) {
-                          Text(room.players.first { $0.id == result.playerId }?.name ?? "Player").font(.headline)
-                          if let progress = room.survival?.players.first(where: { $0.playerId == result.playerId }) {
-                            Text("\(progress.completedLevel) levels completed").font(.caption).foregroundStyle(theme.muted)
-                          }
-                        }
-                        Spacer()
-                        Text(
-                          room.survival != nil
-                            ? "\(result.submittedAnswer.map(String.init) ?? "—") · \(result.correct ? "Advances" : "Eliminated")"
-                            : "\(result.score)"
-                        ).bold()
-                        if room.mode == "party" && room.survival == nil {
-                          Text("+\(result.points ?? 0) pts").font(.caption.bold())
-                        }
-                        if round.winners?.contains(result.playerId) == true {
-                          Image(systemName: room.survival != nil ? "checkmark.circle.fill" : "crown.fill")
-                        }
-                      }
-                    }
-                    if room.status != "completed" {
-                      if room.survival?.manualProgression == true {
-                        Text("Review the count, then continue when you’re ready.").font(.caption).foregroundStyle(theme.muted)
-                      } else if let nextAt=room.nextAt,let clock=model.clock {
-                        SharedReviewCountdown(nextAt:nextAt,clock:clock)
-                      } else {Text("Next level shortly…").font(.caption).foregroundStyle(theme.muted)}
-                    } else {
-                      TimelineView(.periodic(from: .now, by: 0.2)) { _ in
-                        Button("View results") { showFinalResults = true }
-                          .buttonStyle(BattleButtonStyle())
-                          .disabled((model.clock?.milliseconds() ?? room.serverNow) < (room.survival?.reviewUntil ?? 0))
-                          .accessibilityIdentifier("liveViewResults")
-                      }
-                    }
-                  }
-                }.padding(22).background(theme.mint, in: RoundedRectangle(cornerRadius: 24))
-                if room.survival == nil { standings(room) }
-              } else {
-                game(room, round: round)
-              }
-            } else {
-              Text("This room has closed.").font(.title2)
-            }
-            if room.canContinueWithoutOffline == true {
-              Button("Continue without offline players") { confirmContinue = true }
-                .buttonStyle(BattleButtonStyle(secondary: true)).disabled(
-                  !model.connected || model.busy
-                )
-                .accessibilityIdentifier("liveContinueWithoutOffline")
-            }
-            if room.mixed == nil && room.mode != "solo" && room.status == "running"
-              && room.activeFormat == "counting-boxes" && room.round?.results == nil
-            {
-              participants(room)
-            }
-          } else {
-            if model.error == nil {
-              ProgressView("Restoring your room…").frame(maxWidth: .infinity, minHeight: 200)
-            }
-          }
-          if let issue = model.accessIssue {
-            Button("Back to Home") {
-              if [403, 404, 409, 410].contains(issue.status) && issue.code != "guest_restricted" {
-                app.forgetLastOpenRoom(code: model.code)
-              }
-              if UserDefaults.standard.string(forKey: app.savedFriendsRoomKey) == model.code {
-                UserDefaults.standard.removeObject(forKey: app.savedFriendsRoomKey)
-                app.resumableRoom = nil
-              }
-              if issue.code != nil { app.showSessionError(issue) }
-              app.selectedTab = .home
-              app.path = []
-            }.buttonStyle(BattleButtonStyle(secondary: true))
-          }
-          if let error = model.error {
-            ErrorNotice(message: error)
-            if !model.connected && model.accessIssue == nil {
-              Button("Retry Connection") { connectionAttempt += 1 }
-                .buttonStyle(BattleButtonStyle()).accessibilityIdentifier("liveRetryConnection")
-            } else if model.answerAwaitingConfirmation {
-              Button("Retry Saving Answer") { Task { _ = await model.command(action: "submit") } }
-                .buttonStyle(BattleButtonStyle()).disabled(model.busy)
-            }
-          }
-          if !resultActionsVisible, model.accessIssue == nil {
-            if model.room == nil || model.room?.status == "closed" {
-              Button("Back to Home") {
-                if model.room?.status == "closed" { returnHome() }
-                else {
-                  app.selectedTab = .home
-                  app.path = []
-                }
-              }.buttonStyle(BattleButtonStyle(secondary: true))
-                .accessibilityIdentifier("exitRoomRecovery")
-            } else if model.displayRoom?.status != "lobby" {
-              Button(model.room?.mode == "solo" ? "End Solo Game" : "Leave Room") {
-                confirmLeave = true
-              }
-              .buttonStyle(BattleButtonStyle(secondary: true)).disabled(model.busy)
-              .accessibilityIdentifier("leaveLiveRoom")
-            }
-          }
-        }.padding(22).frame(maxWidth: 560).id("roomTop")
-      }.frame(maxWidth: .infinity).background(theme.paper)
-        .safeAreaInset(edge: .top, spacing: 0) { roomHeader }
-        .safeAreaInset(edge: .bottom, spacing: 0) { roomFooter }
-  }
-
-  private func roomPresentation(scroll: ScrollViewProxy) -> some View {
-    let connectedRoom = roomScroll
-        .task(id: "\(scenePhase)-\(connectionAttempt)") {
-          if scenePhase == .active { await model.run() } else { model.stop() }
-        }
-        .task(id: "\(model.room?.survival?.reviewUntil ?? 0):\(completedReveals.contains(model.room?.round?.number ?? 0))") {
-          guard let room = model.room, room.status == "completed",
-            room.isUnified || (room.mode == "solo" && (room.experienceVersion ?? 0) >= 4),
-            let review = room.survival?.reviewUntil else { return }
-          if room.survival?.manualProgression == true && !completedReveals.contains(room.round?.number ?? 0) {return}
-          let remaining = max(0, review - (model.clock?.milliseconds() ?? room.serverNow))
-          try? await Task.sleep(for: .milliseconds(remaining))
-          guard !Task.isCancelled else { return }
-          showFinalResults = true
-        }
-        .sheet(isPresented:$showGamePicker) {
-          NavigationStack {
-            ScrollView {
-              VStack(spacing: 12) {
-                GameSelectionGrid(
-                  games: BattleGame.allCases.filter { $0.available(in: model.room?.experienceVersion) },
-                  selected: BattleGame(rawValue: model.room?.format ?? "counting-boxes"),
-                  identifierPrefix: "roomGame"
-                ) { game in
-                  Task {
-                    let action = model.room?.status == "completed" ? "rematch" : "select-game"
-                    if await model.command(action: action, format: game.rawValue) { showGamePicker = false }
-                  }
-                }.disabled(model.busy || !model.connected || !canChooseRoomGame)
-                if let error = model.error { ErrorNotice(message: error) }
-              }
-              .padding(theme.pageInset).frame(maxWidth: theme.contentWidth)
-            }.background(theme.paper).navigationTitle("Choose a Game").navigationBarTitleDisplayMode(.inline)
-              .modifier(BattleNavigationStyle())
-              .toolbar { ToolbarItem(placement:.cancellationAction) {Button("Cancel"){showGamePicker=false}} }
-          }.presentationDetents([.large])
-        }
-        .onChange(of:model.room?.revision) { _,_ in
-          if let room=model.room,room.mode != "solo" {app.rememberRoom(room)}
-          if !canChooseRoomGame {showGamePicker=false}
-        }
-        .onDisappear { model.stop() }
-    return connectedRoom
-        .confirmationDialog(
-          "Leave this room?", isPresented: $confirmLeave, titleVisibility: .visible
-        ) {
-          Button("Leave Room", role: .destructive) {
-            Task {
-              if await model.leave() { returnHome() }
-            }
-          }
-        } message: {
-          Text(
-            model.room?.status == "completed" ? "Your completed scores stay saved."
-              : model.room?.isReactionTime == true
-              ? "Leaving ends your game. An interrupted attempt counts as 1,000 ms."
-              : "Leaving ends your run. Your completed scores stay saved. To resume later, use the back button instead."
-          )
-        }
-        .confirmationDialog(
-          "Continue without offline players?", isPresented: $confirmContinue,
-          titleVisibility: .visible
-        ) {
-          Button("Continue Match", role: .destructive) {
-            Task { _ = await model.command(action: "continue") }
-          }
-        } message: {
-          Text("Players who are still offline will forfeit. Their earlier scores stay saved.")
-        }
+      roomDialogs
         .onChange(of: model.room?.mixed?.phase) { _, phase in
           if phase == "prepare" || phase == "intermission" {
             scroll.scrollTo("roomTop", anchor: .top)
@@ -563,7 +212,340 @@ struct LiveRoomView: View {
           shownMemoryResultDeadline = deadline
           scroll.scrollTo("roomTop", anchor: .top)
         }
+    }
   }
+
+  private var roomTitle: String {
+    switch model.displayRoom?.status {
+    case "lobby": return "Your Room"
+    case "completed": return "Match Results"
+    default:
+      return BattleGame(rawValue: model.room?.activeFormat ?? "counting-boxes")?.title
+        ?? "Counting Boxes"
+    }
+  }
+
+  private var roomNavigation: some View {
+    viewport
+      .environment(\.photoAvatarContext, model.displayRoom.map { PhotoAvatarContext(kind: "room", id: $0.id) })
+      .environment(\.gameColors, GameColors.resolved(match: paletteMatch, fallback: gameColors))
+      .onChange(of: paletteMatch, initial: true) { _, match in
+        if let match { GameColors.keep(match: match, colors: gameColors) }
+      }
+      .navigationTitle(roomTitle)
+      .navigationBarTitleDisplayMode(.inline)
+      .navigationBarBackButtonHidden(protectsNavigation)
+      .background(LiveBackGestureGuard(isPlaying: protectsNavigation).frame(width: 0, height: 0))
+      .toolbar { roomToolbar }
+  }
+
+  @ToolbarContentBuilder private var roomToolbar: some ToolbarContent {
+    if protectsNavigation {
+      ToolbarItem(placement: .topBarLeading) {
+        Button { confirmBack = true } label: {
+          Label("Back", systemImage: "chevron.left")
+        }.accessibilityIdentifier("activeMatchBack")
+      }
+    }
+    if model.displayRoom?.status == "lobby", model.accessIssue == nil {
+      ToolbarItem(placement: .topBarTrailing) {
+        Button("Leave", role: .destructive) { confirmLeave = true }
+          .disabled(model.busy)
+          .accessibilityLabel("Leave Room")
+          .accessibilityIdentifier("leaveLiveRoom")
+      }
+    }
+  }
+
+  private var connectedRoom: some View {
+    roomNavigation
+      .task(id: "\(scenePhase)-\(connectionAttempt)") {
+        if scenePhase == .active { await model.run() } else { model.stop() }
+      }
+      .task(id: "\(model.room?.survival?.reviewUntil ?? 0):\(completedReveals.contains(model.room?.round?.number ?? 0))") {
+        guard let room = model.room, room.status == "completed",
+          room.isUnified || (room.mode == "solo" && (room.experienceVersion ?? 0) >= 4),
+          let review = room.survival?.reviewUntil else { return }
+        if room.survival?.manualProgression == true && !completedReveals.contains(room.round?.number ?? 0) {return}
+        let remaining = max(0, review - (model.clock?.milliseconds() ?? room.serverNow))
+        try? await Task.sleep(for: .milliseconds(remaining))
+        guard !Task.isCancelled else { return }
+        showFinalResults = true
+      }
+      .sheet(isPresented:$showGamePicker) {
+        NavigationStack {
+          ScrollView {
+            VStack(spacing: 12) {
+              GameSelectionGrid(
+                games: BattleGame.allCases.filter { $0.available(in: model.room?.experienceVersion) },
+                selected: BattleGame(rawValue: model.room?.format ?? "counting-boxes"),
+                identifierPrefix: "roomGame"
+              ) { game in
+                Task {
+                  let action = model.room?.status == "completed" ? "rematch" : "select-game"
+                  if await model.command(action: action, format: game.rawValue) { showGamePicker = false }
+                }
+              }.disabled(model.busy || !model.connected || !canChooseRoomGame)
+              if let error = model.error { ErrorNotice(message: error) }
+            }
+            .padding(theme.pageInset).frame(maxWidth: theme.contentWidth)
+          }.background(theme.paper).navigationTitle("Choose a Game").navigationBarTitleDisplayMode(.inline)
+            .modifier(BattleNavigationStyle())
+            .toolbar { ToolbarItem(placement:.cancellationAction) {Button("Cancel"){showGamePicker=false}} }
+        }.presentationDetents([.large])
+      }
+      .onChange(of:model.room?.revision) { _,_ in
+        if let room=model.room,room.mode != "solo" {app.rememberRoom(room)}
+        if !canChooseRoomGame {showGamePicker=false}
+      }
+      .onDisappear { model.stop() }
+      .onChange(of: protectsNavigation) { _, isPlaying in
+        if !isPlaying { confirmBack = false; confirmLeave = false }
+      }
+  }
+
+  private var roomDialogs: some View {
+    connectedRoom
+      .confirmationDialog("Return to Home?", isPresented: $confirmBack, titleVisibility: .visible) {
+        Button("Keep Playing", role: .cancel) {}
+        Button("Return Home") {
+          if let room = model.room, room.mode != "solo" { app.rememberRoom(room) }
+          app.selectedTab = .home
+          app.path = []
+        }
+      } message: {
+        Text(model.room?.mode == "solo"
+          ? "You can resume from Home. Any active timers will keep running."
+          : "Your game will continue while you’re away.")
+      }
+      .confirmationDialog(
+        protectsNavigation ? (model.room?.mode == "solo" ? "End this Solo game?" : "Leave this match?") : "Leave this room?",
+        isPresented: $confirmLeave, titleVisibility: .visible
+      ) {
+        Button(protectsNavigation && model.room?.mode == "solo" ? "End Solo Game" : "Leave Room", role: .destructive) {
+          guard !model.busy else { return }
+          Task {
+            if await model.leave() { returnHome() }
+          }
+        }
+        Button(protectsNavigation ? "Keep Playing" : "Cancel", role: .cancel) {}
+      } message: {
+        Text(protectsNavigation ? (model.room?.mode == "solo"
+          ? "Ending the game closes this attempt." : "Leaving will end your participation in this match.")
+          : model.room?.status == "completed" ? "Your completed scores stay saved." : "You’ll leave the room.")
+      }
+      .confirmationDialog(
+        "Continue without offline players?", isPresented: $confirmContinue,
+        titleVisibility: .visible
+      ) {
+        Button("Continue Match", role: .destructive) {
+          Task { _ = await model.command(action: "continue") }
+        }
+      } message: {
+        Text("Players who are still offline will forfeit. Their earlier scores stay saved.")
+      }
+  }
+
+  private var viewport: some View {
+    ScrollView {
+      roomContent
+    }.frame(maxWidth: .infinity).background(theme.paper)
+      .safeAreaInset(edge: .top, spacing: 0) { roomHeader }
+      .safeAreaInset(edge: .bottom, spacing: 0) { roomFooter }
+  }
+
+  @ViewBuilder private var roomHeader: some View {
+    if let room = model.room, room.status == "running" {
+      VStack(alignment: .leading, spacing: 6) {
+        if let mixed = room.mixed {
+          Text("Game \(mixed.index) of \(mixed.total) · Mixed Battle").font(.caption.bold())
+          ProgressView(value: Double(mixed.games.count), total: Double(mixed.total)).tint(
+            theme.purple)
+        } else if let round = room.round {
+          Text(
+            room.survival != nil
+              ? "Level \(round.number)" : "Round \(round.number) of \(room.roundCount)"
+          ).font(.caption.bold())
+          if room.survival == nil {
+            ProgressView(
+              value: Double(round.results == nil ? round.number - 1 : round.number),
+              total: Double(room.roundCount)
+            ).tint(theme.purple)
+          }
+        }
+      }.padding(.horizontal, 22).padding(.vertical, 8).background(theme.paper)
+    }
+    if let room = model.room, room.isVisualMemory, room.status == "running",
+      let p = model.memoryPlayer, let clock = model.clock
+    {
+      VisualMemoryStatusHeader(player: p, clock: clock, endsAt: room.memory?.endsAt)
+    }
+  }
+
+  @ViewBuilder private var roomFooter: some View {
+    if resultActionsVisible, let room = model.displayRoom {
+      if !room.isVisualMemory || shownMemoryResultDeadline >= memoryResultReadyAt
+        || (model.clock?.milliseconds() ?? room.serverNow) >= memoryResultReadyAt
+      {
+        resultActions(room)
+      }
+    } else if let room = model.displayRoom, room.status == "lobby" {
+      lobbyActions(room)
+    } else if let room = model.room, let round = room.round, round.results == nil,
+      room.survival?.players.first(where: { $0.playerId == model.playerID })?.eliminated
+        != true,
+      let clock = model.clock
+    {
+      TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+        if round.phase(at: clock.milliseconds()) == "answer"
+          && !round.submitted.contains(model.playerID)
+        {
+          VStack(spacing: 10) {
+            Picker("Answer method", selection: $inputMethod) {
+              Text("Quick Count").tag("Quick Count")
+              Text("Type Answer").tag("Type Answer")
+            }.pickerStyle(.segmented).accessibilityIdentifier("liveInputMethod")
+            Button(model.answerAwaitingConfirmation ? "Saving answer…" : "Done") {
+            Task { _ = await model.command(action: "submit") }
+          }
+          .buttonStyle(BattleButtonStyle()).disabled(
+            !model.connected || model.busy || model.answerAwaitingConfirmation
+          )
+          .accessibilityIdentifier("liveSubmit")
+          }.padding(.horizontal,22).padding(.vertical,10).background(theme.paper)
+        }
+      }.fixedSize(horizontal: false, vertical: true)
+    } else if let room = model.room, room.status == "running", let gate = room.progressionGate {
+      progressionReadiness(room, gate: gate)
+        .padding(.horizontal, 22).padding(.vertical, 12).background(theme.paper)
+    } else if let room=model.room,room.status != "completed",room.survival?.manualProgression == true,
+      let round=room.round,round.results != nil,completedReveals.contains(round.number) {
+      countingReadiness(room).padding(.horizontal,22).padding(.vertical,12).background(theme.paper)
+    }
+  }
+
+  private var roomContent: some View {
+    VStack(alignment: .leading, spacing: 20) {
+      if !model.connected, model.room != nil, model.accessIssue == nil {
+        Label("Reconnecting… Your progress is saved.", systemImage: "wifi.exclamationmark")
+          .font(.footnote).foregroundStyle(theme.muted)
+      }
+      if let room = model.displayRoom {
+        if room.status == "lobby" {
+          lobby(room)
+        } else if room.mixed != nil, room.status == "completed" {
+          results(room)
+        } else if let mixed = room.mixed, mixed.phase != "playing" {
+          mixedTransition(room, mixed: mixed)
+        } else if room.mixed != nil && mixedPlayerFinished {
+          VStack(spacing: 14) {
+            Image(systemName: "checkmark.circle.fill").font(.largeTitle).foregroundStyle(
+              theme.purple)
+            Text("You’re done!").font(.title2.bold())
+            Text("Your friends are finishing. The next game starts together.").font(
+              .subheadline
+            ).foregroundStyle(theme.muted)
+            if let end = room.memory?.endsAt ?? room.numberMemory?.endsAt
+              ?? room.reaction?.endsAt, let clock = model.clock
+            {
+              TimelineView(.periodic(from: .now, by: 1)) { _ in
+                Text(
+                  "Up to \(max(0, Int(ceil((end - clock.milliseconds()) / 1000))))s remaining"
+                )
+                .font(.caption).monospacedDigit().foregroundStyle(theme.muted)
+              }
+            }
+            participants(room)
+          }
+        } else if room.isObjectMemory, let objects = room.objectMemory {
+          ObjectMemoryRoomContent(model: model, room: room, game: objects, active: scenePhase == .active)
+        } else if room.isQuickMath, let quickMath = room.quickMath {
+          QuickMathRoomContent(model: model, room: room, game: quickMath, active: scenePhase == .active)
+        } else if room.isOddOneOut, room.odd != nil {
+          OddOneOutRoomContent(model: model, room: room, active: scenePhase == .active)
+        } else if room.isReactionTime, room.reaction != nil {
+          ReactionTimeRoomContent(model: model, room: room, active: scenePhase == .active)
+        } else if room.isNumberMemory, room.numberMemory != nil {
+          NumberMemoryRoomContent(model: model, room: room, active: scenePhase == .active,
+            safetyAction: { AnyView(safetyAction($0, room: room)) })
+        } else if room.isVisualMemory, room.memory != nil {
+          VisualMemoryRoomContent(model: model, room: room, active: scenePhase == .active)
+        } else if let round = room.round {
+          if room.status == "completed", round.reveal == nil || showFinalResults {
+            results(room)
+          } else if round.results != nil {
+            countingRoundResult(room, round: round)
+          } else {
+            game(room, round: round)
+          }
+        } else {
+          Text("This room has closed.").font(.title2)
+        }
+        if room.canContinueWithoutOffline == true {
+          Button("Continue without offline players") { confirmContinue = true }
+            .buttonStyle(BattleButtonStyle(secondary: true)).disabled(
+              !model.connected || model.busy
+            )
+            .accessibilityIdentifier("liveContinueWithoutOffline")
+        }
+        if room.mixed == nil && room.mode != "solo" && room.status == "running"
+          && room.activeFormat == "counting-boxes" && room.round?.results == nil
+        {
+          participants(room)
+        } else if room.mode != "solo", room.status == "running" || room.status == "completed",
+          !room.isNumberMemory || room.status == "completed" || room.numberMemory?.reveal != nil {
+          roomSafety(room)
+        }
+      } else {
+        if model.error == nil {
+          ProgressView("Restoring your room…").frame(maxWidth: .infinity, minHeight: 200)
+        }
+      }
+      if let issue = model.accessIssue {
+        Button("Back to Home") {
+          if [403, 404, 409, 410].contains(issue.status) && issue.code != "guest_restricted" {
+            app.forgetLastOpenRoom(code: model.code)
+          }
+          if UserDefaults.standard.string(forKey: app.savedFriendsRoomKey) == model.code {
+            UserDefaults.standard.removeObject(forKey: app.savedFriendsRoomKey)
+            app.resumableRoom = nil
+          }
+          if issue.code != nil { app.showSessionError(issue) }
+          app.selectedTab = .home
+          app.path = []
+        }.buttonStyle(BattleButtonStyle(secondary: true))
+      }
+      if let error = model.error {
+        ErrorNotice(message: error)
+        if !model.connected && model.accessIssue == nil {
+          Button("Retry Connection") { connectionAttempt += 1 }
+            .buttonStyle(BattleButtonStyle()).accessibilityIdentifier("liveRetryConnection")
+        } else if model.answerAwaitingConfirmation {
+          Button("Retry Saving Answer") { Task { _ = await model.command(action: "submit") } }
+            .buttonStyle(BattleButtonStyle()).disabled(model.busy)
+        }
+      }
+      if !resultActionsVisible, model.accessIssue == nil {
+        if model.room == nil || model.room?.status == "closed" {
+          Button("Back to Home") {
+            if model.room?.status == "closed" { returnHome() }
+            else {
+              app.selectedTab = .home
+              app.path = []
+            }
+          }.buttonStyle(BattleButtonStyle(secondary: true))
+            .accessibilityIdentifier("exitRoomRecovery")
+        } else if model.displayRoom?.status != "lobby" {
+          Button(model.room?.mode == "solo" ? "End Solo Game" : "Leave Room") {
+            confirmLeave = true
+          }
+          .buttonStyle(BattleButtonStyle(secondary: true)).disabled(model.busy)
+          .accessibilityIdentifier("leaveLiveRoom")
+        }
+      }
+    }.padding(22).frame(maxWidth: 560).id("roomTop")
+  }
+
   private var mixedPlayerFinished: Bool {
     (model.memoryPlayer?.phase == "finished" && model.room?.memory?.reveal == nil && model.room?.memory?.shared != true) || (model.numberPlayer?.phase == "finished" && model.room?.numberMemory?.reveal == nil)
       || model.reactionPlayer?.phase == "finished"
@@ -595,8 +577,114 @@ struct LiveRoomView: View {
       }
       standings(room)
     }.padding(22).background(
-      theme.lavender.opacity(0.4), in: RoundedRectangle(cornerRadius: 24))
+      theme.surface, in: RoundedRectangle(cornerRadius: 24))
   }
+  @ViewBuilder private func countingRoundResult(_ room: LiveSnapshot, round: LiveRound) -> some View {
+    VStack(alignment: .leading, spacing: 16) {
+      let mine = round.results?.first { $0.playerId == model.playerID }
+      Text(room.survival == nil ? "Round \(round.number) complete"
+        : mine?.correct == true ? "Level \(round.number) complete"
+        : "Level \(round.number) results")
+        .font(.title2.weight(.semibold))
+      if let reveal = round.reveal {
+        let revealNow = model.clock?.milliseconds() ?? room.serverNow
+        CubeAnswerRevealView(
+          reveal: AnswerReveal(
+            puzzle: reveal.puzzle, correctAnswer: reveal.correctAnswer,
+            submittedAnswer: round.results?.first { $0.playerId == model.playerID }?
+              .submittedAnswer),
+          animationDurationLimit: room.survival?.revealDurationMs.map {
+            (room.survival?.manualProgression == true || room.progressionMode == "automatic") ? $0/1000 : min($0/1000,max(0,((room.survival?.reviewUntil ?? revealNow)-revealNow-(room.mode == "solo" ? 2000 : 5000))/1000))
+          } ?? min(3,max(0,((room.nextAt ?? (revealNow+3100))-revealNow)/1000-0.1)),
+          allowsSkipping: room.survival?.manualProgression != true
+        ) { completedReveals.insert(round.number) }
+        .id(round.number)
+      }
+      if round.reveal == nil || completedReveals.contains(round.number) {
+        if room.survival == nil, let mine {
+          Text("+\(mine.score) points").font(.subheadline)
+        }
+        ForEach(room.mode == "solo" ? [] : (round.results ?? []).filter { $0.playerId != model.playerID }) { result in
+          HStack {
+            PlayerAvatar(name: room.players.first { $0.id == result.playerId }?.name ?? "Player",
+              avatarId: room.players.first { $0.id == result.playerId }?.avatarId, size: 32, photoOwner: result.playerId)
+            VStack(alignment: .leading, spacing: 3) {
+              Text(room.players.first { $0.id == result.playerId }?.name ?? "Player").font(.headline)
+              if let progress = room.survival?.players.first(where: { $0.playerId == result.playerId }) {
+                Text("\(progress.completedLevel) levels completed").font(.caption).foregroundStyle(theme.muted)
+              }
+            }
+            Spacer()
+            Text(
+              room.survival != nil
+                ? "\(result.submittedAnswer.map(String.init) ?? "—") · \(result.forfeited ? "Forfeited" : result.correct ? "Advances" : "Eliminated")"
+                : "\(result.score)"
+            ).bold()
+            if room.mode == "party" && room.survival == nil {
+              Text("+\(result.points ?? 0) pts").font(.caption.bold())
+            }
+            if round.winners?.contains(result.playerId) == true {
+              Image(systemName: room.survival != nil ? "checkmark.circle.fill" : "crown.fill")
+            }
+          }
+        }
+        if room.status != "completed" {
+          if room.survival?.manualProgression != true, let nextAt=room.nextAt,let clock=model.clock {
+            SharedReviewCountdown(nextAt:nextAt,clock:clock)
+          }
+        } else {
+          TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+            Button("View results") { showFinalResults = true }
+              .buttonStyle(BattleButtonStyle())
+              .disabled((model.clock?.milliseconds() ?? room.serverNow) < (room.survival?.reviewUntil ?? 0))
+              .accessibilityIdentifier("liveViewResults")
+          }
+        }
+      }
+    }
+    if room.survival == nil { standings(room) }
+  }
+
+  private func progressionReadiness(_ room: LiveSnapshot, gate: LiveProgressionGate) -> some View {
+    let next = room.isOddOneOut ? "round" : room.isReactionTime ? "attempt" : "level"
+    let eligible = room.players.filter { gate.eligible.contains($0.id) }
+    let ready = gate.ready.contains(model.playerID)
+    return VStack(alignment: .leading, spacing: 8) {
+      if let end = gate.countdownAt, let clock = model.clock {
+        SharedReviewCountdown(nextAt: end, clock: clock, destination: "Next " + next)
+      } else {
+        Text("\(gate.ready.count) of \(eligible.count) ready").font(.headline)
+          .accessibilityIdentifier("progressionReadyCount")
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+          let now = model.clock?.milliseconds() ?? room.serverNow
+          let gameEnd = room.memory?.endsAt ?? room.numberMemory?.endsAt ?? room.reaction?.endsAt ?? .infinity
+          let seconds = max(0, Int(ceil((min(gate.deadline, gameEnd) - now) / 1000)))
+          Text(gameEnd <= gate.deadline
+            ? "Match time ends in \(seconds)s."
+            : "Countdown starts in \(seconds)s if anyone is still waiting.")
+            .font(.caption).foregroundStyle(theme.muted).monospacedDigit()
+        }
+        ScrollView(.horizontal) {
+          HStack(spacing: 10) {
+            ForEach(eligible) { player in
+              let isReady = gate.ready.contains(player.id)
+              Label(player.name, systemImage: isReady ? "checkmark.circle.fill" : "circle")
+                .font(.caption).accessibilityLabel(player.name + (isReady ? ", ready" : player.connected ? ", waiting" : ", offline"))
+            }
+          }
+        }.scrollIndicators(.hidden)
+        if gate.eligible.contains(model.playerID) {
+          Button(ready ? "Ready ✓" : room.isOddOneOut ? "Ready for Next Round"
+            : room.isReactionTime ? "Ready for Next Attempt" : "Ready for Next Level") {
+            Task { _ = await model.command(action: "progression-ready", turn: gate.turn) }
+          }.buttonStyle(BattleButtonStyle())
+            .disabled(ready || model.busy || !model.connected)
+            .accessibilityIdentifier("progressionReady")
+        }
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+  }
+
   private func countingReadiness(_ room: LiveSnapshot) -> some View {
     let survivors = room.survival?.players.filter{!$0.eliminated && !$0.left} ?? []
     let ready = room.survival?.ready ?? []
@@ -610,8 +698,17 @@ struct LiveRoomView: View {
           if room.mode != "solo" {
             Text("\(survivors.filter{ready.contains($0.playerId)}.count) of \(survivors.count) players ready")
               .font(.headline).accessibilityIdentifier("countingReadyCount")
+            ScrollView(.horizontal) {
+              HStack(spacing: 10) {
+                ForEach(room.players.filter { player in survivors.contains { $0.playerId == player.id } }) { player in
+                  let isReady = ready.contains(player.id)
+                  Label(player.name, systemImage: isReady ? "checkmark.circle.fill" : "circle")
+                    .font(.caption).accessibilityLabel(player.name + (isReady ? ", ready" : player.connected ? ", waiting" : ", offline"))
+                }
+              }
+            }.scrollIndicators(.hidden)
             if let deadline=room.survival?.readyDeadline {
-              Text("Ready within \(max(0,Int(ceil((deadline-now)/1000))))s to stay in the match. Inactive players leave automatically.")
+              Text("Ready within \(max(0,Int(ceil((deadline-now)/1000))))s to stay in the match.")
                 .font(.caption).foregroundStyle(theme.muted)
             }
           }
@@ -649,6 +746,36 @@ struct LiveRoomView: View {
         .padding(10)
         .battleCard(theme.surface, radius: theme.controlRadius)
       }
+      if game == .odd || room.progressionMode != nil {
+        VStack(alignment: .leading, spacing: 10) {
+          Text("Game Settings").font(theme.display(.headline)).accessibilityAddTraits(.isHeader)
+          if game == .odd {
+            if (room.experienceVersion ?? 0) >= LiveExperience.polish && room.hostId == model.playerID {
+              OddRoundPicker(rounds: Binding(get: { room.roundCount }, set: { count in
+                Task { _ = await model.command(action: "odd-round-count", roundCount: count) }
+              })).disabled(model.busy || !model.connected)
+            } else {
+              Text("\(room.roundCount) rounds").font(.subheadline).foregroundStyle(theme.muted)
+                .accessibilityIdentifier("oddLobbyRounds")
+            }
+          }
+          if let mode = room.progressionMode {
+            Text("Progression").font(.subheadline.weight(.semibold))
+            if room.hostId == model.playerID {
+              Picker("Progression", selection: Binding(get: { mode }, set: { newMode in
+                Task { _ = await model.command(action: "set-progression", mode: newMode) }
+              })) {
+                Text("Automatic").tag("automatic")
+                Text("Everyone Ready").tag("ready")
+              }.pickerStyle(.segmented).disabled(model.busy || !model.connected)
+                .accessibilityIdentifier("lobbyProgression")
+            } else {
+              Text(mode == "ready" ? "Everyone Ready" : "Automatic")
+                .font(.subheadline).foregroundStyle(theme.muted)
+            }
+          }
+        }.padding(12).battleCard(theme.surface, radius: theme.controlRadius)
+      }
       VStack(alignment: .leading, spacing: 8) {
         HStack {
           Text("Players").font(theme.display(.title2)).accessibilityAddTraits(.isHeader)
@@ -668,7 +795,7 @@ struct LiveRoomView: View {
     let ready = player.ready && player.connected && !player.forfeited && player.departed != true
     let status = player.departed == true ? "Left room" : playerStatus(player, room: room)
     return HStack(spacing: 10) {
-      PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 46)
+      PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 46, photoOwner: player.id)
         .overlay {
           if theme.isGameNight {
             Circle().strokeBorder(theme.border, lineWidth: 2).allowsHitTesting(false)
@@ -912,7 +1039,7 @@ struct LiveRoomView: View {
         HStack {
           PlayerAvatar(
             name: room.players.first { $0.id == standing.playerId }?.name ?? "Player",
-            avatarId: room.players.first { $0.id == standing.playerId }?.avatarId, size: 32)
+            avatarId: room.players.first { $0.id == standing.playerId }?.avatarId, size: 32, photoOwner: standing.playerId)
           Text("\(standing.rank)").font(.title2.bold()).frame(width: 30)
             .foregroundStyle(standing.rank == 1 ? theme.orange : theme.ink)
           VStack(alignment: .leading) {
@@ -937,6 +1064,21 @@ struct LiveRoomView: View {
       }
     }.padding(20).background(theme.surface, in: RoundedRectangle(cornerRadius: 24))
   }
+  @ViewBuilder private func roomSafety(_ room: LiveSnapshot) -> some View {
+    let peers = room.players.filter { $0.id != model.playerID && $0.matchAlias != true }
+    if !peers.isEmpty {
+      DisclosureGroup("Player Safety") {
+        ForEach(peers) { player in
+          HStack {
+            Text(player.name).font(.subheadline)
+            Spacer()
+            safetyAction(player, room: room)
+          }
+        }
+      }.font(.subheadline)
+    }
+  }
+
   @ViewBuilder private func safetyAction(_ player: LivePlayer, room: LiveSnapshot) -> some View {
     if player.id != model.playerID, player.matchAlias != true {
       PlayerSafetyButton(name: player.name,
@@ -956,8 +1098,13 @@ struct LiveRoomView: View {
     if let survival = room.survival,
       let p = survival.players.first(where: { $0.playerId == player.id })
     {
-      return
-        "\(p.completedLevel) levels · \(p.left ? "Left" : p.eliminated ? "Eliminated · Spectating" : "Active")"
+      let progress = "\(p.completedLevel) levels"
+      if p.left { return progress + " · Left" }
+      if p.eliminated { return progress + " · Eliminated · Spectating" }
+      if room.round?.results == nil && room.round?.submitted.contains(player.id) == true {
+        return progress + " · Answer locked"
+      }
+      return progress + (player.connected ? " · Active" : " · Offline")
     }
     if player.forfeited { return "Forfeited" }
     if room.status == "completed" { return "Finished" }
@@ -989,7 +1136,7 @@ struct LiveRoomView: View {
       ForEach(room.players) { player in
         HStack(spacing: 12) {
           PlayerAvatar(
-            name: player.name, color: theme.lavender, avatarId: player.avatarId, size: 44)
+            name: player.name, color: theme.lavender, avatarId: player.avatarId, size: 44, photoOwner: player.id)
           VStack(alignment: .leading, spacing: 3) {
             Text(player.name + (player.id == model.playerID ? " · You" : "")).font(.headline)
             Text(playerStatus(player, room: room))
@@ -1043,7 +1190,7 @@ private struct LiveGameView: View {
           }
         }
         ZStack {
-          RoundedRectangle(cornerRadius: 26).fill(theme.lavender)
+          RoundedRectangle(cornerRadius: 22).fill(theme.surface)
           if phase == "answer" && !submitted && !spectating && active {
             VStack(spacing: 20) {
               if inputMethod == "Type Answer" {
@@ -1089,6 +1236,64 @@ private struct LiveGameView: View {
       }.animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: phase)
         .sensoryFeedback(.selection, trigger: phase)
         .sensoryFeedback(.selection, trigger: count)
+    }
+  }
+}
+
+// SwiftUI hides the standard Back button. UIKit owns both interactive pop gestures.
+private struct LiveBackGestureGuard: UIViewControllerRepresentable {
+  let isPlaying: Bool
+
+  func makeUIViewController(context: Context) -> Controller { Controller() }
+  func updateUIViewController(_ controller: Controller, context: Context) {
+    controller.isPlaying = isPlaying
+    controller.syncGestures()
+  }
+  static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+    controller.restoreGestures()
+  }
+
+  final class Controller: UIViewController {
+    var isPlaying = false
+    private var disabled: [(UIGestureRecognizer, Bool)] = []
+
+    override func didMove(toParent parent: UIViewController?) {
+      super.didMove(toParent: parent)
+      if parent == nil { restoreGestures() } else { syncGestures() }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      syncGestures()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+      super.viewWillDisappear(animated)
+      restoreGestures()
+    }
+
+    func syncGestures() {
+      guard isPlaying else { restoreGestures(); return }
+      guard let navigationController else { return }
+      lock(navigationController.interactivePopGestureRecognizer)
+      #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+          lock(navigationController.interactiveContentPopGestureRecognizer)
+        }
+      #endif
+    }
+
+    private func lock(_ recognizer: UIGestureRecognizer?) {
+      guard let recognizer else { return }
+      if !disabled.contains(where: { $0.0 === recognizer }) {
+        disabled.append((recognizer, recognizer.isEnabled))
+      }
+      recognizer.isEnabled = false
+    }
+
+    func restoreGestures() {
+      for (recognizer, enabled) in disabled { recognizer.isEnabled = enabled }
+      disabled.removeAll()
     }
   }
 }
