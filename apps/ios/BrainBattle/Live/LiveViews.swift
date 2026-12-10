@@ -396,25 +396,27 @@ struct LiveRoomView: View {
         != true,
       let clock = model.clock
     {
-      TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-        if round.phase(at: clock.milliseconds()) == "answer"
-          && !round.submitted.contains(model.playerID)
-        {
-          VStack(spacing: 10) {
-            Picker("Answer method", selection: $inputMethod) {
-              Text("Quick Count").tag("Quick Count")
-              Text("Type Answer").tag("Type Answer")
-            }.pickerStyle(.segmented).accessibilityIdentifier("liveInputMethod")
-            Button(model.answerAwaitingConfirmation ? "Saving answer…" : "Done") {
-            Task { _ = await model.command(action: "submit") }
+      // Submission only arrives with a new snapshot, so skip the 0.1s timer entirely
+      // once this player is locked in; the timer rendered nothing in that state.
+      if !round.submitted.contains(model.playerID) {
+        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+          if round.phase(at: clock.milliseconds()) == "answer" {
+            VStack(spacing: 10) {
+              Picker("Answer method", selection: $inputMethod) {
+                Text("Quick Count").tag("Quick Count")
+                Text("Type Answer").tag("Type Answer")
+              }.pickerStyle(.segmented).accessibilityIdentifier("liveInputMethod")
+              Button(model.answerAwaitingConfirmation ? "Saving answer…" : "Done") {
+                Task { _ = await model.command(action: "submit") }
+              }
+              .buttonStyle(BattleButtonStyle()).disabled(
+                !model.connected || model.busy || model.answerAwaitingConfirmation
+              )
+              .accessibilityIdentifier("liveSubmit")
+            }.padding(.horizontal,22).padding(.vertical,10).background(theme.paper)
           }
-          .buttonStyle(BattleButtonStyle()).disabled(
-            !model.connected || model.busy || model.answerAwaitingConfirmation
-          )
-          .accessibilityIdentifier("liveSubmit")
-          }.padding(.horizontal,22).padding(.vertical,10).background(theme.paper)
-        }
-      }.fixedSize(horizontal: false, vertical: true)
+        }.fixedSize(horizontal: false, vertical: true)
+      }
     } else if let room = model.room, room.status == "running", let gate = room.progressionGate {
       progressionReadiness(room, gate: gate)
         .padding(.horizontal, 22).padding(.vertical, 12).background(theme.paper)
@@ -579,6 +581,23 @@ struct LiveRoomView: View {
     }.padding(22).background(
       theme.surface, in: RoundedRectangle(cornerRadius: 24))
   }
+  /// Seconds the answer reveal may animate. Kept out of the view builder with explicit
+  /// types so the type checker does not have to solve the whole expression inline.
+  private func revealAnimationLimit(_ room: LiveSnapshot, now: Double) -> Double {
+    guard let revealMs: Double = room.survival?.revealDurationMs else {
+      let nextAt: Double = room.nextAt ?? (now + 3100)
+      let untilNext: Double = (nextAt - now) / 1000 - 0.1
+      return min(3, max(0, untilNext))
+    }
+    let reveal: Double = revealMs / 1000
+    let fullLength: Bool =
+      room.survival?.manualProgression == true || room.progressionMode == "automatic"
+    if fullLength { return reveal }
+    let reviewUntil: Double = room.survival?.reviewUntil ?? now
+    let lead: Double = room.mode == "solo" ? 2000 : 5000
+    let untilReviewEnds: Double = (reviewUntil - now - lead) / 1000
+    return min(reveal, max(0, untilReviewEnds))
+  }
   @ViewBuilder private func countingRoundResult(_ room: LiveSnapshot, round: LiveRound) -> some View {
     VStack(alignment: .leading, spacing: 16) {
       let mine = round.results?.first { $0.playerId == model.playerID }
@@ -593,9 +612,7 @@ struct LiveRoomView: View {
             puzzle: reveal.puzzle, correctAnswer: reveal.correctAnswer,
             submittedAnswer: round.results?.first { $0.playerId == model.playerID }?
               .submittedAnswer),
-          animationDurationLimit: room.survival?.revealDurationMs.map {
-            (room.survival?.manualProgression == true || room.progressionMode == "automatic") ? $0/1000 : min($0/1000,max(0,((room.survival?.reviewUntil ?? revealNow)-revealNow-(room.mode == "solo" ? 2000 : 5000))/1000))
-          } ?? min(3,max(0,((room.nextAt ?? (revealNow+3100))-revealNow)/1000-0.1)),
+          animationDurationLimit: revealAnimationLimit(room, now: revealNow),
           allowsSkipping: room.survival?.manualProgression != true
         ) { completedReveals.insert(round.number) }
         .id(round.number)
@@ -1164,8 +1181,13 @@ private struct LiveGameView: View {
   let submit: () -> Void
   @AppStorage("boxes.inputMethod") private var inputMethod = "Quick Count"
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// Tick only while the phase or countdown can change with time. Once the round is
+  /// time-terminal (waiting, result, untimed answer) a new snapshot re-renders this view.
+  private var clockTicking: Bool {
+    active && round.isClockDriven(at: clock.milliseconds())
+  }
   var body: some View {
-    TimelineView(.animation(minimumInterval: 0.1)) { _ in
+    TimelineView(.animation(minimumInterval: 0.1, paused: !clockTicking)) { _ in
       let now = clock.milliseconds()
       let phase = round.phase(at: now)
       let submitted = round.submitted.contains(playerID)

@@ -15,7 +15,7 @@ import { startOdd, advanceOdd, submitOdd, oddView, oddRank, type OddState } from
 import { QUICK_MATH_EXPERIENCE, oddDefaultRounds, oddRoundCount, type OddHistory, type QuickMathHistory, type QuickMathUpdate } from '@brain/shared';
 import { quickMathPlayer, quickMathProgress, startQuickMath, submitQuickMath, type QuickMathState } from './quick-math.js';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, notInArray, sql } from 'drizzle-orm';
 import { liveRooms, lockGuestData, profiles, readRows, type Database } from '@brain/db';
 import {
   GAME_ID,
@@ -114,6 +114,10 @@ const polishedRoom = (version?: number) => (version ?? 0) >= POLISH_EXPERIENCE;
 const memoryTransition = (version?: number) => polishedRoom(version) ? 4000 : undefined;
 const objectArtRules = (version?: number) => polishedRoom(version) ? 2 : 1;
 const abandonedRoomMs = 24 * 60 * 60 * 1000;
+const roomUpdateBatch = 50;
+const roomRetryBatch = 8;
+const disconnectRetryLimit = 5;
+type RoomRetry = { at: number; failures: number; presence: boolean; persistedDeadline: boolean };
 /** Equal integer placement steps avoid introducing a rounding tiebreak across games. */
 export function mixedBattlePoints(playerCount: number, rank: number) {
   return 100 * (playerCount - rank);
@@ -124,6 +128,7 @@ export class LiveService {
   private subscriptions = new Map<string, Map<string, string>>();
   private recoveryAvailable = new Set<string>();
   private offlineSince = new Map<string, number>();
+  private roomRetries = new Map<string, RoomRetry>();
   private nextPresenceCleanup = 0;
   private objectMemoryStates = new WeakMap<LiveSnapshot, ObjectMemoryState>();
   private quickMathStates = new WeakMap<LiveSnapshot, QuickMathState>();
@@ -521,8 +526,7 @@ export class LiveService {
   private connected(code: string, id: string) {
     return !!this.presence.get(code)?.get(id)?.size;
   }
-  private advance(state: State) {
-    const now = this.now();
+  private advance(state: State, now = this.now()) {
     if (state.status === 'lobby' && now >= state.expiresAt) state.status = 'closed';
     if (state.status === 'lobby' && state.mode !== 'solo') {
       for (const player of state.players) {
@@ -569,7 +573,7 @@ export class LiveService {
       return;
     }
     if (state.status === 'running' && state.mixed) {
-      this.advanceMixed(state);
+      this.advanceMixed(state, now);
       return;
     }
     if (state.status === 'running' && (state.memory || state.numberMemory || state.odd || state.reaction || state.objectMemory)) {
@@ -631,10 +635,9 @@ export class LiveService {
     if ((version ?? 0) >= QUICK_MATH_EXPERIENCE) return [...this.mixedGames, 'quick-math'];
     return this.mixedGames;
   }
-  private advanceMixed(state: State) {
+  private advanceMixed(state: State, now: number) {
     const formats = this.mixedFormats(state.experienceVersion);
     const mixed = state.mixed!;
-    const now = this.now();
     if (state.nextAt && now >= state.nextAt) {
       mixed.index++;
       delete mixed.stage;
@@ -703,7 +706,7 @@ export class LiveService {
         delete runner.receipt;
       }
     }
-    this.advance(stage);
+    this.advance(stage, now);
     if (stage.status === 'completed' && mixed.games.length === mixed.index) {
       const standings = this.publicState(stage).standings;
       mixed.games.push({
@@ -931,7 +934,7 @@ export class LiveService {
       // Capture the clock that the final advance() uses so nextWake() cannot drop a deadline
       // that falls between this advance and a later clock read (the room would never wake).
       const advancedAt = this.now();
-      this.advance(state);
+      this.advance(state, advancedAt);
       lap('engine-and-command');
       changed = JSON.stringify(state) !== before;
       due = row.nextWakeAt !== null && row.nextWakeAt <= advancedAt;
@@ -1496,17 +1499,30 @@ export class LiveService {
   async disconnect(socketId: string) {
     const changed = [...(this.subscriptions.get(socketId) ?? [])]
       .filter(([code, id]) => this.unwatch(code, id, socketId));
-    // One failing room (deleted row, transient DB error) must not skip presence updates for the
-    // rest; failed rooms keep their offline marker and are retried by the scheduler shortly.
-    let failed = false;
     for (const [code] of changed) {
+      const pending = this.roomRetries.get(code);
+      if (pending) {
+        pending.presence = true;
+        continue;
+      }
       try {
         await this.mutate(code, () => {}, true);
-      } catch {
-        failed = true;
+      } catch (error) {
+        this.deferRoomUpdate(code, error, { failures: 0, presence: true, persistedDeadline: false });
       }
     }
-    if (failed) this.onWake(this.now() + 1000);
+  }
+  private deferRoomUpdate(code: string, error: unknown, attempt: Omit<RoomRetry, 'at'>) {
+    if (error instanceof AppError && error.statusCode === 404) return;
+    const pending = this.roomRetries.get(code);
+    const failures = Math.max(attempt.failures + 1, pending?.failures ?? 0);
+    const persistedDeadline = attempt.persistedDeadline || (pending?.persistedDeadline ?? false);
+    if (!persistedDeadline && failures >= disconnectRetryLimit + 1) return;
+    const at = this.now() + Math.min(30_000, 1000 * 2 ** Math.min(failures - 1, 5));
+    this.roomRetries.set(code, {
+      at, failures, persistedDeadline, presence: attempt.presence || (pending?.presence ?? false),
+    });
+    this.onWake(at);
   }
   async tickRoom(code: string) {
     await this.mutate(code, () => {});
@@ -1518,26 +1534,43 @@ export class LiveService {
       for (const [key, since] of this.offlineSince)
         if (now - since > 3 * 60 * 60 * 1000) this.offlineSince.delete(key);
     }
+    const retryCodes = [...this.roomRetries.keys()];
+    const dueRetries: string[] = [];
+    for (const [code, retry] of this.roomRetries) {
+      if (retry.at <= now && dueRetries.length < roomRetryBatch) dueRetries.push(code);
+      else this.onWake(retry.at);
+    }
+    const deadlineBudget = roomUpdateBatch - dueRetries.length;
     const rows = await this.db.select({ code: liveRooms.code, at: liveRooms.nextWakeAt }).from(liveRooms)
-      .where(isNotNull(liveRooms.nextWakeAt))
-      .orderBy(asc(liveRooms.nextWakeAt), asc(liveRooms.id)).limit(51);
+      .where(and(isNotNull(liveRooms.nextWakeAt), retryCodes.length ? notInArray(liveRooms.code, retryCodes) : undefined))
+      .orderBy(asc(liveRooms.nextWakeAt), asc(liveRooms.id)).limit(deadlineBudget + 1);
     let processed = 0;
     let failed = 0;
     const oldestDeadline = rows.find(row => row.at! > 0)?.at ?? now;
     const lagMs = Math.max(0, now - oldestDeadline);
     for (const row of rows) {
-      if (row.at! > now || processed === 50) {
+      if (row.at! > now || processed === deadlineBudget) {
         this.onWake(row.at!);
         break;
       }
       try {
         await this.tickRoom(row.code);
-      } catch {
+      } catch (error) {
         failed++;
-        const retry = now + 5000;
-        await this.db.update(liveRooms).set({ nextWakeAt: retry })
-          .where(and(eq(liveRooms.code, row.code), eq(liveRooms.nextWakeAt, row.at!)));
-        this.onWake(retry);
+        // Keep the persisted timestamp intact: it also identifies phase-only releases.
+        this.deferRoomUpdate(row.code, error, { failures: 0, presence: false, persistedDeadline: true });
+      }
+      processed++;
+    }
+    for (const code of dueRetries) {
+      const retry = this.roomRetries.get(code);
+      if (!retry) continue;
+      this.roomRetries.delete(code);
+      try {
+        await this.mutate(code, () => {}, retry.presence);
+      } catch (error) {
+        failed++;
+        this.deferRoomUpdate(code, error, retry);
       }
       processed++;
     }

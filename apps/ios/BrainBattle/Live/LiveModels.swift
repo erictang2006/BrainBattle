@@ -43,6 +43,15 @@ struct LiveRound: Decodable, Sendable {
     if let deadline, now >= deadline { return "waiting" }
     return "answer"
   }
+  /// True while the passage of time alone can still change the phase or a shown countdown.
+  /// "waiting", "result" and an answer phase without a deadline only change with a new snapshot.
+  func isClockDriven(at now: Double) -> Bool {
+    switch phase(at: now) {
+    case "prepare", "display": return true
+    case "answer": return deadline != nil
+    default: return false
+    }
+  }
 }
 struct LiveStanding: Decodable, Identifiable, Sendable {
   var id: String { playerId }

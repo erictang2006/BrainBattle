@@ -162,6 +162,12 @@ struct ServerClock: Sendable {
   func milliseconds(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
     serverMilliseconds + max(0, uptime - receivedUptime) * 1000
   }
+  /// Server time at device uptime zero. Successive polls of one server agree on this to
+  /// within network jitter, unlike `serverMilliseconds`, which moves on every poll.
+  var uptimeOrigin: Double { serverMilliseconds - receivedUptime * 1000 }
+  /// Changes only when the server/device offset moves into another 250 ms bucket, so
+  /// clocks with the same bucket differ by less than 250 ms.
+  var correctionBucket: Double { (uptimeOrigin / 250).rounded(.down) }
 }
 
 enum InvitationLink {

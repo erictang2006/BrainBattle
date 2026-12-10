@@ -80,7 +80,9 @@ enum SocketIOWire {
   init() {
     session = Self.sharedSession
   }
-  func run(baseURL: URL, credential: String) async throws {
+  func run(baseURL: URL, credential: String, shouldConnect: () -> Bool = { true }) async throws {
+    try Task.checkCancellation()
+    guard shouldConnect() else { throw CancellationError() }
     var url = URLComponents(
       url: baseURL.appendingPathComponent("socket.io/"), resolvingAgainstBaseURL: false)!
     url.scheme = baseURL.scheme == "https" ? "wss" : "ws"
@@ -116,7 +118,11 @@ enum SocketIOWire {
     }
     defer { watchdog.cancel() }
     while !Task.isCancelled {
-      let message = try await socket.receive()
+      let message = try await withTaskCancellationHandler {
+        try await socket.receive()
+      } onCancel: {
+        socket.cancel(with: .goingAway, reason: nil)
+      }
       guard task === socket, !Task.isCancelled else { return }
       lastPacket = ProcessInfo.processInfo.systemUptime
       guard case .string(let text) = message else { continue }
@@ -157,6 +163,7 @@ enum SocketIOWire {
     }
   }
   func ask<T: Encodable>(_ event: String, _ value: T) async throws -> LiveAck {
+    try Task.checkCancellation()
     guard let socket = task else { throw APIError(status: 0, message: "Reconnecting…") }
     sequence += 1
     let id = sequence
@@ -168,12 +175,13 @@ enum SocketIOWire {
         self?.fail(id, error: APIError(status: 0, message: "No reply yet. Please retry."))
       }
       Task { [weak self] in
+        guard let self, self.task === socket, self.pending[id] != nil else { return }
         LiveTiming.event("Live command send")
         do {
           try await socket.send(.string(packet))
           LiveTiming.event("Live command queued by WebSocket")
         } catch {
-          self?.fail(id, error: error)
+          self.fail(id, error: error)
         }
       }
     }

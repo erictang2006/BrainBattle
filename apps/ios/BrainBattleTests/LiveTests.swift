@@ -4,6 +4,76 @@ import SwiftUI
 @testable import BrainBattle
 
 final class LiveTests: XCTestCase {
+  @MainActor func testRapidRetriesIgnoreDelayedAndCancelledCredentials() async throws {
+    let fixture = ConnectionFixture()
+    let model = try fixture.model()
+    var firstFinished = false
+    var secondFinished = false
+    let first = Task { await model.run(); firstFinished = true }
+    defer { first.cancel(); fixture.finish() }
+    try await fixture.waitUntil { fixture.credentials.count == 1 }
+    let second = Task { await model.run(); secondFinished = true }
+    defer { second.cancel() }
+    try await fixture.waitUntil { fixture.credentials.count == 2 }
+    second.cancel()
+    let third = Task { await model.run() }
+    defer { third.cancel() }
+    try await fixture.waitUntil { fixture.credentials.count == 3 }
+    fixture.releaseCredential(2, as: "current")
+    try await fixture.waitUntil { fixture.connections.count == 1 }
+    fixture.releaseCredential(0, as: "superseded")
+    fixture.releaseCredential(1, as: "cancelled")
+    try await fixture.waitUntil { firstFinished && secondFinished }
+    XCTAssertEqual(fixture.opened, ["current"])
+    XCTAssertNil(model.error)
+    XCTAssertEqual(model.connection, "Connecting…")
+    third.cancel()
+    fixture.failConnection(0)
+    await third.value
+    XCTAssertEqual(model.connection, "Offline")
+  }
+
+  @MainActor func testBackgroundDuringReconnectPreservesRoomAndReplacementStatus() async throws {
+    let fixture = ConnectionFixture()
+    let model = try fixture.model()
+    let saved = try JSONDecoder().decode(LiveSnapshot.self, from: Data(
+      #"{"id":"room","code":"ABC234","revision":2,"format":"mixed-battle","rulesVersion":3,"status":"lobby","hostId":"fixture","mode":"party","capacity":8,"roundCount":5,"expiresAt":9000,"serverNow":1000,"players":[],"lineup":[],"standings":[]}"#.utf8))
+    model.reconcile(saved)
+    let backgrounded = Task { await model.run() }
+    defer { backgrounded.cancel(); fixture.finish() }
+    try await fixture.waitUntil { fixture.credentials.count == 1 }
+    fixture.releaseCredential(0, as: "before-background")
+    try await fixture.waitUntil { fixture.connections.count == 1 }
+    backgrounded.cancel()
+    model.stop()
+    XCTAssertEqual(model.connection, "Offline")
+    let foregrounded = Task { await model.run() }
+    defer { foregrounded.cancel() }
+    try await fixture.waitUntil { fixture.credentials.count == 2 }
+    fixture.releaseCredential(1, as: "after-foreground")
+    try await fixture.waitUntil { fixture.connections.count == 2 }
+    fixture.failConnection(0)
+    await backgrounded.value
+    XCTAssertEqual(model.connection, "Reconnecting…")
+    XCTAssertEqual(model.room?.revision, saved.revision)
+    XCTAssertNil(model.accessIssue)
+    XCTAssertNil(model.error)
+    foregrounded.cancel()
+    fixture.failConnection(1)
+    await foregrounded.value
+  }
+
+  @MainActor func testLiveSocketRejectsSupersededConnectionBeforeOpening() async throws {
+    let socket = LiveSocket()
+    let url = try XCTUnwrap(URL(string: "http://127.0.0.1:4024"))
+    do {
+      try await socket.run(baseURL: url, credential: "fixture") { false }
+      XCTFail("A superseded attempt must not open a socket")
+    } catch is CancellationError {
+      // The ownership check exits before URLSession can create a task.
+    }
+  }
+
   @MainActor func testObjectMemoryArtworkIsThemeIndependent() throws {
     let stimulus = MemoryObject(category: .robot, color: 0, detail: 3)
     func pixels(_ theme: BattleTheme) throws -> Data {
@@ -166,6 +236,48 @@ final class LiveTests: XCTestCase {
   }
 }
 
+@MainActor private final class ConnectionFixture {
+  private(set) var credentials: [CheckedContinuation<String, Error>?] = []
+  private(set) var connections: [CheckedContinuation<Void, Error>?] = []
+  private(set) var opened: [String] = []
+
+  func model() throws -> LiveRoomModel {
+    LiveRoomModel(
+      code: "ABC234", playerID: "fixture",
+      apiURL: try XCTUnwrap(URL(string: "http://127.0.0.1:4024")),
+      loadCredential: { try await withCheckedThrowingContinuation { self.credentials.append($0) } },
+      runSocket: { _, credential in
+        self.opened.append(credential)
+        try await withCheckedThrowingContinuation { self.connections.append($0) }
+      })
+  }
+
+  func waitUntil(_ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !condition(), ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(1))
+    }
+    _ = try XCTUnwrap(condition() ? true : nil, "Connection fixture did not reach its next checkpoint")
+  }
+
+  func releaseCredential(_ index: Int, as value: String) {
+    credentials[index]?.resume(returning: value)
+    credentials[index] = nil
+  }
+
+  func failConnection(_ index: Int) {
+    connections[index]?.resume(throwing: APIError(status: 401, message: "Stale authentication response"))
+    connections[index] = nil
+  }
+
+  func finish() {
+    for credential in credentials { credential?.resume(throwing: CancellationError()) }
+    for connection in connections { connection?.resume(throwing: CancellationError()) }
+    credentials.removeAll()
+    connections.removeAll()
+  }
+}
+
 @MainActor final class RefinementTests: XCTestCase {
   func testShortShareAndOldInviteCompatibility() {
     XCTAssertEqual(LiveRoomCode.shareText("ABC234"),"Join my Brain Battle room! 🎮\nCode: ABC234")
@@ -228,4 +340,34 @@ final class LiveTests: XCTestCase {
     await model.replay(app:app);XCTAssertEqual(model.displayRoom?.matchNumber,3)
   }
 
+}
+
+final class ClockTickTests: XCTestCase {
+  private func round(_ extra: String) throws -> LiveRound {
+    let json =
+      #"{"number":1,"startsAt":1000,"displayUntil":4000,"rules":{"difficulty":"easy","displayMs":3000,"answerMs":6000,"feedbackMs":1000,"gridSize":5},"submitted":["a"]"#
+      + extra + "}"
+    return try JSONDecoder().decode(LiveRound.self, from: Data(json.utf8))
+  }
+  func testLiveRoundTicksOnlyWhileTimeCanChangeThePhase() throws {
+    let timed = try round(#","deadline":10000"#)
+    XCTAssertTrue(timed.isClockDriven(at: 999))
+    XCTAssertTrue(timed.isClockDriven(at: 1000))
+    XCTAssertTrue(timed.isClockDriven(at: 4000))
+    XCTAssertFalse(timed.isClockDriven(at: 10000))
+    let untimed = try round("")
+    XCTAssertEqual(untimed.phase(at: 50000), "answer")
+    XCTAssertFalse(untimed.isClockDriven(at: 50000))
+    XCTAssertTrue(untimed.isClockDriven(at: 2000))
+    let finished = try round(#","deadline":10000,"results":[]"#)
+    XCTAssertFalse(finished.isClockDriven(at: 500))
+  }
+  func testCorrectionBucketIgnoresPollJitterButNotRealCorrections() {
+    let first = ServerClock(serverMilliseconds: 100_100, uptime: 50)
+    let nextPoll = ServerClock(serverMilliseconds: 102_150, uptime: 52)
+    let corrected = ServerClock(serverMilliseconds: 102_500, uptime: 52)
+    XCTAssertNotEqual(first.serverMilliseconds, nextPoll.serverMilliseconds)
+    XCTAssertEqual(first.correctionBucket, nextPoll.correctionBucket)
+    XCTAssertNotEqual(first.correctionBucket, corrected.correctionBucket)
+  }
 }

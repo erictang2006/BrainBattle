@@ -4,12 +4,27 @@ import type { MiniGame } from './index.js';
 const bands = [[4,5],[6,7],[8,9],[10,11],[12,13],[14,15],[16,18],[19,21],[22,24],[25,27]];
 /** Stable orthographic camera coefficients, also used by the native renderer. */
 export const CUBE_COLUMN_SPACING = 1.4;
-export function readableColumnTops(columns: { x: number; z: number; height: number }[], spacing = CUBE_COLUMN_SPACING) {
-  return columns.every(back => columns.every(front => {
-    const distance = back.x - front.x;
-    return distance <= 0 || back.x - back.z !== front.x - front.z ||
-      back.height + distance * (2 * 0.366508 * spacing / 0.855186) > front.height + 0.5;
-  }));
+type Column = { x: number; z: number; height: number };
+
+function readablePair(a: Column, b: Column, risePerStep: number) {
+  if (a.x === b.x || a.x - a.z !== b.x - b.z) return true;
+  const [back, front] = a.x > b.x ? [a, b] : [b, a];
+  return back.height + (back.x - front.x) * risePerStep > front.height + 0.5;
+}
+
+export function readableColumnTops(columns: Column[], spacing = CUBE_COLUMN_SPACING) {
+  const risePerStep = 2 * 0.366508 * spacing / 0.855186;
+  return columns.every((column, index) => {
+    for (let other = index + 1; other < columns.length; other++)
+      if (!readablePair(column, columns[other], risePerStep)) return false;
+    return true;
+  });
+}
+
+const connectedRisePerStep = 2 * 0.366508 / 0.855186;
+// Each accepted v8 arrangement is readable, so only pairs involving the changed column can fail.
+function readablePlacement(columns: Column[], placement: Column, replaced?: Column) {
+  return columns.every(column => column === replaced || readablePair(placement, column, connectedRisePerStep));
 }
 function random(seed: string) {
   let n = 2166136261;
@@ -83,9 +98,9 @@ export const countingBoxesV8: MiniGame<Puzzle, number> = {
       const frontier = new Map<string, { x: number; z: number; height: number }>();
       for (const column of columns) for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
         const x = column.x + dx, z = column.z + dz, key = `${x}:${z}`;
-        if (x >= 0 && x < size && z >= 0 && z < size && !occupied.has(key)) {
+        if (x >= 0 && x < size && z >= 0 && z < size && !occupied.has(key) && !frontier.has(key)) {
           const next = { x, z, height: 1 };
-          if (readableColumnTops([...columns, next], 1)) frontier.set(key, next);
+          if (readablePlacement(columns, next)) frontier.set(key, next);
         }
       }
       const choices = [...frontier.values()];
@@ -100,7 +115,7 @@ export const countingBoxesV8: MiniGame<Puzzle, number> = {
     }
     for (let placed = columns.length; placed < total; placed++) {
       const candidates = columns.filter(column => column.height < (level <= 3 ? 2 : 3)
-        && readableColumnTops(columns.map(c => c === column ? { ...c, height: c.height + 1 } : c), 1));
+        && readablePlacement(columns, { ...column, height: column.height + 1 }, column));
       const low = candidates.filter(c => c.height === 1);
       const choices = low.length && (level < 8 || rng() < 0.85) ? low : candidates;
       if (choices.length) choices[Math.floor(rng() * choices.length)].height++;

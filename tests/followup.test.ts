@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { getGame, readableColumnTops } from '@brain/games';
 import { openDatabase } from '@brain/db';
 import { startBoxes, advanceBoxes, submitBoxes, readyBoxes, boxesRound } from '../apps/api/src/box-survival.js';
@@ -9,8 +9,10 @@ import { LiveService } from '../apps/api/src/live-service.js';
 
 it('generates 3000 connected, supported, countable v8 structures with unchanged difficulty bands',()=>{
  const engine=getGame('counting-boxes',8);
+ const generated=createHash('sha256');
  for(let level=1;level<=30;level++)for(let sample=0;sample<100;sample++){
   const {puzzle,answer}=engine.generate(`connected-${sample}`,level);
+  generated.update(JSON.stringify({puzzle,answer}));
   expect(answer).toBe(puzzle.cubes.length);expect(puzzle.columnSpacing).toBe(1);
   const cells=new Map<string,{x:number;z:number;height:number}>();
   for(const c of puzzle.cubes){
@@ -25,6 +27,8 @@ it('generates 3000 connected, supported, countable v8 structures with unchanged 
   expect(readableColumnTops([...cells.values()],1)).toBe(true);
   expect(engine.rules(level)).toEqual(getGame('counting-boxes',7).rules(level));
  }
+ // V8 boards must stay reproducible for the same seed in previously saved games.
+ expect(generated.digest('hex')).toBe('061f3edd6229f256f4400958e7d1eb0c56bccf61039f9a7de0dd73c861bd6b8c');
 });
 function settledBoxes(ids=['a','b','c'],solo=false){
  const state=startBoxes(ids,0,solo,8),answer=getGame('counting-boxes',8).generate(state.seed,1).answer;

@@ -54,6 +54,8 @@ type Session = {
   expiresAt?: number;
 };
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+const SOCKET_REVALIDATION_MS = 30_000;
+const SOCKET_AUTH_GRACE_MS = 3 * SOCKET_REVALIDATION_MS;
 
 function legacySupabaseRole(key: string) {
   try {
@@ -445,13 +447,18 @@ export async function createApp(options: Options) {
     headers: { authorization: request.headers.authorization },
     unsignCookie: app.unsignCookie,
   }) as unknown as FastifyRequest;
+  const socketAuthorized = (client: Socket<ClientToServerEvents, ServerToClientEvents>) =>
+    now() < client.data.authenticatedUntil && !!readSession(socketRequest(client.request));
+  const socketAuthDeadline = () => options.supabaseUrl ? now() + SOCKET_AUTH_GRACE_MS : Infinity;
+  const authorizationRejected = (error: unknown) =>
+    error instanceof AppError && (error.statusCode === 401 || error.statusCode === 403);
   const changed = (matchId: string) => {
     for (const socketId of io.sockets.adapter.rooms.get(matchId) ?? []) {
       const client = io.sockets.sockets.get(socketId);
       if (!client) continue;
-      if (readSession(socketRequest(client.request)))
+      if (socketAuthorized(client))
         void restricted(options.db, client.data.playerId).then((blocked) => {
-          if (blocked) client.disconnect(true);
+          if (blocked || !socketAuthorized(client)) client.disconnect(true);
           else if (client.connected) client.emit('match:changed', { matchId });
         }).catch(() => client.disconnect(true));
       else client.disconnect(true);
@@ -480,6 +487,7 @@ export async function createApp(options: Options) {
       socket.conn.once('close', release);
       socket.once('disconnect', release);
       socket.data.playerId = identity;
+      socket.data.authenticatedUntil = socketAuthDeadline();
       next();
     } catch {
       next(new Error('Authentication required'));
@@ -498,7 +506,7 @@ export async function createApp(options: Options) {
       if (!client) continue;
       if (memoryAudience && (client.data.playerId !== memoryAudience.viewerId || socketId === memoryAudience.sourceSocket))
         continue;
-      if (!readSession(socketRequest(client.request))) client.disconnect(true);
+      if (!socketAuthorized(client)) client.disconnect(true);
       else if (!live.canWatch(state, client.data.playerId)) {
         live.unwatch(state.code, client.data.playerId, socketId);
         client.data.roomVersions?.delete(room);
@@ -513,7 +521,7 @@ export async function createApp(options: Options) {
         const emitting = began === undefined ? undefined : performance.now();
         const blocked = new Set(rows.map(row => row.id));
         for (const client of recipients) {
-          if (blocked.has(client.data.playerId)) client.disconnect(true);
+          if (blocked.has(client.data.playerId) || !socketAuthorized(client)) client.disconnect(true);
           else if (client.connected && client.rooms.has(room)) {
             const sent = client.data.roomVersions ??= new Map<string, { revision: number; order: number }>();
             const last = sent.get(room);
@@ -626,19 +634,24 @@ export async function createApp(options: Options) {
         pendingSubscriptions.delete(room);
       }
     };
-    let verifying: Promise<string> | undefined;
+    let verifying: Promise<void> | undefined;
     const verify = async () => {
-      verifying ??= identify(request).finally(() => { verifying = undefined; });
-      if (await verifying !== playerId) throw new AppError(401, 'Authentication required.');
+      if (now() >= socket.data.authenticatedUntil) throw new AppError(401, 'Reconnect to verify your guest session.');
+      verifying ??= identify(request).then((id) => {
+        if (id !== playerId || !socketAuthorized(socket))
+          throw new AppError(401, 'Authentication required.');
+        socket.data.authenticatedUntil = socketAuthDeadline();
+      }).finally(() => { verifying = undefined; });
+      await verifying;
     };
-    const revalidate = setInterval(() => {
-      // Only a definitive rejection ends the socket. Transient provider failures (429/5xx/timeouts)
-      // keep the connection and are retried on the next tick, so an Auth blip does not forfeit rooms.
-      void verify().catch((error) => {
-        if (error instanceof AppError && (error.statusCode === 401 || error.statusCode === 403))
-          socket.disconnect(true);
-      });
-    }, 30_000);
+    const revalidate = setInterval(async () => {
+      // Allow a short outage for established listeners. Commands still require a successful check.
+      try {
+        await verify();
+      } catch (error) {
+        if (authorizationRejected(error)) socket.disconnect(true);
+      }
+    }, SOCKET_REVALIDATION_MS);
     revalidate.unref();
     const handle = async (
       ack: ((result: LiveAck) => void) | undefined,

@@ -78,6 +78,9 @@ import Observation
   private var provisionalReceipt: RoomReceipt?
   private var handshake: Task<Void, Never>?
   private var runGeneration = UUID()
+  private var connectionGeneration = UUID()
+  private let loadCredential: @MainActor () async throws -> String
+  private let runSocket: (@MainActor (URL, String) async throws -> Void)?
   private var gameGeneration = UUID()
   private var draftPrefix: String
   private var draftKey: String
@@ -88,10 +91,17 @@ import Observation
   }
   var connected: Bool { connection == "Connected" }
 
-  init(code: String, playerID: String, apiURL: URL) {
+  init(
+    code: String, playerID: String, apiURL: URL,
+    loadCredential: (@MainActor () async throws -> String)? = nil,
+    runSocket: (@MainActor (URL, String) async throws -> Void)? = nil
+  ) {
     self.code = code
     self.playerID = playerID
-    self.api = APIClient(baseURL: apiURL)
+    let api = APIClient(baseURL: apiURL)
+    self.api = api
+    self.loadCredential = loadCredential ?? { try await api.liveCredential() }
+    self.runSocket = runSocket
     let prefix = "liveDraft.\(apiURL.absoluteString).\(playerID).\(code)"
     draftPrefix = prefix
     draftKey = prefix + ".1"
@@ -117,8 +127,10 @@ import Observation
       else if snapshot.revision >= (provisionalRoom?.revision ?? -1) { provisionalRoom = snapshot }
     }
     socket.connected = { [weak self] in
-      self?.handshake?.cancel()
-      self?.handshake = Task { await self?.subscribe() }
+      guard let self else { return }
+      let generation = connectionGeneration
+      handshake?.cancel()
+      handshake = Task { [weak self] in await self?.subscribe(generation: generation) }
     }
   }
   private func saveDraft() {
@@ -326,7 +338,11 @@ import Observation
     guard let serverNow = ack.serverNow else { return nil }
     return ClockSample(rtt: (receivedAt - sentAt) * 1000, serverNow: serverNow, receivedAt: receivedAt)
   }
-  private func subscribe() async {
+  private func currentConnection(_ generation: UUID) -> Bool {
+    !Task.isCancelled && connectionGeneration == generation
+  }
+  private func subscribe(generation: UUID) async {
+    guard currentConnection(generation) else { return }
     do {
       async let watch = socket.ask("room:watch", ["code": code])
       let best = try await withThrowingTaskGroup(of: ClockSample?.self) { group in
@@ -337,6 +353,8 @@ import Observation
         }
         return best
       }
+      let ack = try await watch
+      guard currentConnection(generation) else { return }
       if let best {
         clock = ServerClock(serverMilliseconds: best.serverNow + best.rtt / 2, uptime: best.receivedAt)
         uncertainty = best.rtt / 2
@@ -344,11 +362,9 @@ import Observation
       guard clock != nil else {
         throw APIError(status: 0, message: "Could not synchronize the clock.")
       }
-      let ack = try await watch
       guard ack.viewerId == playerID, let snapshot = ack.state else {
         throw APIError(status: 401, message: "Guest identity changed. Return home to sign in.")
       }
-      guard !Task.isCancelled else { return }
       socketAuthorized = true
       reconcile(snapshot)
       if let provisionalRoom { reconcile(provisionalRoom) }
@@ -361,14 +377,18 @@ import Observation
       memorySentCount = 0
       scheduleMemoryBatch()
       await flushReaction()
+      guard currentConnection(generation) else { return }
       await flushOdd()
+      guard currentConnection(generation) else { return }
       await flushQuickMath()
+      guard currentConnection(generation) else { return }
       await flushObjectMemory()
+      guard currentConnection(generation) else { return }
       if pendingAnswer != nil, room?.round != nil { _ = await command(action: "submit") }
     } catch is CancellationError {
       // The socket closed for a reconnect; the next run resubscribes. Never show the raw error.
     } catch {
-      if !Task.isCancelled {
+      if currentConnection(generation) {
         if let issue = error as? APIError, [401, 403, 404, 409, 410].contains(issue.status) {
           watchIssue = issue
         }
@@ -378,9 +398,12 @@ import Observation
     }
   }
   func run() async {
+    guard !Task.isCancelled else { return }
     accessIssue = nil
     let generation = UUID()
     runGeneration = generation
+    endConnection()
+    defer { if runGeneration == generation { stop() } }
     var delay = 1
     var mustRestore = false
     var retriedCredential = false
@@ -409,11 +432,26 @@ import Observation
         }
         do {
           LiveTiming.event("Room credential lookup")
-          let credential = try await api.liveCredential()
-          try await socket.run(baseURL: api.baseURL, credential: credential)
+          let credential = try await loadCredential()
+          guard !Task.isCancelled, runGeneration == generation else { return }
+          if let runSocket {
+            try await runSocket(api.baseURL, credential)
+          } else {
+            try await socket.run(baseURL: api.baseURL, credential: credential) {
+              self.runGeneration == generation
+            }
+          }
+          guard !Task.isCancelled, runGeneration == generation else { return }
           if let watchIssue { throw watchIssue }
         } catch {
+          guard !Task.isCancelled, runGeneration == generation else { return }
           let problem = watchIssue ?? (error as? APIError)
+          if socketAuthorized {
+            delay = 1
+            retriedCredential = false
+            retriedJoin = false
+          }
+          endConnection()
           if problem?.code == "room_membership_required", !retriedJoin {
             retriedJoin = true
             mustRejoin = true
@@ -428,36 +466,40 @@ import Observation
           throw error
         }
       } catch let problem as APIError where [401, 403, 404, 409, 410].contains(problem.status) {
-        guard runGeneration == generation else { return }
+        guard !Task.isCancelled, runGeneration == generation else { return }
         self.error = problem.message
         accessIssue = problem
         break
       } catch {
-        if Task.isCancelled { break }
+        guard !Task.isCancelled, runGeneration == generation else { return }
         self.error = "Connection interrupted. Trying to reconnect…"
       }
       guard runGeneration == generation else { return }
       connection = "Reconnecting…"
       interruptReaction()
-      handshake?.cancel()
       if socketAuthorized {
         delay = 1
         retriedCredential = false
         retriedJoin = false
       }
+      endConnection()
       guard !Task.isCancelled else { break }
       try? await Task.sleep(for: .seconds(delay))
       delay = min(delay * 2, 8)
     }
-    if runGeneration == generation { stop() }
   }
   func stop() {
     runGeneration = UUID()
-    socketAuthorized = false
+    endConnection()
     interruptReaction()
-    handshake?.cancel()
-    socket.close()
     connection = "Offline"
+  }
+  private func endConnection() {
+    connectionGeneration = UUID()
+    socketAuthorized = false
+    handshake?.cancel()
+    handshake = nil
+    socket.close()
   }
   func reconcileObjectMemory(_ update: ObjectMemoryUpdate) {
     guard var state = room, state.code == update.code, state.isObjectMemory,
@@ -483,18 +525,22 @@ import Observation
 
   private func flushObjectMemory() async {
     guard connected, let command = objectMemoryPending else { return }
+    let connection = connectionGeneration
     struct Envelope: Encodable {
       let code: String
       let command: ObjectMemoryCommand
     }
     do {
       let ack = try await socket.ask("room:command", Envelope(code: code, command: command))
+      guard currentConnection(connection) else { return }
       if let update = ack.objectMemoryUpdate { reconcileObjectMemory(update) }
       if let state = ack.state { reconcile(state) }
     } catch {
-      guard objectMemoryPending == command else { return }
+      guard currentConnection(connection), objectMemoryPending == command else { return }
       if let issue = error as? APIError, [400, 403, 409, 429].contains(issue.status) {
-        if let state = try? await api.liveRoom(code: code) { reconcile(state) }
+        let state = try? await api.liveRoom(code: code)
+        guard currentConnection(connection) else { return }
+        if let state { reconcile(state) }
         if objectMemoryPending == command { objectMemoryPending = nil }
       } else {
         socket.close()
@@ -525,19 +571,21 @@ import Observation
 
   private func flushQuickMath() async {
     guard connected, let command = quickMathPending else { return }
+    let connection = connectionGeneration
     struct Envelope: Encodable {
       let code: String
       let command: QuickMathCommand
     }
     do {
       let ack = try await socket.ask("room:command", Envelope(code: code, command: command))
+      guard currentConnection(connection) else { return }
       if let update = ack.quickMathUpdate { reconcileQuickMath(update) }
       if let state = ack.state { reconcile(state) }
     } catch {
-      guard quickMathPending == command else { return }
+      guard currentConnection(connection), quickMathPending == command else { return }
       if let issue = error as? APIError, [400, 403, 409, 429].contains(issue.status) {
         quickMathPending = nil
-        if let current = try? await api.liveRoom(code: code) { reconcile(current) }
+        if let state = try? await api.liveRoom(code: code), currentConnection(connection) { reconcile(state) }
       } else {
         // Retry the same index after the existing room watch restores the authoritative turn.
         socket.close()
@@ -565,15 +613,18 @@ import Observation
   func flushOdd() async {
     guard let command = oddPending, !oddSending else { return }
     let generation = gameGeneration
+    let connection = connectionGeneration
     oddSending = true
     defer { if generation == gameGeneration { oddSending = false } }
     do {
       let state = try await api.oddCommand(code: code, command: command)
-      guard generation == gameGeneration else { return }
+      guard generation == gameGeneration, currentConnection(connection) else { return }
       reconcile(state)
       error = nil
     } catch {
-      if generation == gameGeneration { self.error = "Answer locked on this device. Reconnect or tap Retry Saving." }
+      if generation == gameGeneration, currentConnection(connection) {
+        self.error = "Answer locked on this device. Reconnect or tap Retry Saving."
+      }
     }
   }
   func beginReaction() async {
@@ -583,13 +634,14 @@ import Observation
       clock.milliseconds() >= (p.nextAt ?? 0)
     else { return }
     let generation = gameGeneration
+    let connection = connectionGeneration
     reactionStarting = true
     defer { if generation == gameGeneration { reactionStarting = false } }
     do {
       let state = try await api.reactionCommand(
         code: code,
         command: ReactionCommand(matchNumber: room?.matchNumber, action: "reaction-start", attempt: p.completedAttempts + 1))
-      guard generation == gameGeneration else { return }
+      guard generation == gameGeneration, currentConnection(connection) else { return }
       if connected, reactionPending == nil {
         reactionArmedToken =
           state.reaction?.players.first { $0.playerId == playerID }?.active?.token
@@ -598,11 +650,13 @@ import Observation
       if !connected { interruptReaction() }
       error = nil
     } catch {
-      guard generation == gameGeneration else { return }
+      guard generation == gameGeneration, currentConnection(connection) else { return }
       self.error = error.localizedDescription
       // A lost start acknowledgement is resolved from its persisted authorization.
-      if let state = try? await api.joinLiveRoom(code: code) { reconcile(state) }
-      if generation == gameGeneration { interruptReaction() }
+      let state = try? await api.joinLiveRoom(code: code)
+      guard generation == gameGeneration, currentConnection(connection) else { return }
+      if let state { reconcile(state) }
+      interruptReaction()
     }
   }
   func submitReaction(outcome: String, milliseconds: Int?) {
@@ -623,15 +677,18 @@ import Observation
   func flushReaction() async {
     guard let command = reactionPending, !reactionSending else { return }
     let generation = gameGeneration
+    let connection = connectionGeneration
     reactionSending = true
     defer { if generation == gameGeneration { reactionSending = false } }
     do {
       let state = try await api.reactionCommand(code: code, command: command)
-      guard generation == gameGeneration else { return }
+      guard generation == gameGeneration, currentConnection(connection) else { return }
       reconcile(state)
       error = nil
     } catch {
-      if generation == gameGeneration { self.error = "Your result is saved on this device. Reconnect or tap Retry Saving." }
+      if generation == gameGeneration, currentConnection(connection) {
+        self.error = "Your result is saved on this device. Reconnect or tap Retry Saving."
+      }
     }
   }
   func submitNumber() async {
@@ -641,6 +698,7 @@ import Observation
       !numberDraft.isEmpty
     else { return }
     let generation = gameGeneration
+    let connection = connectionGeneration
     numberSubmitting = true
     defer { if generation == gameGeneration { numberSubmitting = false } }
     // An uncertain response retries the exact same command, including its answer and UUID.
@@ -655,7 +713,7 @@ import Observation
     }
     do {
       let ack = try await socket.ask("room:command", Envelope(code: code, command: command))
-      guard generation == gameGeneration else { return }
+      guard generation == gameGeneration, currentConnection(connection) else { return }
       if let state = ack.state { reconcile(state) }
       if numberPlayer?.phase == "cleared" || numberPlayer?.phase == "finished" {
         pendingNumberCommand = nil
@@ -664,7 +722,7 @@ import Observation
     } catch is CancellationError {
       // Reconnecting; the pending command is kept and flushed after resubscribing.
     } catch {
-      guard generation == gameGeneration else { return }
+      guard generation == gameGeneration, currentConnection(connection) else { return }
       self.error = error.localizedDescription
       if let problem = error as? APIError, problem.status == 401 { socket.close() }
     }
@@ -771,12 +829,14 @@ import Observation
   }
 
   private func sendMemory(_ command: MemoryCommand, scope: UUID) async {
+    let connection = connectionGeneration
     struct Envelope: Encodable {
       let code: String
       let command: MemoryCommand
     }
     do {
       let ack = try await socket.ask("room:command", Envelope(code: code, command: command))
+      guard scope == memoryScope, currentConnection(connection) else { return }
       if let update = ack.memoryUpdate { reconcileMemory(update) }
       if let state = ack.state {
         reconcile(state)
@@ -790,7 +850,7 @@ import Observation
       }
       LiveTiming.event("Visual Memory receipt applied")
     } catch {
-      guard scope == memoryScope, !(error is CancellationError) else { return }
+      guard scope == memoryScope, currentConnection(connection), !(error is CancellationError) else { return }
       self.error = error.localizedDescription
       if let problem = error as? APIError, [400, 403, 409].contains(problem.status) {
         resetMemoryQueue()
@@ -806,6 +866,7 @@ import Observation
   ) async -> Bool {
     guard !busy, connected else { return false }
     let generation = gameGeneration
+    let connection = connectionGeneration
     busy = true
     defer { if generation == gameGeneration { busy = false } }
     struct Command: Encodable {
@@ -835,6 +896,7 @@ import Observation
     }
     do {
       let ack = try await socket.ask("room:command", Envelope(code: code, command: command))
+      guard generation == gameGeneration, currentConnection(connection) else { return false }
       if let state = ack.state { reconcile(state) }
       if generation == gameGeneration { error = nil }
       return true
@@ -842,7 +904,7 @@ import Observation
       // Reconnecting; the draft answer and submission UUID are kept for the resubscribe flush.
       return false
     } catch {
-      guard generation == gameGeneration else { return false }
+      guard generation == gameGeneration, currentConnection(connection) else { return false }
       self.error = error.localizedDescription
       // Refresh through the existing HTTP session endpoint; keep the same guest and submission UUID.
       if let problem = error as? APIError, problem.status == 401 { socket.close() }
@@ -880,14 +942,19 @@ import Observation
     guard await command(action: "rematch") else { return }
     if room?.status == "lobby" { return }
     guard let code = room?.rematchCode else { return }
+    let connection = connectionGeneration
     do {
       _ = try await api.joinLiveRoom(code: code)
+      guard currentConnection(connection) else { return }
       app.path = [.liveRoom(code)]
-    } catch { self.error = error.localizedDescription }
+    } catch {
+      if currentConnection(connection) { self.error = error.localizedDescription }
+    }
   }
 
   func leave() async -> Bool {
     guard !busy, let room else { return false }
+    let generation = runGeneration
     busy = true
     defer { busy = false }
     do {
@@ -899,6 +966,9 @@ import Observation
         try await api.leaveRoom(current)
       }
       return true
-    } catch { self.error = error.localizedDescription; return false }
+    } catch {
+      if !Task.isCancelled, runGeneration == generation { self.error = error.localizedDescription }
+      return false
+    }
   }
 }

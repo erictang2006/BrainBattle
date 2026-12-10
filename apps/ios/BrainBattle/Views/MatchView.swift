@@ -276,9 +276,12 @@ struct MatchView: View {
     }
   }
 
+  // Every 2s poll builds a new ServerClock, so keying on serverMilliseconds restarted the
+  // boundary task (and rewrote phaseNow) on every poll. Key on the clock offset instead:
+  // it only changes for a correction of roughly 250 ms or more.
   private var boundaryKey: [Double] {
     [
-      model.clock?.serverMilliseconds ?? 0, model.currentRound?.displayUntil ?? 0,
+      model.clock?.correctionBucket ?? 0, model.currentRound?.displayUntil ?? 0,
       model.currentRound?.deadline ?? 0, model.currentRound?.feedbackUntil ?? 0,
       scenePhase == .active ? 1 : 0,
     ]
@@ -293,9 +296,16 @@ struct MatchView: View {
       guard boundary > phaseNow else { continue }
       do {
         try await Task.sleep(for: .seconds(max(0, boundary - clock.milliseconds()) / 1000))
+        // Small corrections no longer restart this task. If the latest clock is still
+        // short of the boundary, wait out the remainder so the redraw is not spent early.
+        while let latest = model.clock {
+          let remaining: Double = boundary - latest.milliseconds()
+          guard remaining > 0 else { break }
+          try await Task.sleep(for: .seconds(remaining / 1000))
+        }
       } catch { return }
       guard !Task.isCancelled else { return }
-      phaseNow = max(boundary, clock.milliseconds())
+      phaseNow = max(boundary, (model.clock ?? clock).milliseconds())
       if boundary == round.deadline { await model.refresh() }
     }
   }
