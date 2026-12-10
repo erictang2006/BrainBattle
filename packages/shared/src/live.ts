@@ -13,10 +13,11 @@ export const liveCode = z
   .regex(/^[A-HJ-NP-Z2-9]{6}$/);
 export const POLISH_EXPERIENCE = 10;
 export const PROGRESSION_EXPERIENCE = 11;
+export const GHOST_EXPERIENCE = 12;
 export const progressionMode = z.enum(['automatic', 'ready']);
 export type ProgressionMode = z.infer<typeof progressionMode>;
 export type ProgressionGate = { turn: string; deadline: number; ready: string[]; countdownAt?: number; eligible: string[] };
-export const liveExperience = z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(QUICK_MATH_EXPERIENCE), z.literal(OBJECT_MEMORY_EXPERIENCE), z.literal(POLISH_EXPERIENCE), z.literal(PROGRESSION_EXPERIENCE)]);
+export const liveExperience = z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(QUICK_MATH_EXPERIENCE), z.literal(OBJECT_MEMORY_EXPERIENCE), z.literal(POLISH_EXPERIENCE), z.literal(PROGRESSION_EXPERIENCE), z.literal(GHOST_EXPERIENCE)]);
 const liveFormat = z.enum(['counting-boxes', 'visual-memory', 'number-memory', 'reaction-time', 'odd-one-out', 'quick-math', 'object-memory', 'mixed-battle']);
 export const createLiveInput = z
   .object({
@@ -158,6 +159,8 @@ export type LiveSnapshot = {
     roundWins: number;
     totalScore: number;
     rank: number;
+    ghostPoints?: number;
+    topGhost?: true;
   }[];
   round?: {
     number: number;

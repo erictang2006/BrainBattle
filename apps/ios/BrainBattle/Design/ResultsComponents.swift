@@ -116,15 +116,109 @@ struct FinalRankings<Row: View>: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Final rankings").font(theme.display(.title2)).accessibilityAddTraits(.isHeader)
-      ForEach(room.standings.sorted {
-        $0.rank == $1.rank ? $0.playerId < $1.playerId : $0.rank < $1.rank
-      }) { standing in
-        row(standing, room.players.first { $0.id == standing.playerId })
-      }
+      LiveRankingRows(room: room, row: row)
     }
     .padding(12)
     .frame(maxWidth: .infinity, alignment: .leading)
     .battleCard(theme.surface, radius: theme.controlRadius)
+  }
+}
+
+struct LiveRankingRows<Row: View>: View {
+  @Environment(\.battleTheme) private var theme
+  let room: LiveSnapshot
+  @ViewBuilder let row: (LiveStanding, LivePlayer?) -> Row
+
+  var body: some View {
+    let sorted = room.standings.sorted {
+      $0.rank == $1.rank ? $0.playerId < $1.playerId : $0.rank < $1.rank
+    }
+    if room.hasGhosts {
+      let forfeited = Set(room.players.filter(\.forfeited).map(\.id))
+      let survivors = sorted.filter { $0.ghostPoints == nil && !forfeited.contains($0.playerId) }
+      if !survivors.isEmpty {
+        section("Survivors", standings: survivors)
+      }
+      section("Ghosts", standings: sorted.filter { $0.ghostPoints != nil })
+      let left = sorted.filter { forfeited.contains($0.playerId) }
+      if !left.isEmpty {
+        section("Forfeited", standings: left)
+      }
+    } else {
+      rows(sorted)
+    }
+  }
+
+  private func section(_ title: String, standings: [LiveStanding]) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(title).font(.subheadline.bold()).foregroundStyle(theme.muted)
+        .accessibilityAddTraits(.isHeader)
+      rows(standings)
+    }
+  }
+
+  private func rows(_ standings: [LiveStanding]) -> some View {
+    ForEach(standings) { standing in
+      row(standing, room.players.first { $0.id == standing.playerId })
+    }
+  }
+}
+
+private struct GhostIcon: View {
+  var body: some View {
+    GeometryReader { geometry in
+      let scale = geometry.size.width / 20
+      Path { path in
+        path.move(to: CGPoint(x: 2, y: 18))
+        path.addLine(to: CGPoint(x: 2, y: 9))
+        path.addQuadCurve(to: CGPoint(x: 18, y: 9), control: CGPoint(x: 10, y: -6))
+        path.addLine(to: CGPoint(x: 18, y: 18))
+        path.addLine(to: CGPoint(x: 14, y: 15))
+        path.addLine(to: CGPoint(x: 10, y: 18))
+        path.addLine(to: CGPoint(x: 6, y: 15))
+        path.closeSubpath()
+        path.addEllipse(in: CGRect(x: 6, y: 8, width: 2.5, height: 3))
+        path.addEllipse(in: CGRect(x: 11.5, y: 8, width: 2.5, height: 3))
+      }.applying(CGAffineTransform(scaleX: scale, y: scale))
+        .fill(style: FillStyle(eoFill: true))
+    }.aspectRatio(1, contentMode: .fit).accessibilityHidden(true)
+  }
+}
+
+struct GhostBadge: View {
+  @Environment(\.battleTheme) private var theme
+  @ScaledMetric(relativeTo: .caption) private var iconSize = 16.0
+  let points: Int
+  var topGhost = false
+
+  var body: some View {
+    Label {
+      Text(topGhost ? "Top Ghost · \(points) pts" : "Ghost · \(points) pts")
+    } icon: {
+      GhostIcon().frame(width: iconSize, height: iconSize)
+    }
+    .font(.caption.bold()).foregroundStyle(theme.purple)
+    .monospacedDigit()
+    .accessibilityLabel(topGhost ? "Top Ghost, \(points) ghost points" : "Ghost, \(points) ghost points")
+  }
+}
+
+struct GhostIntroduction: View {
+  @Environment(\.battleTheme) private var theme
+  @ScaledMetric(relativeTo: .headline) private var iconSize = 28.0
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 10) {
+      GhostIcon().frame(width: iconSize, height: iconSize).foregroundStyle(theme.purple)
+      VStack(alignment: .leading, spacing: 4) {
+        Text("You’re a ghost!").font(.headline).accessibilityAddTraits(.isHeader)
+        Text("Keep playing for ghost points. Answer before the survivors finish.")
+          .font(.subheadline).foregroundStyle(theme.muted)
+      }
+    }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+      .battleCard(theme.surface, radius: theme.controlRadius)
+      .accessibilityElement(children: .combine)
+      .accessibilityIdentifier("ghostIntroduction")
   }
 }
 
@@ -146,6 +240,9 @@ struct RankedResultRow: View {
       layout {
         VStack(alignment: .leading, spacing: 3) {
           Text(player?.name ?? "Player").font(theme.label(.subheadline))
+          if let points = standing.ghostPoints {
+            GhostBadge(points: points, topGhost: standing.topGhost == true)
+          }
           if let detail {
             Text(detail).font(.footnote).foregroundStyle(theme.muted)
           }

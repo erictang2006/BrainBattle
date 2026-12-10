@@ -11,7 +11,11 @@ rooms rather than automatically entering an old async run.
 Friends opens Create/Join directly. Creation immediately reserves a six-character
 code for an eight-person room. The host opens Choose a Game using the same Games cards; selection updates the shared lobby and resets readiness. Two
 players can start, and more may join before Start without recreating the room.
-The updated client creates `experienceVersion: 10` Friends rooms with the refined game rules and seven-stage Mixed Battle. Existing rooms retain their saved rules, capacity, and lineup. Earlier clients receive an update message for rooms that require a newer capability.
+The updated client creates `experienceVersion: 12` Friends rooms with configurable
+progression and Ghost Mode for four standalone elimination games. Mixed Battle
+retains its seven stages. Existing rooms retain their saved rules, capacity, and
+lineup. Earlier clients receive an update message in rooms that require a newer
+capability. [Ghost Mode](../../docs/GHOST_MODE.md)
 
 ### Start the backend and run the app
 

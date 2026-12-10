@@ -1,11 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { getGame } from '@brain/games';
 import type { LiveSnapshot, LiveResult } from '@brain/shared';
+import { becomeGhost, recordGhostRound, type GhostRunner } from './ghost-mode.js';
 const game = (s: BoxSurvival) => getGame('counting-boxes', s.rulesVersion ?? 5);
 export type BoxSurvival = {
   rulesVersion?: number;
   reviewUntil?: number;
   automatic?: boolean;
+  ghostMode?: true;
   ready?: string[];
   revealDurationMs?: number;
   readyDeadline?: number;
@@ -13,7 +15,7 @@ export type BoxSurvival = {
   level: number;
   endsAt: number;
   solo: boolean;
-  players: { playerId: string; completedLevel: number; eliminated: boolean; left: boolean }[];
+  players: (GhostRunner & { completedLevel: number; eliminated: boolean; left: boolean })[];
   seed: string;
   startsAt: number;
   displayUntil: number;
@@ -22,10 +24,11 @@ export type BoxSurvival = {
   nextAt?: number;
   finished: boolean;
 };
-export function startBoxes(ids: string[], now: number, solo: boolean, rulesVersion = 5, automatic?: boolean): BoxSurvival {
+export function startBoxes(ids: string[], now: number, solo: boolean, rulesVersion = 5, automatic?: boolean, ghosts = false): BoxSurvival {
   const s: BoxSurvival = {
     rulesVersion,
     ...(automatic !== undefined ? { automatic } : {}),
+    ...(ghosts && !solo && rulesVersion === 8 ? { ghostMode: true } : {}),
     level: 1,
     endsAt: now + 600000,
     solo,
@@ -117,7 +120,7 @@ export function submitBoxes(
   const p = s.players.find((p) => p.playerId === id);
   if (
     !p ||
-    p.eliminated ||
+    (p.eliminated && !p.ghost) ||
     p.left ||
     s.finished ||
     s.nextAt !== undefined ||
@@ -125,6 +128,7 @@ export function submitBoxes(
     level !== s.level ||
     now < s.displayUntil ||
     now >= s.deadline ||
+    (p.ghost && now >= s.endsAt) ||
     s.results.some((r) => r.playerId === id)
   )
     return;
@@ -154,7 +158,8 @@ export function boxesRound(s: BoxSurvival, now: number, gateDisplay = false): No
       ? {
           results: s.results,
           reveal: { puzzle: generated!.puzzle, correctAnswer: generated!.answer },
-          winners: s.results.filter((r) => r.correct).map((r) => r.playerId),
+          winners: s.results.filter(r => r.correct && !s.players.some(p =>
+            p.playerId === r.playerId && p.ghost && p.ghost.eliminatedTurn < s.level)).map(r => r.playerId),
         }
       : {}),
   };
@@ -210,9 +215,16 @@ function advanceManualBoxes(s: BoxSurvival, now: number): boolean {
       forfeited: p.left, submittedAnswer: null });
   }
   if (!active.every(p => s.results.some(r => r.playerId === p.playerId))) return false;
+  for (const p of s.players) {
+    if (p.ghost && !p.left)
+      recordGhostRound(p.ghost, s.level, Number(s.results.some(r => r.playerId === p.playerId && r.correct)));
+  }
   for (const p of active) {
     if (s.results.find(r => r.playerId === p.playerId)!.correct && !p.left) p.completedLevel = s.level;
-    else p.eliminated = true;
+    else {
+      p.eliminated = true;
+      if (s.ghostMode && !p.left) p.ghost = becomeGhost(s.level);
+    }
   }
   const count = game(s).generate(s.seed, s.level).answer;
   s.revealDurationMs = Math.min(3500, Math.max(1200, count * 100));

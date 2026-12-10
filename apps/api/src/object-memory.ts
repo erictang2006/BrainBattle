@@ -2,14 +2,15 @@ import { randomBytes } from 'node:crypto';
 import { objectMemoryLevel, objectMemoryRules, objectMemoryTimings as timing } from '@brain/games';
 import type { ObjectMemoryFeedback, ObjectMemoryView } from '@brain/shared';
 import { AppError } from './errors.js';
+import { becomeGhost, recordGhostRound, type GhostRunner } from './ghost-mode.js';
 
-type Runner = {
-  playerId: string;
+type Runner = GhostRunner & {
   lives: number;
   correct: number;
   incorrect: number;
   levelReached: number;
   levelCorrect: number;
+  ghostCorrect?: number;
   index: number;
   opensAt: number;
   left?: true;
@@ -20,6 +21,7 @@ export type ObjectMemoryState = {
   seed: string;
   rulesVersion: number;
   mode: 'solo' | 'friends' | 'mixed';
+  ghostMode?: true;
   level: number;
   stageStartedAt: number;
   memorizeAt: number;
@@ -42,15 +44,17 @@ function currentPuzzle(game: ObjectMemoryState) {
 
 const rules = (state: ObjectMemoryState) => objectMemoryRules(state.level, state.mode === 'mixed', state.rulesVersion);
 const active = (p: Runner) => p.lives > 0 && !p.left;
-const needsAnswer = (p: Runner, questionCount: number) => active(p) && p.index <= questionCount;
+const playing = (p: Runner) => !p.left && (p.lives > 0 || p.ghost !== undefined);
+const needsAnswer = (p: Runner, questionCount: number) => playing(p) && p.index <= questionCount;
 const deadline = (state: ObjectMemoryState, p: Runner) =>
   Math.min(p.opensAt + timing.answerMs, state.endsAt ?? Infinity);
 
-export function startObjectMemory(ids: string[], now: number, mode: ObjectMemoryState['mode'], rulesVersion = 1): ObjectMemoryState {
+export function startObjectMemory(ids: string[], now: number, mode: ObjectMemoryState['mode'], rulesVersion = 1, ghosts = false): ObjectMemoryState {
   const memorizeAt = now + timing.countdownMs;
   const recognizeAt = memorizeAt + objectMemoryRules(1, mode === 'mixed', rulesVersion).memorizeMs;
   return {
     seed: randomBytes(32).toString('hex'), rulesVersion, mode, level: 1, phase: 'study',
+    ...(ghosts && mode === 'friends' ? { ghostMode: true } : {}),
     stageStartedAt: now, memorizeAt, recognizeAt,
     endsAt: mode === 'mixed' ? now + timing.mixedLimitMs : undefined,
     players: ids.map(playerId => ({
@@ -60,16 +64,21 @@ export function startObjectMemory(ids: string[], now: number, mode: ObjectMemory
   };
 }
 
-function applyAnswer(p: Runner, correct: boolean, now: number, selected?: boolean) {
+function applyAnswer(game: ObjectMemoryState, p: Runner, correct: boolean, now: number, selected?: boolean) {
   const until = now + (correct ? timing.correctMs : timing.wrongMs);
-  p.feedback = { index: p.index++, correct, selected, until };
+  p.feedback = { index: p.index++, correct, selected, until, ...(p.ghost ? { ghostAnswer: true } : {}) };
   p.opensAt = until;
+  if (p.ghost) {
+    if (correct) p.ghostCorrect = (p.ghostCorrect ?? 0) + 1;
+    return;
+  }
   if (correct) {
     p.correct++;
     p.levelCorrect++;
   } else {
     p.incorrect++;
     p.lives--;
+    if (game.ghostMode && p.lives === 0) p.ghost = becomeGhost(game.level);
   }
 }
 
@@ -94,8 +103,9 @@ export function advanceObjectMemory(game: ObjectMemoryState, now: number) {
     game.recognizeAt = game.memorizeAt + rules(game).memorizeMs;
     game.phase = 'study';
     delete game.reviewUntil;
-    for (const p of survivors()) {
-      p.levelCorrect = 0;
+    for (const p of game.players.filter(playing)) {
+      if (!p.ghost) p.levelCorrect = 0;
+      delete p.ghostCorrect;
       p.index = 1;
       p.opensAt = game.recognizeAt;
       delete p.feedback;
@@ -108,10 +118,10 @@ export function advanceObjectMemory(game: ObjectMemoryState, now: number) {
   const count = rules(game).questions;
   if (game.phase === 'recognition') {
     const through = Math.min(now, game.endsAt ?? Infinity);
-    for (const p of survivors()) {
+    for (const p of game.players) {
       // Settle an offline player's missed windows on their original deadlines.
       while (needsAnswer(p, count) && p.opensAt < (game.endsAt ?? Infinity) && deadline(game, p) <= through)
-        applyAnswer(p, false, deadline(game, p));
+        applyAnswer(game, p, false, deadline(game, p));
     }
   }
   if (hardStop) {
@@ -121,8 +131,12 @@ export function advanceObjectMemory(game: ObjectMemoryState, now: number) {
 
   const remaining = survivors();
   const pending = remaining.some(p => needsAnswer(p, count));
-  const showingFeedback = game.players.some(p => (p.feedback?.until ?? 0) > now);
+  const showingFeedback = game.players.some(p => !p.feedback?.ghostAnswer && (p.feedback?.until ?? 0) > now);
   if (showingFeedback || (remaining.length && (game.phase !== 'recognition' || pending))) return false;
+  if (game.phase === 'recognition')
+    for (const p of game.players) {
+      if (p.ghost && !p.left) recordGhostRound(p.ghost, game.level, p.ghostCorrect ?? 0, count);
+    }
   if (remaining.length === 0 || (game.mode === 'friends' && remaining.length === 1) ||
       (game.mode === 'mixed' && game.level >= timing.mixedLevels)) {
     finish(game, game.mode === 'friends' && remaining.length === 1 ? remaining[0] : undefined);
@@ -146,7 +160,7 @@ export function submitObjectMemory(
   if (!needsAnswer(p, rules(game).questions) || index !== p.index || now < p.opensAt || now >= deadline(game, p))
     throw new AppError(409, 'This object is no longer accepting answers.');
   const question = currentPuzzle(game).questions[index - 1];
-  applyAnswer(p, seen === question.seen, now, seen);
+  applyAnswer(game, p, seen === question.seen, now, seen);
 }
 
 export function leaveObjectMemory(game: ObjectMemoryState, id: string) {
@@ -197,7 +211,7 @@ export function objectMemoryProgress(game: ObjectMemoryState): ObjectMemoryView 
 export function objectMemoryPrivate(game: ObjectMemoryState, id: string, now: number): ObjectMemoryView['you'] {
   const p = game.players.find(player => player.playerId === id);
   if (!p || p.left || now >= (game.endsAt ?? Infinity)) return;
-  if (game.phase === 'study' && active(p) && now >= game.memorizeAt && now < game.recognizeAt)
+  if (game.phase === 'study' && playing(p) && now >= game.memorizeAt && now < game.recognizeAt)
     return { collection: currentPuzzle(game).collection };
   if (game.phase !== 'recognition') return;
   if (p.feedback && now < p.feedback.until)

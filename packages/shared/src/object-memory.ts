@@ -37,6 +37,7 @@ export type ObjectMemoryProgress = {
 export type ObjectMemoryFeedback = {
   index: number;
   correct: boolean;
+  ghostAnswer?: true;
   selected?: boolean;
   until: number;
   object?: MemoryObject;

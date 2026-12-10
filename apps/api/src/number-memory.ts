@@ -6,11 +6,13 @@ import {
   type NumberMemoryView,
 } from '@brain/shared';
 import { numberMemoryNumber, numberMemoryRules } from '@brain/games';
+import { becomeGhost, recordGhostRound, type GhostRunner } from './ghost-mode.js';
 
-type NumberPlayer = Omit<NumberPlayerView, 'number' | 'correctNumber'> & { submissionId?: string };
+type NumberPlayer = Omit<NumberPlayerView, 'number' | 'correctNumber'> & GhostRunner & { submissionId?: string };
 const deliveryAllowanceMs = 1250;
 export type NumberState = {
   refined?: boolean;
+  ghostMode?: true;
   elimination?: boolean;
   reveal?: NumberMemoryView['reveal'];
   finished?: boolean;
@@ -30,6 +32,7 @@ function newTurn(p: NumberPlayer, startsAt: number, solo: boolean) {
   delete p.nextAt;
   delete p.submittedAnswer;
   delete p.submissionId;
+  delete p.finishReason;
 }
 export function startNumberMemory(
   ids: string[],
@@ -38,11 +41,13 @@ export function startNumberMemory(
   elimination = false,
   refined = false,
   allowDeliveryTime = false,
+  ghosts = false,
 ): NumberState {
   const startsAt = now + (solo || refined ? 1000 : 4000);
   return {
     elimination,
     refined,
+    ...(ghosts && elimination && !solo ? { ghostMode: true } : {}),
     seed: randomBytes(32).toString('hex'),
     startsAt,
     endsAt: solo ? null : startsAt + NUMBER_MATCH_MS,
@@ -67,17 +72,18 @@ export function advanceNumberMemory(state: NumberState, now: number, prepared = 
   if (state.elimination && state.finished) return true;
   if (state.elimination && state.reveal) {
     if (now < state.reveal.nextAt) return false;
-    const remaining = state.players.filter((p) => p.phase !== 'finished');
+    const remaining = state.players.filter((p) => !p.ghost && p.phase !== 'finished');
     if (remaining.length <= 1 || remaining[0].level >= 30 || now >= state.endsAt!) {
       state.finished = true;
-      for (const p of remaining) {
+      for (const p of state.players.filter(p => p.phase !== 'finished')) {
         p.phase = 'finished';
         p.finishReason = 'time';
       }
       return true;
     }
-    for (const p of remaining) {
-      p.level++;
+    for (const p of state.players) {
+      if (p.finishReason === 'left' || (!p.ghost && p.phase === 'finished')) continue;
+      p.level = state.reveal.level + 1;
       newTurn(p, now + (prepared ? 0 : 1000), false);
     }
     delete state.reveal;
@@ -104,30 +110,36 @@ export function advanceNumberMemory(state: NumberState, now: number, prepared = 
     if (p.phase === 'recall' && p.answerDeadline !== null && now >= p.answerDeadline) {
       p.phase = 'finished';
       p.finishReason = 'inactive';
+      if (state.ghostMode && !p.ghost) p.ghost = becomeGhost(p.level);
     }
   }
   if (state.elimination) {
     const level = Math.max(...state.players.map((p) => p.level));
     const current = state.players.filter(
       (p) =>
-        p.level === level &&
+        p.level === level && (!p.ghost || p.ghost.eliminatedTurn === level) &&
         (p.phase !== 'finished' ||
           p.submittedAnswer !== undefined ||
           p.finishReason === 'inactive' ||
           p.finishReason === 'left' || (state.refined && p.finishReason === 'time')),
     );
     if (current.every((p) => p.phase === 'cleared' || p.phase === 'finished')) {
+      const ghosts = state.players.filter(p => p.ghost && p.ghost.eliminatedTurn < level && p.finishReason !== 'left');
       state.reveal = {
         level,
         number: numberMemoryNumber(state.seed, level),
         nextAt: now + (state.refined ? current.every(p=>p.phase==='cleared') ? 2000 : 6000 : 4000),
-        players: current.map((p) => ({
+        players: [...current, ...ghosts].map((p) => ({
           playerId: p.playerId,
           answer: p.submittedAnswer ?? null,
           correct: p.phase === 'cleared',
-          advances: p.phase === 'cleared',
+          advances: !p.ghost && p.phase === 'cleared',
         })),
       };
+      for (const p of ghosts) {
+        recordGhostRound(p.ghost!, level, Number(p.phase === 'cleared'));
+        if (p.phase !== 'cleared') p.phase = 'finished';
+      }
     }
     return false;
   }
@@ -162,18 +174,22 @@ export function submitNumberMemory(
   const canAnswer = p.phase === 'recall' ||
     (p.phase === 'display' && p.deliveryAllowanceMs !== undefined && now >= nominalEnd);
   if (p.level !== level || !canAnswer) return;
+  if (p.ghost && (state.reveal || now >= p.answerDeadline! || now >= state.endsAt!)) return;
   // Bound what is persisted and revealed to every player; a correct answer never exceeds the level.
   p.submittedAnswer = answer.length > p.level + 1 ? answer.slice(0, p.level + 1) : answer;
   p.submissionId = submissionId;
   if (answer === numberMemoryNumber(state.seed, p.level)) {
-    p.completedLevel = p.level;
-    p.score = p.completedLevel * 1000;
+    if (!p.ghost) {
+      p.completedLevel = p.level;
+      p.score = p.completedLevel * 1000;
+    }
     p.phase = 'cleared';
     if (state.endsAt === null) p.nextAt = now + 1000;
     else delete p.nextAt;
   } else {
     p.phase = 'finished';
     p.finishReason = 'incorrect';
+    if (state.ghostMode && !p.ghost) p.ghost = becomeGhost(p.level);
   }
 }
 export function numberMemoryView(state: NumberState): NumberMemoryView {
@@ -182,7 +198,7 @@ export function numberMemoryView(state: NumberState): NumberMemoryView {
     reveal: state.reveal,
     startsAt: state.startsAt,
     endsAt: state.endsAt,
-    players: state.players.map(({ submissionId: _, ...p }) => ({
+    players: state.players.map(({ submissionId: _, ghost: _ghost, ...p }) => ({
       ...p,
       number: p.phase === 'display' ? numberMemoryNumber(state.seed, p.level) : undefined,
       correctNumber:

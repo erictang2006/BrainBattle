@@ -1,5 +1,9 @@
 # Object Memory
 
+In experience 12 Friends matches, a player who loses their last life can
+continue recognizing objects as a ghost. Ghost points begin with the next
+full level, and ghost prompts never extend play. [Ghost Mode](../GHOST_MODE.md)
+
 Object Memory is visual recognition for Practice Solo, two to eight players in Friends, and compatible Mixed Battle rooms. Memorize the exact objects, then choose **No** on the left or **Yes** on the right for one object at a time. Position in the original grid plays no part in the answer.
 
 Each player starts with three lives. A correct answer adds one point. A wrong answer or a missed six-second answer window costs one life. The next object unlocks after 120 ms for a correct answer or 500 ms for an error. Lives carry across levels. Solo continues until the player runs out of lives. In Friends, players recognize objects independently after the shared study window. Early finishers wait for the remaining players, and spectators cannot delay the level. A shared summary and three-second countdown follow each completed nonfinal level.

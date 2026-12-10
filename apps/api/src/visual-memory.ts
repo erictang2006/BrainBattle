@@ -1,6 +1,9 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { MEMORY_MATCH_MS, type MemoryPlayerView, type MemoryView } from '@brain/shared';
 import { visualMemoryPattern, visualMemoryRules, visualMemoryScore } from '@brain/games';
+import { becomeGhost, recordGhostRound, type GhostRunner } from './ghost-mode.js';
+
+type MemoryPlayer = MemoryPlayerView & GhostRunner;
 
 export type MemoryState = {
   patternVersion?: 2;
@@ -10,6 +13,7 @@ export type MemoryState = {
   patternFade?: boolean;
   refined?: boolean;
   shared?: boolean;
+  ghostTurn?: number;
   level?: number;
   attempt?: number;
   deadline?: number;
@@ -19,7 +23,7 @@ export type MemoryState = {
   seed: string;
   startsAt: number;
   endsAt: number | null;
-  players: MemoryPlayerView[];
+  players: MemoryPlayer[];
 };
 function patternTiming(startsAt: number, displayMs: number, fade: boolean) {
   if (!fade) return { displayUntil: startsAt + displayMs };
@@ -27,7 +31,7 @@ function patternTiming(startsAt: number, displayMs: number, fade: boolean) {
   const fadeOutAt = fullyVisibleAt + displayMs;
   return { fullyVisibleAt, fadeOutAt, displayUntil: fadeOutAt + 250 };
 }
-function newTurn(player: MemoryPlayerView, startsAt: number, fade = false) {
+function newTurn(player: MemoryPlayer, startsAt: number, fade = false) {
   const rules = visualMemoryRules(player.level);
   Object.assign(player, rules, {
     phase: 'prepare',
@@ -40,9 +44,9 @@ function newTurn(player: MemoryPlayerView, startsAt: number, fade = false) {
   delete player.nextAt;
   delete player.lifeLossReason;
   delete player.feedbackUntil;
-  player.score = visualMemoryScore(player.level, 0, player.totalMistakes);
+  if (!player.ghost) player.score = visualMemoryScore(player.level, 0, player.totalMistakes);
 }
-export function startMemory(ids: string[], now: number, solo: boolean, shared = false, refined = false, polished = false, quickTransitions = false, transitionMs?: number): MemoryState {
+export function startMemory(ids: string[], now: number, solo: boolean, shared = false, refined = false, polished = false, quickTransitions = false, transitionMs?: number, ghosts = false): MemoryState {
   const startsAt = now + (solo || refined ? 1000 : 4000);
   const state: MemoryState = {
     patternVersion: 2,
@@ -52,6 +56,7 @@ export function startMemory(ids: string[], now: number, solo: boolean, shared = 
     patternFade: refined,
     refined,
     shared: shared && !solo,
+    ...(ghosts && shared && !solo ? { ghostTurn: 1 } : {}),
     level: 1,
     attempt: 1,
     seed: randomBytes(32).toString('hex'),
@@ -101,13 +106,14 @@ export function advanceMemory(state: MemoryState, now: number) {
   }
   return state.players.every((p) => p.phase === 'finished');
 }
-function loseLife(p: MemoryPlayerView, now: number, reason: 'mistakes' | 'retry' | 'timeout' = 'mistakes') {
+function loseLife(p: MemoryPlayer, now: number, reason: 'mistakes' | 'retry' | 'timeout' = 'mistakes', ghostTurn?: number) {
   p.lifeLossReason = reason;
   p.lives--;
   p.mistakes = 0;
   if (p.lives === 0) {
     p.phase = 'finished';
     p.finishReason = 'eliminated';
+    if (ghostTurn !== undefined) p.ghost = becomeGhost(ghostTurn);
   } else {
     p.phase = 'lifeLost';
     p.nextAt = now + 1500;
@@ -126,6 +132,15 @@ export function tapMemory(state: MemoryState, playerId: string, tile: number, no
   if (tile >= p.gridSize * p.gridSize || tile < 0) throw new Error('Tile is outside this grid');
   if (p.correct.includes(tile) || p.wrong.includes(tile)) return;
   const pattern = patternFor(state, p);
+  if (p.ghost) {
+    if (now >= state.deadline! || now >= state.endsAt!) return;
+    (pattern.includes(tile) ? p.correct : p.wrong).push(tile);
+    if (p.correct.length === pattern.length) {
+      p.phase = 'cleared';
+      settleFeedback(state, p, now);
+    }
+    return;
+  }
   if (pattern.includes(tile)) {
     p.correct.push(tile);
     if (p.correct.length === pattern.length) {
@@ -141,7 +156,7 @@ export function tapMemory(state: MemoryState, playerId: string, tile: number, no
     p.mistakes++;
     p.totalMistakes++;
     if (p.mistakes === 3) {
-      loseLife(p, now);
+      loseLife(p, now, 'mistakes', state.ghostTurn);
       if (state.refined && !state.shared && p.lives > 0) p.nextAt = now + 700;
       settleFeedback(state, p, now);
     }
@@ -173,7 +188,7 @@ export function memoryView(state: MemoryState): MemoryView {
     reveal: state.reveal,
     startsAt: state.startsAt,
     endsAt: state.endsAt,
-    players: state.players.map((p) => ({
+    players: state.players.map(({ ghost: _, ...p }) => ({
       ...p,
       // Only sent to the owner by LiveService.forPlayer. Never send seeds or future patterns.
       highlighted:
@@ -186,9 +201,9 @@ export function memoryView(state: MemoryState): MemoryView {
 }
 
 function sharedTurn(s: MemoryState, startsAt: number) {
-  s.baseline = s.players.map(p => ({ playerId: p.playerId, mistakes: p.totalMistakes, hearts: p.lives, eligible: p.phase !== 'finished' }));
+  s.baseline = s.players.map(p => ({ playerId: p.playerId, mistakes: p.totalMistakes, hearts: p.lives, eligible: !p.ghost && p.phase !== 'finished' }));
   for (const p of s.players) {
-    if (p.phase === 'finished') continue;
+    if (p.finishReason === 'left' || (!p.ghost && p.phase === 'finished')) continue;
     p.level = s.level!;
     p.attempt = s.attempt!;
     newTurn(p, startsAt, s.patternFade === true);
@@ -200,47 +215,56 @@ function advanceSharedMemory(s: MemoryState, now: number): boolean {
   if (s.finished) return true;
   if (s.reveal) {
     if (now < s.reveal.nextAt) return false;
-    const alive = s.players.filter(p => p.phase !== 'finished');
+    const alive = s.players.filter(p => !p.ghost && p.phase !== 'finished');
     if (alive.length <= 1 || now >= s.endsAt! || s.level! >= 30) {
-      for (const p of alive) { p.phase = 'finished'; p.finishReason = 'time'; }
+      for (const p of s.players.filter(p => p.phase !== 'finished')) {
+        p.phase = 'finished';
+        if (!p.ghost) p.finishReason = 'time';
+      }
       s.finished = true;
       return true;
     }
     // A heart loss retries this shared level for everyone; no player moves ahead.
     if (alive.every(p => p.phase === 'cleared')) { s.level!++; s.attempt = 1; }
     else s.attempt = (s.attempt ?? 1) + 1;
+    if (s.ghostTurn !== undefined) s.ghostTurn++;
     sharedTurn(s, now + (s.quickTransitions ? 0 : s.refined ? 1000 : 3000));
     if (s.quickTransitions)
-      for (const p of alive) p.phase = 'display';
+      for (const p of s.players.filter(p => p.phase === 'prepare')) p.phase = 'display';
     return false;
   }
   for (const p of s.players) {
     if (p.phase === 'prepare' && now >= p.startsAt) p.phase = 'display';
     if (p.phase === 'display' && now >= p.displayUntil) p.phase = 'recall';
     if (p.phase === 'recall' && (now >= s.deadline! || now >= s.endsAt!)) {
-      loseLife(p, now, 'timeout');
-      settleFeedback(s, p, now);
-      if (p.lives === 0) p.eliminatedAt = (s.level ?? 1) * 100 + (s.attempt ?? 1);
+      if (p.ghost) p.phase = 'finished';
+      else {
+        loseLife(p, now, 'timeout', s.ghostTurn);
+        settleFeedback(s, p, now);
+        if (p.lives === 0) p.eliminatedAt = (s.level ?? 1) * 100 + (s.attempt ?? 1);
+      }
     }
   }
   if (s.transitionMs && now >= s.endsAt!) {
+    settleGhostMemory(s);
     for (const player of s.players) {
       if (player.phase !== 'finished') {
         player.phase = 'finished';
-        player.finishReason = 'time';
+        if (!player.ghost) player.finishReason = 'time';
       }
     }
     s.finished = true;
     return true;
   }
-  const pending = s.players.some(p => ['prepare', 'display', 'recall'].includes(p.phase));
+  const pending = s.players.some(p => !p.ghost && ['prepare', 'display', 'recall'].includes(p.phase));
   if (pending) return false;
+  settleGhostMemory(s);
   const eligible = s.players.filter(p=>s.baseline!.find(b=>b.playerId===p.playerId)?.eligible !== false);
   const heartEvent = eligible.some(p => s.baseline!.find(b=>b.playerId===p.playerId)!.hearts > p.lives || p.phase === 'finished');
   const mistakeEvent = eligible.some(p => p.totalMistakes > s.baseline!.find(b=>b.playerId===p.playerId)!.mistakes);
   const reviewMs = s.polished || !s.refined ? 5000 : heartEvent ? 6000 : mistakeEvent ? 4000 : 2000;
   const startsAt = s.polished ? Math.max(now, ...eligible.map(p => p.feedbackUntil ?? now)) : now;
-  const final = s.players.filter(p => p.phase !== 'finished').length <= 1 ||
+  const final = s.players.filter(p => !p.ghost && p.phase !== 'finished').length <= 1 ||
     now >= s.endsAt! || s.level! >= 30;
   s.reveal = {
     ...(s.polished ? { startsAt: s.quickTransitions ? now : startsAt } : {}),
@@ -250,11 +274,20 @@ function advanceSharedMemory(s: MemoryState, now: number): boolean {
     players: s.players.map(p => {
       const before = s.baseline!.find(b => b.playerId === p.playerId)!;
       return { playerId: p.playerId, completed: p.phase === 'cleared',
-        mistakes: p.totalMistakes - before.mistakes, heartsLost: before.hearts - p.lives,
-        hearts: p.lives, eliminated: p.phase === 'finished' };
+        mistakes: p.ghost && !before.eligible ? p.wrong.length : p.totalMistakes - before.mistakes,
+        heartsLost: before.hearts - p.lives, hearts: p.lives, eliminated: !!p.ghost || p.phase === 'finished' };
     }),
   };
   return false;
+}
+
+function settleGhostMemory(s: MemoryState) {
+  if (s.ghostTurn === undefined) return;
+  for (const p of s.players) {
+    if (!p.ghost || p.finishReason === 'left') continue;
+    recordGhostRound(p.ghost, s.ghostTurn, p.correct.length - p.wrong.length, p.targetCount);
+    if (p.phase !== 'cleared') p.phase = 'finished';
+  }
 }
 
 function patternFor(s: MemoryState, p: MemoryPlayerView) {

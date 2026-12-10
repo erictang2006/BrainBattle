@@ -60,6 +60,8 @@ struct LiveStanding: Decodable, Identifiable, Sendable {
   let roundWins: Int
   let totalScore: Int
   let rank: Int
+  var ghostPoints: Int? = nil
+  var topGhost: Bool? = nil
 }
 struct LiveLineup: Decodable, Identifiable, Sendable {
   var id: Int { number }
@@ -153,6 +155,10 @@ struct LiveSnapshot: Decodable, Sendable {
   var serverNow: Double
   let players: [LivePlayer]
   let standings: [LiveStanding]
+  var hasGhosts: Bool { standings.contains { $0.ghostPoints != nil } }
+  func ghostPoints(for playerID: String) -> Int? {
+    standings.first { $0.playerId == playerID }?.ghostPoints
+  }
   let nextAt: Double?
   var canContinueWithoutOffline: Bool? = nil
   let rematchCode: String?
@@ -180,7 +186,8 @@ enum LiveExperience {
   static let quickMath = 8
   static let objectMemory = 9
   static let polish = 10
-  static let current = 11
+  static let progression = 11
+  static let current = 12
   static let header = "X-Brain-Live-Experience"
 }
 

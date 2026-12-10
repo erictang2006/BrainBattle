@@ -1,5 +1,9 @@
 # Visual Memory
 
+In experience 12 Friends matches, eliminated players continue with the same
+patterns as ghosts. Their tile feedback uses the existing private receipts.
+Only survivors control level progression. [Ghost Mode](../../docs/GHOST_MODE.md)
+
 Current local behavior as of December 9, 2026. New Solo, Friends and Mixed runs use
 experience version 10. Saved older rooms retain their stored clocks and rules.
 
