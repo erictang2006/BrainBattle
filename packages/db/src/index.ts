@@ -44,8 +44,10 @@ export async function isGuestDeleted(db: Database | Transaction, id: string) {
 //      so it cannot interleave with a block or restriction of that caller.
 //   3. Row locks on live_rooms and matches, in ascending id when a transaction
 //      locks several rows of one table, matches before live_rooms.
-// Allocation locks (184051, 5) and (184052, guest) come after step 1 in
-// transactions that never take step 2 locks.
+// Allocation locks (184051, 5) and (184052, guest) come after steps 1 and 2 and are
+// never held while waiting for a step 2 lock.
+// Writes that create guest-owned state a restriction must see (room or challenge
+// creation, challenge rematch, enrollment) also take their caller's key shared.
 
 // Acquire before taking any row lock or reading data that a write may copy.
 export async function lockGuestData(tx: Transaction, exclusive = false) {

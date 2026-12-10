@@ -7,6 +7,7 @@ import { AccountDeletion } from '../apps/api/src/account-deletion.js';
 import { ModerationService } from '../apps/api/src/moderation.js';
 import { PhotoAvatars, type AvatarStorage } from '../apps/api/src/photo-avatars.js';
 import { GameService } from '../apps/api/src/service.js';
+import { LiveService } from '../apps/api/src/live-service.js';
 
 // Guest-triggered safety writes must not take the global exclusive fence: a waiting
 // exclusive request queues every gameplay write behind it. These tests record the
@@ -59,9 +60,12 @@ function recording() {
       if (property !== 'transaction') return Reflect.get(target, property, receiver);
       return (work: (tx: Transaction) => Promise<unknown>, config?: unknown) =>
         target.transaction(async (tx) => {
-          const result = await work(tx);
-          seen.push(await heldLocks(tx));
-          return result;
+          try {
+            return await work(tx);
+          } finally {
+            // Also on failure: the rollback runs after this read, so the locks are still held.
+            seen.push(await heldLocks(tx));
+          }
         }, config as never);
     },
   }) as Database;
@@ -187,10 +191,54 @@ it('scopes avatar clear, review and preset rename to the owner while deletion st
   expect(last()).toContainEqual(fence('ExclusiveLock'));
 });
 
+it('makes guest-owned creations wait for a restriction or block of their guest', async () => {
+  const [host, peer] = await Promise.all([guest(), guest()]);
+  const { probe, seen, last } = recording();
+  const live = new LiveService(probe, () => now);
+  const games = new GameService(probe, origin, () => now);
+  // The write is the first transaction of each call; a read-back view may follow it.
+  const shared = async (id: string, write: Promise<unknown>) => {
+    const first = seen.length;
+    await write;
+    expectScoped(seen[first], await guestLocks([id], 'ShareLock'));
+  };
+
+  await shared(host.id, live.create(host.id, { experienceVersion: 5 }));
+  const challenge = await games.create(host.id, 'challenge');
+  expectScoped(seen.at(-2)!, await guestLocks([host.id], 'ShareLock'));
+  await shared(host.id, games.commitEnrollment(host.id, undefined, {
+    proofDigest: randomUUID(), guestId: host.id, sessionCiphertext: 'fixture', expiresAt: now + 60_000,
+  }));
+  await shared(peer.id, games.claim(challenge.inviteUrl!.split('/').at(-1)!, peer.id));
+  // Plain round reads and writes stay on the shared fence alone.
+  await games.view(challenge.id, peer.id);
+  expect(last().filter((lock) => lock.class === '184053')).toEqual([]);
+});
+
+it('verifies a block before locking the target, so an arbitrary UUID cannot stall that guest', async () => {
+  const [actor, victim, peer] = await Promise.all([guest(), guest(), guest()]);
+  const room = await server.live.create(actor.id, { experienceVersion: 5 });
+  await server.live.join(room.code, peer.id, 5);
+  const { probe, last } = recording();
+  const moderation = new ModerationService(probe, server.live, () => now);
+  await expect(moderation.block(actor.id, { targetId: victim.id, contextId: room.id, contextKind: 'room' }))
+    .rejects.toMatchObject({ statusCode: 409 });
+  expect(last().filter((lock) => lock.class === '184053')).toEqual([]);
+  await moderation.block(actor.id, { targetId: peer.id, contextId: room.id, contextKind: 'room' });
+  expectScoped(last(), await guestLocks([actor.id, peer.id]));
+  // A repeat after the room is gone still succeeds without taking any guest lock.
+  await expect(moderation.block(actor.id, { targetId: peer.id, contextId: randomUUID(), contextKind: 'room' }))
+    .resolves.toEqual({ rooms: [] });
+  expect(last().filter((lock) => lock.class === '184053')).toEqual([]);
+});
+
 it('limits preset renames and avatar clears per guest', async () => {
   const [owner, other] = await Promise.all([guest(), guest()]);
   const preset = (user: Guest) => request(user, 'PATCH', 'profile', { name: 'Preset Player', avatarId: 'owl', usePreset: true });
   const clear = (user: Guest) => request(user, 'DELETE', 'profile/avatar');
+  // Rejected names never reach the locked write and are not charged.
+  for (let i = 0; i < 12; i++)
+    expect((await request(owner, 'PATCH', 'profile', { name: 'ＦＵＣＫ', usePreset: true })).statusCode).toBe(400);
   for (let i = 0; i < 10; i++) {
     expect((await preset(owner)).statusCode).toBe(200);
     expect((await clear(owner)).statusCode).toBe(200);

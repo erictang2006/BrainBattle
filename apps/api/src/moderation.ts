@@ -230,7 +230,15 @@ export class ModerationService {
   async block(actor: string, input: Interaction) {
     return this.db.transaction(async (tx) => {
       await lockGuestData(tx);
+      await requireGuest(tx, actor);
+      // Verify the interaction before locking, so a caller cannot use an arbitrary UUID to
+      // stall that guest. A repeat of an existing block needs no lock and writes nothing.
+      const [existing] = await tx.select({ id: playerBlocks.blockedId }).from(playerBlocks)
+        .where(and(eq(playerBlocks.blockerId, actor), eq(playerBlocks.blockedId, input.targetId)));
+      if (existing) return { rooms: [] };
+      await verifyInteraction(tx, actor, input);
       // Both sides: a join, rematch or claim by either guest waits for the block to commit.
+      // Everything below re-reads and re-verifies under the lock.
       await lockGuests(tx, [actor, input.targetId], true);
       await requireGuest(tx, actor);
       const own = await tx

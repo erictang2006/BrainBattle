@@ -165,6 +165,8 @@ export class LiveService {
       : 1;
     const code = await this.db.transaction(async (tx) => {
       await lockGuestData(tx);
+      // Creates state a restriction must see: wait for any block or restriction of this guest.
+      await lockGuests(tx, [playerId], false);
       await requireActiveGuest(tx, playerId);
       const [profile] = await tx.select().from(profiles).where(eq(profiles.id, playerId));
       if (!profile) throw new AppError(401, 'Restore your guest profile first.');

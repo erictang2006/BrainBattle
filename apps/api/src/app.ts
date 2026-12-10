@@ -941,7 +941,8 @@ export async function createApp(options: Options) {
   app.patch('/api/profile', async (req, reply) => {
     const id = await identify(req, reply);
     const input = profileInput.parse(req.body);
-    if (input.usePreset === true) avatarChangeBudget(id, 'preset');
+    // Charge only requests that pass validation and reach the locked write.
+    if (input.usePreset === true && acceptedDisplayName(input.name)) avatarChangeBudget(id, 'preset');
     return service.rename(id, input.name, input.avatarId, input.usePreset);
   });
   app.get('/api/profile/avatar', async (req, reply) => {

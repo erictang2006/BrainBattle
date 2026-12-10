@@ -54,6 +54,8 @@ export class GameService {
     try {
       return await this.db.transaction(async (tx) => {
         await lockGuestData(tx);
+        // A restriction deletes enrollments: do not insert one behind its back.
+        await lockGuests(tx, [id], false);
         await requireGuest(tx, id);
         const profile = await this.ensureProfile(tx, id);
         if (name) await tx.update(profiles).set({ name }).where(eq(profiles.id, id));
@@ -136,6 +138,8 @@ export class GameService {
     rulesVersion = roundCount === 10 ? 4 : rulesVersion;
     const id = await this.db.transaction(async (tx) => {
       await lockGuestData(tx);
+      // Creates state a restriction must see: wait for any block or restriction of this guest.
+      await lockGuests(tx, [playerId], false);
       await requireGuest(tx, playerId);
       return allocate(tx, playerId, key, `match:create:${mode}:${rulesVersion}:${roundCount}`, this.now(),
         () => this.insertMatch(tx, playerId, mode, rulesVersion, roundCount));
@@ -196,9 +200,12 @@ export class GameService {
     id: string,
     playerId: string,
     work: (tx: Tx, match: Match) => Promise<T>,
+    createsGuestState = false,
   ) {
     return this.db.transaction(async (tx) => {
       await lockGuestData(tx);
+      // Only a rematch creates state (a new challenge) that a restriction must see.
+      if (createsGuestState) await lockGuests(tx, [playerId], false);
       await requireGuest(tx, playerId);
       const [match] = await tx.select().from(matches).where(eq(matches.id, id)).for('update');
       if (!match || (match.hostId !== playerId && match.guestId !== playerId))
@@ -350,7 +357,7 @@ export class GameService {
       if (!old.yoursComplete) throw new AppError(409, 'Finish your rounds before a rematch.');
       return allocate(tx, playerId, key, `match:rematch:${id}`, this.now(),
         () => this.insertMatch(tx, playerId, old.mode, old.rounds.length === 10 ? 4 : RULES_VERSION, old.rounds.length));
-    });
+    }, true);
     return this.view(next, playerId);
   }
   private async project(tx: Tx, match: Match, playerId: string): Promise<MatchView> {
