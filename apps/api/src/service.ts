@@ -1,7 +1,7 @@
 import { retireAvatarRecords } from './avatar-records.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq, isNull, lte, sql } from 'drizzle-orm';
-import { attempts, guestEnrollments, lockGuestData, matches, profiles, readRows, rounds, type Database } from '@brain/db';
+import { attempts, guestEnrollments, lockGuestData, lockGuests, matches, profiles, readRows, rounds, type Database } from '@brain/db';
 import { getGame } from '@brain/games';
 import {
   DEFAULT_ROUNDS,
@@ -91,7 +91,9 @@ export class GameService {
     const safe = acceptedDisplayName(name);
     if (!safe) throw new AppError(400, "Choose a respectful display name using 2–24 letters, numbers, spaces, underscores or hyphens.");
     return this.db.transaction(async (tx) => {
-      await lockGuestData(tx, usePreset === true);
+      await lockGuestData(tx);
+      // A preset retires the photo, so it must not interleave with a review approving it.
+      if (usePreset) await lockGuests(tx, [id], true);
       await requireGuest(tx, id);
       await tx.update(profiles).set({ name: safe, ...(avatarId ? { avatarId } : {}) })
         .where(eq(profiles.id, id));
@@ -172,6 +174,8 @@ export class GameService {
   async claim(token: string, playerId: string) {
     const id = await this.db.transaction(async (tx) => {
       await lockGuestData(tx);
+      // Pairs the caller with the host: wait for any block or restriction of the caller.
+      await lockGuests(tx, [playerId], false);
       await requireGuest(tx, playerId);
       const [match] = await tx
         .select()

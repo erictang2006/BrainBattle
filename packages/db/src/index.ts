@@ -12,7 +12,7 @@ import * as schema from './schema.js';
 import { lockDirectory } from './directory-lock.js';
 export * from './schema.js';
 export type Database = PgliteDatabase<typeof schema>;
-export async function readRows<T extends Record<string, unknown>>(db: Database, query: SQL): Promise<T[]> {
+export async function readRows<T extends Record<string, unknown>>(db: Database | Transaction, query: SQL): Promise<T[]> {
   const result = await db.execute<T>(query);
   // The direct driver returns a RowList and PGlite returns a result envelope.
   return (Array.isArray(result) ? result : result.rows) as T[];
@@ -30,13 +30,44 @@ export async function isGuestDeleted(db: Database | Transaction, id: string) {
   return !!entry;
 }
 
+// Lock order. Every transaction acquires in this order, which rules out
+// deadlocks between them:
+//   1. The global guest-data fence (184051, 1), via lockGuestData. Every write
+//      takes it shared. Only account deletion and the restore reconcile take it
+//      exclusively, because they rewrite every reference to a guest and must
+//      fence all writers. A waiting exclusive request queues every new shared
+//      one, so nothing a guest can trigger at will may take it exclusively.
+//   2. Per-guest locks (184053, hashtext(id)), via lockGuests, in ascending key
+//      order. Safety and avatar-retirement writes take them exclusively for each
+//      guest they change. A write that pairs its caller with other players
+//      (room join, room rematch, challenge claim) takes its caller's key shared,
+//      so it cannot interleave with a block or restriction of that caller.
+//   3. Row locks on live_rooms and matches, in ascending id when a transaction
+//      locks several rows of one table, matches before live_rooms.
+// Allocation locks (184051, 5) and (184052, guest) come after step 1 in
+// transactions that never take step 2 locks.
+
 // Acquire before taking any row lock or reading data that a write may copy.
-// Normal writes run concurrently. A deletion takes the exclusive lock.
 export async function lockGuestData(tx: Transaction, exclusive = false) {
   await tx.execute(exclusive
     ? sql`select pg_advisory_xact_lock(184051, 1)`
     : sql`select pg_advisory_xact_lock_shared(184051, 1)`);
 }
+
+/** Caller holds the shared guest-data fence. Hash collisions only add serialization. */
+export async function lockGuests(tx: Transaction, ids: readonly string[], exclusive: boolean) {
+  const unique = [...new Set(ids)];
+  if (!unique.length) return;
+  // Sort by the lock key itself, not the ID, so colliding hashes keep one global order.
+  const keys = unique.length === 1 ? [sql`hashtext(${unique[0]}::text)`] : (await readRows<{ key: number }>(tx, sql`
+    select distinct hashtext(id) as key from (values ${sql.join(unique.map((id) => sql`(${id}::text)`), sql`, `)})
+      as guest(id) order by key`)).map(({ key }) => sql`${Number(key)}::int4`);
+  for (const key of keys)
+    await tx.execute(exclusive
+      ? sql`select pg_advisory_xact_lock(184053, ${key})`
+      : sql`select pg_advisory_xact_lock_shared(184053, ${key})`);
+}
+
 export const projectRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const journal =
   'CREATE TABLE IF NOT EXISTS brain_migrations (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())';

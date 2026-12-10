@@ -16,7 +16,7 @@ import { QUICK_MATH_EXPERIENCE, oddDefaultRounds, oddRoundCount, type OddHistory
 import { quickMathPlayer, quickMathProgress, startQuickMath, submitQuickMath, type QuickMathState } from './quick-math.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
-import { liveRooms, lockGuestData, profiles, readRows, type Database } from '@brain/db';
+import { liveRooms, lockGuestData, lockGuests, profiles, readRows, type Database } from '@brain/db';
 import {
   GAME_ID,
   RULES_VERSION,
@@ -447,12 +447,16 @@ export class LiveService {
     return [...new Set(changed)];
   }
 
+  // Callers rewrite these rows while gameplay continues, so lock them in id order (the
+  // documented lock order) and re-read any row a concurrent mutation is changing.
   private async membershipRows(tx: Transaction, id: string, activeOnly: boolean) {
     const member = sql` ${liveRooms.state}->'players' @> ${JSON.stringify([{ id }])}::jsonb`;
     return tx.select().from(liveRooms).where(and(member,
-      activeOnly ? sql`${liveRooms.state}->>'status' IN ('lobby', 'running')` : undefined));
+      activeOnly ? sql`${liveRooms.state}->>'status' IN ('lobby', 'running')` : undefined))
+      .orderBy(liveRooms.id).for('update');
   }
 
+  // Caller holds the shared fence and the exclusive guest lock for `id`.
   async resetStoredName(tx: Transaction, id: string) {
     for (const row of await this.membershipRows(tx, id, false)) {
       const state = row.state as State;
@@ -465,6 +469,8 @@ export class LiveService {
     }
   }
 
+  // Caller holds the shared fence and exclusive guest locks for `id` and `peer`, so no
+  // join or rematch by either can add a room after this scan.
   async exitForSafety(tx: Transaction, id: string, peer?: string) {
     const codes: string[] = [];
     for (const row of await this.membershipRows(tx, id, true)) {
@@ -868,6 +874,7 @@ export class LiveService {
     answerFormat?: 'quick-math' | 'object-memory',
     profileMemory = false,
     sourceSocket?: string,
+    pairsViewer = false,
   ) {
     let changed = false;
     let recoveryChanged = false;
@@ -885,6 +892,9 @@ export class LiveService {
     const snapshot = await this.db.transaction(async (tx) => {
       lap('transaction-entry');
       await lockGuestData(tx);
+      // A write that can pair the viewer with other players waits for a block or
+      // restriction of the viewer, which would not find this room before it commits.
+      if (viewerId && pairsViewer) await lockGuests(tx, [viewerId], false);
       if (viewerId) await requireActiveGuest(tx, viewerId);
       lap('guest-fence-and-auth');
       const [row] = await tx.select().from(liveRooms).where(eq(liveRooms.code, code)).for('update');
@@ -1029,6 +1039,10 @@ export class LiveService {
       },
       false,
       playerId,
+      undefined,
+      false,
+      undefined,
+      true, // pairsViewer
     );
   }
   private requireExperience(state: State, experienceVersion?: number) {
@@ -1445,6 +1459,7 @@ export class LiveService {
         : command.action === 'object-memory-submit' ? 'object-memory' : undefined,
       command.action === 'memory-taps' || command.action === 'memory-tap',
       sourceSocket,
+      command.action === 'rematch',
     );
   }
   async watch(code: string, playerId: string, socketId: string, experienceVersion?: number) {
