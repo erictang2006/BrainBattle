@@ -182,6 +182,10 @@ export async function createApp(options: Options) {
   if (options.avatarPhotosEnabled && !photoStorage) throw new Error('Photo avatars require server-side private Storage access.');
   const avatars = new PhotoAvatars(options.db, photoStorage, options.avatarPhotosEnabled === true, now, options.avatarCapacity);
   const avatarBudget = minuteBudget(options.now);
+  // Retiring a photo takes an exclusive per-guest lock, so bound how often one guest can.
+  const avatarChangeBudget = (id: string, action: 'preset' | 'clear') => {
+    if (!avatarBudget(`${action}:${id}`, 10)) throw new AppError(429, 'Too many avatar changes. Try again in a minute.');
+  };
   let activeUploads = 0;
   const deletion = new AccountDeletion(options.db, live, adminClient ? async (id) => {
     const { error } = await adminClient.auth.admin.deleteUser(id, false);
@@ -955,6 +959,8 @@ export async function createApp(options: Options) {
   app.patch('/api/profile', async (req, reply) => {
     const id = await identify(req, reply);
     const input = profileInput.parse(req.body);
+    // Charge only requests that pass validation and reach the locked write.
+    if (input.usePreset === true && acceptedDisplayName(input.name)) avatarChangeBudget(id, 'preset');
     return service.rename(id, input.name, input.avatarId, input.usePreset);
   });
   app.get('/api/profile/avatar', async (req, reply) => {
@@ -976,7 +982,9 @@ export async function createApp(options: Options) {
   });
   app.delete('/api/profile/avatar', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
-    return avatars.clear(await identify(req, reply));
+    const owner = await identify(req, reply);
+    avatarChangeBudget(owner, 'clear');
+    return avatars.clear(owner);
   });
   app.get<{ Params: { owner: string } }>('/api/profile/avatar/:owner', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff');

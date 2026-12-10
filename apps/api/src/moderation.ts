@@ -7,6 +7,7 @@ import {
   isGuestDeleted,
   liveRooms,
   lockGuestData,
+  lockGuests,
   matches,
   moderationActions,
   playerBlocks,
@@ -109,10 +110,13 @@ async function settleChallenges(
 ) {
   const own = or(eq(matches.hostId, actor), eq(matches.guestId, actor));
   const peer = other ? or(eq(matches.hostId, other), eq(matches.guestId, other)) : undefined;
+  // Row locks: a concurrent claim or round write cannot be overwritten with a stale copy.
   const shared = await tx
     .select()
     .from(matches)
-    .where(and(own, peer, eq(matches.mode, 'challenge')));
+    .where(and(own, peer, eq(matches.mode, 'challenge')))
+    .orderBy(matches.id)
+    .for('update');
   for (const match of shared) {
     await tx.update(matches).set({ inviteToken: null }).where(eq(matches.id, match.id));
     const played = await tx
@@ -158,7 +162,9 @@ export class ModerationService {
 
   async report(actor: string, input: Report) {
     return this.db.transaction(async (tx) => {
-      await lockGuestData(tx, true);
+      await lockGuestData(tx);
+      // Serializes this reporter's duplicate check and daily limit.
+      await lockGuests(tx, [actor], true);
       await requireGuest(tx, actor);
       const evidence = await verifyInteraction(tx, actor, input);
       const [profile] = input.category === 'avatar'
@@ -223,7 +229,17 @@ export class ModerationService {
 
   async block(actor: string, input: Interaction) {
     return this.db.transaction(async (tx) => {
-      await lockGuestData(tx, true);
+      await lockGuestData(tx);
+      await requireGuest(tx, actor);
+      // Verify the interaction before locking, so a caller cannot use an arbitrary UUID to
+      // stall that guest. A repeat of an existing block needs no lock and writes nothing.
+      const [existing] = await tx.select({ id: playerBlocks.blockedId }).from(playerBlocks)
+        .where(and(eq(playerBlocks.blockerId, actor), eq(playerBlocks.blockedId, input.targetId)));
+      if (existing) return { rooms: [] };
+      await verifyInteraction(tx, actor, input);
+      // Both sides: a join, rematch or claim by either guest waits for the block to commit.
+      // Everything below re-reads and re-verifies under the lock.
+      await lockGuests(tx, [actor, input.targetId], true);
       await requireGuest(tx, actor);
       const own = await tx
         .select({ id: playerBlocks.blockedId })
@@ -244,7 +260,8 @@ export class ModerationService {
 
   async unblock(actor: string, target: string) {
     await this.db.transaction(async (tx) => {
-      await lockGuestData(tx, true);
+      await lockGuestData(tx);
+      await lockGuests(tx, [actor], true);
       await requireGuest(tx, actor);
       await tx
         .delete(playerBlocks)
@@ -278,7 +295,15 @@ export class ModerationService {
     reason: 'reviewed' | 'insufficient-evidence' | 'policy-violation' | 'appeal',
   ) {
     return this.db.transaction(async (tx) => {
-      await lockGuestData(tx, true);
+      await lockGuestData(tx);
+      // A report's target never changes. Lock it before reading the decision so two
+      // operators deciding the same report, or any target action, serialize.
+      const [subject] = await tx
+        .select({ targetId: playerReports.targetId })
+        .from(playerReports)
+        .where(eq(playerReports.id, reportId));
+      if (!subject) throw new AppError(404, 'Report not found.');
+      await lockGuests(tx, [subject.targetId], true);
       const [report] = await tx
         .select({
           targetId: playerReports.targetId,
