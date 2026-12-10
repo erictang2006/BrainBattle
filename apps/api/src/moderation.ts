@@ -19,7 +19,6 @@ import {
 } from '@brain/db';
 import { z } from 'zod';
 import { AppError } from './errors.js';
-import { retireAvatarRecords } from './avatar-records.js';
 import { visibleDisplayName } from './display-names.js';
 import type { LiveService } from './live-service.js';
 
@@ -31,7 +30,7 @@ export const interactionInput = z
   })
   .strict();
 export const reportInput = interactionInput.extend({
-  category: z.enum(['name', 'abuse', 'disruption', 'other', 'avatar']),
+  category: z.enum(['name', 'abuse', 'disruption', 'other']),
 });
 type Interaction = z.infer<typeof interactionInput>;
 type Report = z.infer<typeof reportInput>;
@@ -167,11 +166,6 @@ export class ModerationService {
       await lockGuests(tx, [actor], true);
       await requireGuest(tx, actor);
       const evidence = await verifyInteraction(tx, actor, input);
-      const [profile] = input.category === 'avatar'
-        ? await tx.select({ photo: profiles.photoAvatarId }).from(profiles).where(eq(profiles.id, input.targetId))
-        : [];
-      if (input.category === 'avatar' && !profile?.photo)
-        throw new AppError(409, 'This player no longer has a photo to report.');
       const previous = await tx
         .select({ id: playerReports.id })
         .from(playerReports)
@@ -182,7 +176,6 @@ export class ModerationService {
             eq(playerReports.contextId, input.contextId),
             eq(playerReports.contextKind, input.contextKind),
             eq(playerReports.category, input.category),
-            profile?.photo ? eq(playerReports.evidenceAvatarId, profile.photo) : undefined,
           ),
         );
       if (previous.length) return { received: true };
@@ -208,7 +201,6 @@ export class ModerationService {
           id: randomUUID(),
           reporterId: actor,
           createdAt: this.now(),
-          evidenceAvatarId: profile?.photo,
           evidenceName: input.category === 'name' ? evidence.slice(0, 96) : null,
         })
         .onConflictDoNothing();
@@ -279,7 +271,6 @@ export class ModerationService {
         contextKind: playerReports.contextKind,
         category: playerReports.category,
         evidenceName: playerReports.evidenceName,
-        evidenceAvatarId: playerReports.evidenceAvatarId,
         createdAt: playerReports.createdAt,
       })
       .from(playerReports)
@@ -291,7 +282,7 @@ export class ModerationService {
   async decide(
     reportId: string,
     operator: string,
-    action: 'resolve' | 'dismiss' | 'reset-name' | 'restrict' | 'reverse' | 'remove-avatar',
+    action: 'resolve' | 'dismiss' | 'reset-name' | 'restrict' | 'reverse',
     reason: 'reviewed' | 'insufficient-evidence' | 'policy-violation' | 'appeal',
   ) {
     return this.db.transaction(async (tx) => {
@@ -308,7 +299,6 @@ export class ModerationService {
         .select({
           targetId: playerReports.targetId,
           decision: playerReports.decision,
-          evidenceAvatarId: playerReports.evidenceAvatarId,
           databaseRole: sql<string>`current_user::text`,
         })
         .from(playerReports)
@@ -320,10 +310,6 @@ export class ModerationService {
       if (action === 'reverse' && !(await restricted(tx, target)))
         throw new AppError(409, 'Guest is not restricted.');
 
-      if (action === 'remove-avatar') {
-        if (!report.evidenceAvatarId) throw new AppError(409, 'The report has no photo reference.');
-        await retireAvatarRecords(tx, target, this.now(), report.evidenceAvatarId);
-      }
       if (action === 'restrict') {
         await tx.insert(guestRestrictions).values({ guestId: target }).onConflictDoNothing();
         await tx.delete(guestEnrollments).where(eq(guestEnrollments.guestId, target));
@@ -348,7 +334,6 @@ export class ModerationService {
         id: randomUUID(),
         targetId: target,
         reportId,
-        avatarId: action === 'remove-avatar' ? report.evidenceAvatarId : null,
         operatorLabel: `${report.databaseRole}/${operator}`,
         action,
         reason,

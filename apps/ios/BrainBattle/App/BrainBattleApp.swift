@@ -5,7 +5,15 @@ import SwiftUI
   @AppStorage(BattleTheme.preferenceKey) private var theme: BattleTheme = .socialRivalry
   @AppStorage(VisualBoardColor.key) private var visualColor = VisualBoardColor.ocean
   @AppStorage(CubeBoardColor.key) private var cubeColor = CubeBoardColor.terracotta
-  init() { LiveTiming.event("App initialized") }
+  init() {
+    LiveTiming.event("App initialized")
+    Task.detached(priority: .background) {
+      // Remove the retired disk cache on upgrade without touching guest credentials or preferences.
+      let files = FileManager.default
+      guard let caches = files.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+      try? files.removeItem(at: caches.appendingPathComponent("BrainBattle-AvatarCache-v1"))
+    }
+  }
 
   var body: some Scene {
     WindowGroup {

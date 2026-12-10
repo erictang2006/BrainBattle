@@ -268,7 +268,7 @@ struct ObjectMemoryRoomContent: View {
       ForEach(room.players) { player in
         if let progress = game.players.first(where: { $0.playerId == player.id }) {
           HStack(spacing: 8) {
-            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 24, photoOwner: player.id)
+            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 24)
             Text(player.name).lineLimit(1)
             Spacer(minLength: 6)
             if game.phase == "review" {

@@ -21,7 +21,8 @@ CREATE OR REPLACE FUNCTION attempts_settled_is_final() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
   IF OLD.submitted_at IS NOT NULL AND (
-    NEW.submitted_at IS DISTINCT FROM OLD.submitted_at
+    NEW.submission_id IS DISTINCT FROM OLD.submission_id
+    OR NEW.submitted_at IS DISTINCT FROM OLD.submitted_at
     OR NEW.score IS DISTINCT FROM OLD.score
     OR NEW.answer IS DISTINCT FROM OLD.answer
     OR NEW.correct IS DISTINCT FROM OLD.correct
@@ -35,11 +36,7 @@ DROP TRIGGER IF EXISTS attempts_settled_final ON attempts;
 CREATE TRIGGER attempts_settled_final BEFORE UPDATE ON attempts
   FOR EACH ROW EXECUTE FUNCTION attempts_settled_is_final();
 
--- 3. Avatar reports must name the image they report.
-ALTER TABLE player_reports ADD CONSTRAINT player_reports_avatar_evidence
-  CHECK (category <> 'avatar' OR evidence_avatar_id IS NOT NULL) NOT VALID;
-
--- 4. Tables created later by this role stay private to the API. PGlite has no client roles.
+-- 3. Tables created later by this role stay private to the API. PGlite has no client roles.
 DO $$
 DECLARE
   client_role text;

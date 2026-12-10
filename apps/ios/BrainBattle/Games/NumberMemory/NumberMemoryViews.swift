@@ -112,7 +112,7 @@ struct NumberMemoryRoomContent: View {
               HStack(spacing: 10) {
                 PlayerAvatar(
                   name: room.players.first { $0.id == entry.playerId }?.name ?? "Player",
-                  avatarId: room.players.first { $0.id == entry.playerId }?.avatarId, size: 36, photoOwner: entry.playerId)
+                  avatarId: room.players.first { $0.id == entry.playerId }?.avatarId, size: 36)
                 VStack(alignment: .leading, spacing: 3) {
                   Text(room.players.first { $0.id == entry.playerId }?.name ?? "Player").font(
                     .subheadline.bold())
@@ -304,7 +304,7 @@ struct NumberMemoryRoomContent: View {
           let status = player.forfeited ? "Forfeited" : progress.phase == "finished"
             ? "Finished" : player.connected ? "Playing" : "Offline"
           HStack(spacing: 7) {
-            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 24, photoOwner: player.id)
+            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 24)
             ViewThatFits(in: .horizontal) {
               HStack {
                 Text(player.name).font(.subheadline.weight(.medium))

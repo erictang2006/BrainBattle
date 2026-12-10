@@ -103,6 +103,7 @@ struct LiveProgressionGate: Decodable, Sendable {
 }
 struct LiveSnapshot: Decodable, Sendable {
   var experienceVersion:Int? = nil
+  var canKickPlayers: Bool? = nil
   var progressionMode: String? = nil
   var progressionGate: LiveProgressionGate? = nil
   var archived: Bool? = nil
@@ -168,6 +169,12 @@ struct LiveAck: Decodable, Sendable {
   let serverNow: Double?
   let error: String?
   let status: Int?
+}
+struct RoomRemoval: Decodable, Sendable {
+  let code: String
+
+  static let errorCode = "room_removed"
+  static let message = "The host removed you from the room."
 }
 enum LiveExperience {
   static let quickMath = 8

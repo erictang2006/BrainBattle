@@ -27,7 +27,6 @@ import { clientAddress, isIntermediaryAddress, maxTrustProxyHops, minuteBudget, 
 import { GuestEnrollment } from './guest-enrollment.js';
 import { AccountDeletion } from './account-deletion.js';
 import { LiveService } from './live-service.js';
-import { PhotoAvatars, avatarMaxBytes, supabaseAvatarStorage, type AvatarStorage } from './photo-avatars.js';
 import { liveCode, liveCommand, createLiveInput, liveExperience, POLISH_EXPERIENCE, PROGRESSION_EXPERIENCE } from '@brain/shared/live';
 import type { LiveAck } from '@brain/shared';
 
@@ -42,9 +41,6 @@ type Options = {
   now?: () => number;
   logger?: boolean;
   multiplayerTrace?: (name: string, elapsed: number) => void;
-  avatarPhotosEnabled?: boolean;
-  avatarStorage?: AvatarStorage;
-  avatarCapacity?: number;
   /**
    * Opt-in count of trusted reverse proxies in front of the API. Unset means X-Forwarded-For is
    * ignored and the immediate TCP peer is the client address. Setting it without a proxy that
@@ -175,19 +171,11 @@ export async function createApp(options: Options) {
       ...init, redirect: 'error', signal: AbortSignal.timeout(5000),
     }) },
   }) : null;
-  const photoStorage = options.avatarStorage ?? (adminClient ? supabaseAvatarStorage(adminClient) : undefined);
-  if (options.avatarPhotosEnabled && !photoStorage) throw new Error('Photo avatars require server-side private Storage access.');
-  const avatars = new PhotoAvatars(options.db, photoStorage, options.avatarPhotosEnabled === true, now, options.avatarCapacity);
-  const avatarBudget = minuteBudget(options.now);
-  // Retiring a photo takes an exclusive per-guest lock, so bound how often one guest can.
-  const avatarChangeBudget = (id: string, action: 'preset' | 'clear') => {
-    if (!avatarBudget(`${action}:${id}`, 10)) throw new AppError(429, 'Too many avatar changes. Try again in a minute.');
-  };
-  let activeUploads = 0;
+  const presetBudget = minuteBudget(options.now);
   const deletion = new AccountDeletion(options.db, live, adminClient ? async (id) => {
     const { error } = await adminClient.auth.admin.deleteUser(id, false);
     if (error && error.code !== 'user_not_found') throw error;
-  } : options.supabaseUrl ? undefined : async () => {}, now, id => avatars.cleanup(id));
+  } : options.supabaseUrl ? undefined : async () => {}, now);
   const enrollment = new GuestEnrollment(options.db, service, options.secret, options.now, adminClient ? async (id) => {
     const { error } = await adminClient.auth.admin.deleteUser(id, false);
     if (error && error.code !== 'user_not_found') throw error;
@@ -471,7 +459,7 @@ export async function createApp(options: Options) {
       else client.disconnect(true);
     }
   };
-  const socketsByPlayer = new Map<string, number>();
+  const socketsByPlayer = new Map<string, Set<Socket<ClientToServerEvents, ServerToClientEvents>>>();
   const socketsByPeer = new Map<string, number>();
   let authenticatedSockets = 0;
   const releaseCount = (counts: Map<string, number>, key: string) => {
@@ -492,14 +480,15 @@ export async function createApp(options: Options) {
       // loopback resolved address is still exempt as defense in depth against a short chain.
       const address = options.trustProxyHops ? socketPeer(socket.request) : undefined;
       const peer = address && !isIntermediaryAddress(address) ? peerKey(address) : undefined;
-      const count = socketsByPlayer.get(identity) ?? 0;
+      const clients = socketsByPlayer.get(identity) ?? new Set();
       const peerCount = peer ? socketsByPeer.get(peer) ?? 0 : 0;
-      if (count >= socketLimits.perGuest || peerCount >= socketLimits.perPeer ||
+      if (clients.size >= socketLimits.perGuest || peerCount >= socketLimits.perPeer ||
           authenticatedSockets >= socketLimits.instance) {
         if (peerCount >= socketLimits.perPeer) app.log.warn('Socket address connection cap reached');
         return next(new Error('Too many connections'));
       }
-      socketsByPlayer.set(identity, count + 1);
+      clients.add(socket);
+      socketsByPlayer.set(identity, clients);
       if (peer) socketsByPeer.set(peer, peerCount + 1);
       authenticatedSockets++;
       let released = false;
@@ -507,7 +496,8 @@ export async function createApp(options: Options) {
         if (released) return;
         released = true;
         socket.conn.off('close', release);
-        releaseCount(socketsByPlayer, identity);
+        clients.delete(socket);
+        if (!clients.size) socketsByPlayer.delete(identity);
         if (peer) releaseCount(socketsByPeer, peer);
         authenticatedSockets--;
       };
@@ -520,6 +510,24 @@ export async function createApp(options: Options) {
       next(new Error('Authentication required'));
     }
   });
+  live.onPlayerRemoved = (code, playerId) => {
+    const room = `live:${code}`;
+    for (const client of socketsByPlayer.get(playerId) ?? []) {
+      const watching = client.rooms.has(room);
+      if (watching) {
+        live.unwatch(code, playerId, client.id);
+        client.data.roomVersions?.delete(room);
+        void client.leave(room);
+      }
+      if (client.request.headers['x-brain-room-removal'] === '1' &&
+          client.connected && socketAuthorized(client)) {
+        client.emit('room:removed', { code });
+      } else if (watching) {
+        // Older room clients revalidate membership on reconnect.
+        client.disconnect(true);
+      }
+    }
+  };
   let roomBroadcasts = 0;
   let publication = 0;
   live.onChanged = (state, compact) => {
@@ -530,7 +538,7 @@ export async function createApp(options: Options) {
     const memoryAudience = compact === 'visual-memory' ? live.memoryAudience(state) : undefined;
     for (const socketId of io.sockets.adapter.rooms.get(room) ?? []) {
       const client = io.sockets.sockets.get(socketId);
-      if (!client) continue;
+      if (!client || (client.data.roomVersions?.get(room)?.revision ?? -1) > state.revision) continue;
       if (memoryAudience && (client.data.playerId !== memoryAudience.viewerId || socketId === memoryAudience.sourceSocket))
         continue;
       if (!socketAuthorized(client)) client.disconnect(true);
@@ -625,7 +633,6 @@ export async function createApp(options: Options) {
     retryingDeletions = true;
     try {
       await deletion.retryPending();
-      await avatars.cleanup();
       await enrollment.prune();
       await pruneAllocationRetries(options.db, now());
       for (const [key, verified] of verifiedAccess)
@@ -724,13 +731,26 @@ export async function createApp(options: Options) {
         void handle(ack, async () => {
           const { code } = z.object({ code: liveCode }).strict().parse(payload);
           return subscribe(`live:${code}`, async () => {
-            const state = await live.watch(code, playerId, socket.id, liveCapability(socket.request.headers['x-brain-live-experience']));
-            if (!socket.connected) {
+            const room = `live:${code}`;
+            try {
+              const capability = liveCapability(socket.request.headers['x-brain-live-experience']);
+              const state = await live.watch(code, playerId, socket.id, capability, revision => {
+                if (!socket.connected) throw new AppError(409, 'Reconnect to watch this room.');
+                const sent = socket.data.roomVersions ??= new Map<string, { revision: number; order: number }>();
+                if ((sent.get(room)?.revision ?? -1) < revision) sent.set(room, { revision, order: 0 });
+                return socket.join(room);
+              });
+              if (!socket.connected || !socket.rooms.has(room)) {
+                await live.view(code, playerId, false, capability);
+                throw new AppError(409, 'Reconnect to watch this room.');
+              }
+              return { ok: true, state, viewerId: playerId };
+            } catch (error) {
               live.unwatch(code, playerId, socket.id);
-              throw new AppError(409, 'Reconnect to watch this room.');
+              socket.data.roomVersions?.delete(room);
+              await socket.leave(room);
+              throw error;
             }
-            await socket.join(`live:${code}`);
-            return { ok: true, state, viewerId: playerId };
           });
         }),
     );
@@ -896,7 +916,8 @@ export async function createApp(options: Options) {
       return await live.join(liveCode.parse(req.params.code), id, input.experienceVersion ?? 0);
     } catch (error) {
       // Older clients retain their existing room errors and upgrade prompt.
-      if ((input.experienceVersion ?? 0) >= 7 && error instanceof AppError && error.publicCode !== 'client_update_required' &&
+      if ((input.experienceVersion ?? 0) >= 7 && error instanceof AppError &&
+          error.publicCode !== 'client_update_required' && error.publicCode !== 'room_removed' &&
           [403, 404, 409, 410].includes(error.statusCode))
         throw new AppError(404, 'This room is unavailable. Check the code with your host.');
       throw error;
@@ -979,47 +1000,9 @@ export async function createApp(options: Options) {
   app.patch('/api/profile', async (req, reply) => {
     const id = await identify(req, reply);
     const input = profileInput.parse(req.body);
-    // Charge only requests that pass validation and reach the locked write.
-    if (input.usePreset === true && acceptedDisplayName(input.name)) avatarChangeBudget(id, 'preset');
-    return service.rename(id, input.name, input.avatarId, input.usePreset);
-  });
-  app.get('/api/profile/avatar', async (req, reply) => {
-    reply.header('Cache-Control', 'no-store');
-    return avatars.status(await identify(req, reply));
-  });
-  app.addContentTypeParser('image/jpeg', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
-  app.put('/api/profile/avatar', { bodyLimit: avatarMaxBytes }, async (req, reply) => {
-    reply.header('Cache-Control', 'no-store');
-    const owner = await identify(req, reply);
-    if (req.headers['content-type'] !== 'image/jpeg' || !Buffer.isBuffer(req.body))
-      throw new AppError(415, 'Upload a JPEG avatar.');
-    const key = z.uuidv4().parse(req.headers['idempotency-key']);
-    if (!avatarBudget(owner, 5) || !avatarBudget('upload:instance', 30) || activeUploads >= 4)
-      throw new AppError(429, 'Photo uploads are busy. Try again in a minute.');
-    activeUploads++;
-    try { return await avatars.upload(owner, key, req.body); }
-    finally { activeUploads--; }
-  });
-  app.delete('/api/profile/avatar', async (req, reply) => {
-    reply.header('Cache-Control', 'no-store');
-    const owner = await identify(req, reply);
-    avatarChangeBudget(owner, 'clear');
-    return avatars.clear(owner);
-  });
-  app.get<{ Params: { owner: string } }>('/api/profile/avatar/:owner', async (req, reply) => {
-    reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff');
-    const actor = await identify(req, reply);
-    const owner = z.uuid().parse(req.params.owner);
-    const context = z.object({ kind: z.enum(['room', 'match']), id: z.uuid() }).strict()
-      .optional().parse(Object.keys(req.query as object).length ? req.query : undefined);
-    if (!avatarBudget('read:' + actor, 100)) throw new AppError(429, 'Too many avatar requests.');
-    const revision = await avatars.revision(actor, owner, context);
-    if (!revision) return reply.code(404).send();
-    const etag = `"${revision}"`;
-    if (req.headers['if-none-match'] === etag) return reply.header('ETag', etag).code(304).send();
-    const jpeg = await avatars.bytes(revision);
-    if (!jpeg || await avatars.revision(actor, owner, context) !== revision) return reply.code(404).send();
-    return reply.header('ETag', etag).type('image/jpeg').send(jpeg);
+    if (input.avatarId && acceptedDisplayName(input.name) && !presetBudget(id, 10))
+      throw new AppError(429, 'Too many avatar changes. Try again in a minute.');
+    return service.rename(id, input.name, input.avatarId);
   });
   app.delete('/api/profile', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
     const { receipt } = z.object({ receipt: z.uuidv4() }).strict().parse(req.body);

@@ -119,6 +119,18 @@ it('scrubs a legacy room whose host is no longer on a non-empty roster', async (
   expect(await stateOf(room.code)).toMatchObject({ hostId: survivor, players: [{ id: survivor }] });
 });
 
+it('scrubs a guest whose sole reference is a lobby removal', async () => {
+  const host = await profile('Host');
+  const removed = await profile('Removed');
+  const room = await live.create(host, { experienceVersion: 5 });
+  await live.join(room.code, removed, 5);
+  await live.command(room.code, host, { action: 'kick-player', targetId: removed, matchNumber: 1 }, 5);
+  expect(await stateOf(room.code)).toMatchObject({ players: [{ id: host }], kickedPlayers: [removed] });
+  expect((await deletion.begin(removed, randomUUID())).rooms).toContain(room.code);
+  expect(await residue(removed)).toEqual(clean);
+  expect(await stateOf(room.code)).toMatchObject({ players: [{ id: host }], kickedPlayers: [] });
+});
+
 it('clears a rematch link to a removed room even when the linking room never held the guest', async () => {
   now += 60_000;
   const removed = await profile('Removed');
@@ -334,6 +346,7 @@ it('matches the index expressions exactly, so the planner can answer both lookup
   const rooms = await plan(sql`SELECT id FROM ${liveRooms} WHERE ${guestRoomLookup(randomUUID())}`);
   expect(rooms).toContain('live_rooms_safety_members');
   expect(rooms).toContain('live_rooms_host');
+  expect(rooms).toContain('live_rooms_kicked_players');
   expect(rooms).not.toContain('Seq Scan');
   const links = await plan(
     sql`SELECT id FROM ${liveRooms} WHERE ${rematchLinkLookup(['ABCDEF', 'GHJKLM'])}`,

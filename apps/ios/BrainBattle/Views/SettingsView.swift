@@ -6,9 +6,6 @@ struct SettingsView: View {
   @Environment(\.dismiss) private var dismiss
   @State private var name = ""
   @State private var avatarId = "fox"
-  @State private var showPresets = true
-  @State private var usePreset = false
-  @State private var photoStatus: PhotoAvatarStatus?
   @State private var collection = "Characters"
   @State private var busy = false
   @State private var error: String?
@@ -26,9 +23,8 @@ struct SettingsView: View {
         if app.profile != nil && !app.deletionPending {
         Section("Your guest profile") {
           TextField("Player name", text: $name).textContentType(.nickname).autocorrectionDisabled()
-          PhotoAvatarEditor(preset: avatarId, status: $photoStatus)
-          DisclosureGroup("Choose a Preset Avatar", isExpanded: $showPresets) {
-            VStack(spacing: 16) {
+          VStack(spacing: 16) {
+            AvatarArtwork(id: avatarId).frame(width: 100, height: 100)
             Picker("Avatar collection", selection: $collection) {
               Text("Characters").tag("Characters")
               Text("Icons").tag("Icons")
@@ -40,7 +36,6 @@ struct SettingsView: View {
               ) { id in
                 Button {
                   avatarId = id
-                  usePreset = photoStatus?.approved == true || photoStatus?.pending == true
                 } label: {
                   AvatarArtwork(id: id).frame(width: 60, height: 60).padding(5)
                     .overlay {
@@ -58,23 +53,14 @@ struct SettingsView: View {
                   .accessibilityIdentifier("avatar.\(id)")
               }
             }
-            }.padding(.vertical, 12)
-          }
-          if usePreset {
-            Text("Saving this preset removes your current custom photo and cancels any pending review.")
-              .font(.subheadline).foregroundStyle(theme.muted)
-          }
+          }.padding(.vertical, 12)
           Button("Save Profile") {
             Task {
               busy = true
               defer { busy = false }
               do {
                 app.profile = try await APIClient(baseURL: app.configuration.apiURL).updateProfile(
-                  name: name, avatarId: avatarId, usePreset: usePreset ? true : nil)
-                if usePreset {
-                  await PhotoAvatarCache.shared.purge()
-                  NotificationCenter.default.post(name: .photoAvatarChanged, object: nil)
-                }
+                  name: name, avatarId: avatarId)
                 dismiss()
               } catch { self.error = error.localizedDescription }
             }
@@ -140,7 +126,8 @@ struct SettingsView: View {
       .onChange(of: app.deletionPending) { _, pending in if pending { dismiss() } }
       .onAppear {
         name = app.profile?.name ?? ""
-        avatarId = app.profile?.avatarId ?? "fox"
+        avatarId = AvatarArtwork.presetID(app.profile?.avatarId)
+        collection = AvatarArtwork.icons.contains(avatarId) ? "Icons" : "Characters"
         #if DEBUG
           apiOrigin = app.configuration.apiURL.absoluteString
           webOrigin = app.configuration.webURL.absoluteString
@@ -248,6 +235,7 @@ struct LegalPageButtons: View {
 struct PlayerSafetyButton: View {
   let name: String
   let interaction: SafetyInteraction
+  var onKick: (() async throws -> Void)? = nil
   var onBlock: ([String]) -> Void = { _ in }
   @State private var showing = false
 
@@ -258,7 +246,7 @@ struct PlayerSafetyButton: View {
     }.buttonStyle(.borderless)
       .accessibilityLabel("Safety actions for \(name)")
       .sheet(isPresented: $showing) {
-        PlayerSafetySheet(name: name, interaction: interaction, onBlock: onBlock)
+        PlayerSafetySheet(name: name, interaction: interaction, onKick: onKick, onBlock: onBlock)
       }
   }
 }
@@ -269,7 +257,10 @@ private struct PlayerSafetySheet: View {
   @Environment(\.dismiss) private var dismiss
   let name: String
   let interaction: SafetyInteraction
+  let onKick: (() async throws -> Void)?
   let onBlock: ([String]) -> Void
+  @State private var pendingKick: (() async throws -> Void)?
+  @State private var confirmKick = false
   @State private var category = ""
   @State private var busy = false
   @State private var message: String?
@@ -285,7 +276,6 @@ private struct PlayerSafetySheet: View {
             Text("Harassment or abusive behavior").tag("abuse")
             Text("Cheating or disruptive behavior").tag("disruption")
             Text("Other").tag("other")
-            Text("Inappropriate avatar photo").tag("avatar")
           }
           Button("Submit report") { Task { await send(block: false) } }
             .disabled(category.isEmpty || busy)
@@ -293,6 +283,14 @@ private struct PlayerSafetySheet: View {
         Section {
           Button("Block Player", role: .destructive) { confirmBlock = true }.disabled(busy)
         }.listRowBackground(theme.formRow)
+        if let onKick {
+          Section {
+            Button("Kick from Room", role: .destructive) {
+              pendingKick = onKick
+              confirmKick = true
+            }.disabled(busy)
+          }.listRowBackground(theme.formRow)
+        }
         if busy { ProgressView().listRowBackground(theme.formRow) }
         if let message { Text(message).listRowBackground(theme.formRow) }
       }.navigationTitle(name)
@@ -300,6 +298,16 @@ private struct PlayerSafetySheet: View {
         .background(theme.isGameNight ? theme.paper : .clear)
         .modifier(BattleNavigationStyle())
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .alert("Remove \(name)?", isPresented: $confirmKick) {
+          Button("Cancel", role: .cancel) { pendingKick = nil }
+          Button("Kick Player", role: .destructive) {
+            guard let action = pendingKick else { return }
+            pendingKick = nil
+            Task { await kick(action) }
+          }
+        } message: {
+          Text("They will be removed from this room.")
+        }
         .confirmationDialog("Block this player?", isPresented: $confirmBlock, titleVisibility: .visible) {
           Button("Block Player", role: .destructive) { Task { await send(block: true) } }
           Button("Cancel", role: .cancel) {}
@@ -307,6 +315,16 @@ private struct PlayerSafetySheet: View {
           Text("You’ll leave any active rooms with this player. You can unblock them in Settings.")
         }
     }
+  }
+
+  private func kick(_ action: () async throws -> Void) async {
+    guard !busy else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      try await action()
+      dismiss()
+    } catch { message = error.localizedDescription }
   }
 
   private func send(block: Bool) async {

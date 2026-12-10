@@ -17,7 +17,7 @@ export async function readRows<T extends Record<string, unknown>>(db: Database |
   // The direct driver returns a RowList and PGlite returns a result envelope.
   return (Array.isArray(result) ? result : result.rows) as T[];
 }
-export const requiredMigration = 14;
+export const requiredMigration = 15;
 export type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 export function guestDigest(id: string) {
@@ -83,6 +83,14 @@ BEGIN
     EXECUTE format('REVOKE ALL ON public.brain_migrations FROM %I', client_role);
   END LOOP;
 END $$`;
+// A local prerelease build used version 13 for avatar retirement. Detect that
+// schema shape and apply the missing integrity SQL without duplicating its journal row.
+const needsIntegrityRepair = `SELECT
+  to_regclass('public.photo_avatars') IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.attempts'::regclass AND conname = 'attempts_settled_together'
+  ) AS needed`;
 export function databaseEnvironment(env: NodeJS.ProcessEnv) {
   const production = env.NODE_ENV === 'production' || env.RENDER === 'true';
   if (production && !env.DATABASE_URL) throw new Error('Production requires DATABASE_URL.');
@@ -111,6 +119,7 @@ export async function openDatabase(options: { url?: string; directory?: string; 
       '0012_photo_avatars.sql',
       '0013_integrity_and_index_cleanup.sql',
       '0014_live_room_deletion_lookups.sql',
+      '0015_retire_photo_avatars.sql',
     ].map(async (file, index) => ({
       version: index + 1,
       sql: await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'),
@@ -142,9 +151,9 @@ export async function openDatabase(options: { url?: string; directory?: string; 
     const db = postgresDrizzle(client, { schema }) as unknown as Database;
     try {
       if (options.migrate === false) return { db, close: () => client.end() };
-      await client.unsafe(journal);
-      await client.unsafe(protectJournal);
       await client.begin(async (tx) => {
+        await tx.unsafe(journal);
+        await tx.unsafe(protectJournal);
         await tx.unsafe('LOCK TABLE brain_migrations IN EXCLUSIVE MODE');
         for (const migration of migrations) {
           const applied =
@@ -152,6 +161,8 @@ export async function openDatabase(options: { url?: string; directory?: string; 
           if (!applied.length) {
             await tx.unsafe(migration.sql);
             await tx`INSERT INTO brain_migrations (version) VALUES (${migration.version})`;
+          } else if (migration.version === 13 && (await tx.unsafe(needsIntegrityRepair))[0]?.needed) {
+            await tx.unsafe(migration.sql);
           }
         }
       });
@@ -165,9 +176,9 @@ export async function openDatabase(options: { url?: string; directory?: string; 
   const release = options.directory ? await lockDirectory(options.directory) : async () => {};
   const client = new PGlite(options.directory);
   try {
-    await client.exec(journal);
-    await client.exec(protectJournal);
     await client.transaction(async (tx) => {
+      await tx.exec(journal);
+      await tx.exec(protectJournal);
       for (const migration of migrations) {
         const applied = await tx.query('SELECT version FROM brain_migrations WHERE version = $1', [
           migration.version,
@@ -175,6 +186,8 @@ export async function openDatabase(options: { url?: string; directory?: string; 
         if (!applied.rows.length) {
           await tx.exec(migration.sql);
           await tx.query('INSERT INTO brain_migrations (version) VALUES ($1)', [migration.version]);
+        } else if (migration.version === 13 && (await tx.query<{ needed: boolean }>(needsIntegrityRepair)).rows[0]?.needed) {
+          await tx.exec(migration.sql);
         }
       }
     });

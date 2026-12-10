@@ -379,12 +379,11 @@ struct MatchView: View {
   private func matchup(_ match: BattleMatch) -> some View {
     VStack(alignment: .leading, spacing: 18) {
       Eyebrow(text: "The matchup")
-      playerRow(name: match.you.name, avatarId: match.you.avatarId, owner: match.you.id, detail: "That’s you", score: match.total)
+      playerRow(name: match.you.name, avatarId: match.you.avatarId, detail: "That’s you", score: match.total)
       if match.mode == .challenge {
         Divider()
         playerRow(
           name: match.opponent?.name ?? "Your friend", avatarId: match.opponent?.avatarId,
-          owner: match.opponent?.id, context: PhotoAvatarContext(kind: "match", id: match.id),
           detail: match.complete
             ? "Final score"
             : match.opponent == nil ? "Waiting for a challenger" : "Challenge accepted",
@@ -397,9 +396,9 @@ struct MatchView: View {
       .font(.caption).foregroundStyle(theme.muted)
     }.padding(22).background(theme.surface.opacity(0.9), in: RoundedRectangle(cornerRadius: 24))
   }
-  private func playerRow(name: String, avatarId: String? = nil, owner: String?, context: PhotoAvatarContext? = nil, detail: String, score: Int?) -> some View {
+  private func playerRow(name: String, avatarId: String? = nil, detail: String, score: Int?) -> some View {
     HStack(spacing: 12) {
-      PlayerAvatar(name: name, avatarId: avatarId, photoOwner: owner, photoContext: context)
+      PlayerAvatar(name: name, avatarId: avatarId)
       VStack(alignment: .leading, spacing: 5) {
         Text(name).font(.system(.subheadline, design: .rounded, weight: .bold))
         Text(detail).font(.caption).foregroundStyle(theme.muted)

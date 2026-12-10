@@ -211,17 +211,9 @@ struct PlayerAvatar: View {
   var color: Color? = nil
   var avatarId: String? = nil
   var size: CGFloat = 40
-  var photoOwner: String? = nil
-  var photoContext: PhotoAvatarContext? = nil
   var body: some View {
-    Group {
-      if let photoOwner {
-        PhotoAvatarView(owner: photoOwner, context: photoContext, preset: avatarId ?? "fox")
-      } else {
-        AvatarArtwork(id: avatarId ?? "fox")
-      }
-    }
-    .frame(width: size, height: size)
-    .accessibilityHidden(true)
+    AvatarArtwork(id: avatarId)
+      .frame(width: size, height: size)
+      .accessibilityHidden(true)
   }
 }

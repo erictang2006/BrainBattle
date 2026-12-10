@@ -54,6 +54,8 @@ export const liveCommand = z.discriminatedUnion('action', [
   memoryRetryInput.extend(matchTag),
   z.object({ ...matchTag, action: z.literal('ready'), ready: z.boolean() }).strict(),
   z.object({ ...matchTag, action: z.literal('start') }).strict(),
+  z.object({ action: z.literal('kick-player'), matchNumber: z.number().int().positive(),
+    targetId: z.uuid() }).strict(),
   z.object({ ...matchTag, action: z.literal('set-progression'), mode: progressionMode }).strict(),
   z.object({ matchNumber: z.number().int().positive(), action: z.literal('progression-ready'),
     turn: z.string().regex(/^[a-z]+:\d+(?:\.\d+)?$/).max(40) }).strict(),
@@ -87,6 +89,7 @@ export type LiveSnapshot = {
   experienceVersion?: z.infer<typeof liveExperience>;
   archived?: boolean;
   matchNumber?: number;
+  canKickPlayers?: true;
   progressionMode?: ProgressionMode;
   progressionGate?: ProgressionGate;
   survival?: {

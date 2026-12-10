@@ -64,6 +64,7 @@ enum SocketIOWire {
   var memoryReceived: (MemoryUpdate) -> Void = { _ in }
   var objectMemoryReceived: (ObjectMemoryUpdate) -> Void = { _ in }
   var quickMathReceived: (QuickMathUpdate) -> Void = { _ in }
+  var roomRemoved: (RoomRemoval) -> Void = { _ in }
   var stateReceived: (LiveSnapshot) -> Void = { _ in }
   var connected: () -> Void = {}
 
@@ -92,6 +93,7 @@ enum SocketIOWire {
     var request = URLRequest(url: url.url!)
     request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
     request.setValue(String(LiveExperience.current), forHTTPHeaderField: LiveExperience.header)
+    request.setValue("1", forHTTPHeaderField: "X-Brain-Room-Removal")
     let socket = session.webSocketTask(with: request)
     // A retry can start a new run while the previous one is still unwinding; drop the old socket now
     // so the server never sees two live connections for this player.
@@ -138,6 +140,8 @@ enum SocketIOWire {
         do {
           if name == "room:state" {
             stateReceived(try JSONDecoder().decode(LiveSnapshot.self, from: data))
+          } else if name == "room:removed" {
+            roomRemoved(try JSONDecoder().decode(RoomRemoval.self, from: data))
           } else if name == "room:memory" {
             memoryReceived(try JSONDecoder().decode(MemoryUpdate.self, from: data))
           } else if name == "room:object-memory" {

@@ -170,6 +170,8 @@ import XCTest
       reveal(app.buttons["editProfile"], app)
       app.buttons["editProfile"].tap()
       XCTAssertTrue(app.navigationBars["Edit Profile"].waitForExistence(timeout: 5))
+      XCTAssertFalse(app.buttons["Take a Photo"].exists)
+      XCTAssertFalse(app.buttons["Choose from Photos"].exists)
       if id == "planet" {
         let icons = app.segmentedControls.buttons["Icons"]
         reveal(icons, app)

@@ -2,8 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>NSCameraUsageDescription</key>
-  <string>Take a photo for your Brain Battle avatar. You can crop and review it before submitting it for moderation.</string>
 	<key>BrainAPIOrigin</key>
 	<string>$(BRAIN_API_ORIGIN)</string>
 	<key>BrainWebOrigin</key>

@@ -310,6 +310,36 @@ final class LiveTests: XCTestCase {
     app.rememberRoom(try snapshot("completed"));XCTAssertNil(app.resumableRoom)
     app.rememberRoom(try snapshot("closed"));XCTAssertNil(app.resumableRoom)
   }
+  func testRemovedGuestReturnsHomeAndClearsOnlyTheMatchingRoomShortcut() {
+    let origin = URL(string: "https://room-removal.example.invalid")!
+    let app = AppModel(configuration: AppConfiguration(apiURL: origin, webURL: origin))
+    let guest = PlayerProfile(id: UUID().uuidString, name: "Fixture guest")
+    app.profile = guest
+    let activeKey = "activeLive.\(origin.absoluteString).\(guest.id)"
+    defer {
+      UserDefaults.standard.removeObject(forKey: app.savedFriendsRoomKey)
+      UserDefaults.standard.removeObject(forKey: activeKey)
+    }
+
+    app.selectedTab = .friends
+    app.path = [.liveRoom("ABC234")]
+    UserDefaults.standard.set("ABC234", forKey: app.savedFriendsRoomKey)
+    app.handleRoomRemoval("ABC234")
+    XCTAssertTrue(app.path.isEmpty)
+    XCTAssertEqual(app.selectedTab, .home)
+    XCTAssertEqual(app.safetyNotice, "The host removed you from the room.")
+    XCTAssertNil(UserDefaults.standard.string(forKey: app.savedFriendsRoomKey))
+    XCTAssertNil(UserDefaults.standard.string(forKey: activeKey))
+    XCTAssertEqual(app.profile, guest)
+
+    app.path = [.liveRoom("BCD345")]
+    UserDefaults.standard.set("BCD345", forKey: app.savedFriendsRoomKey)
+    app.handleRoomRemoval("ABC234")
+    XCTAssertEqual(app.path, [.liveRoom("BCD345")])
+    XCTAssertEqual(UserDefaults.standard.string(forKey: app.savedFriendsRoomKey), "BCD345")
+    XCTAssertEqual(UserDefaults.standard.string(forKey: activeKey), "BCD345")
+  }
+
   func testReduceMotionRendersTheCorrectFaceWithoutAFlip() throws {
     let content=MemoryFlipTile(correct:true,wrong:false,highlighted:false,pending:false,cornerRadius:12,enabled:false,reduceMotionOverride:true){}
       .frame(width:100,height:100)

@@ -25,15 +25,20 @@ export const avatarIds = [
   'leaf',
   'controller',
 ] as const;
+export function presetAvatarId(value: string | null | undefined) {
+  return avatarIds.find(id => id === value) ?? 'fox';
+}
 export const profileInput = z
   .object({
     avatarId: z.enum(avatarIds).optional(),
+    // The retired photo editor sent this flag when saving a preset. Accept it for existing clients.
     usePreset: z.literal(true).optional(),
     name: z
       .string()
       .max(96),
   })
-  .strict();
+  .strict()
+  .transform(({ name, avatarId }) => ({ name, avatarId }));
 export const createMatchInput = z
   .object({
     mode: z.enum(['challenge', 'solo']).default('challenge'),
@@ -115,6 +120,7 @@ export interface ClientToServerEvents {
   'match:watch': (payload: { matchId: string }, ack: (result: { ok: boolean }) => void) => void;
 }
 export interface ServerToClientEvents {
+  'room:removed': (payload: { code: string }) => void;
   'room:state': (payload: LiveSnapshot) => void;
   'room:quick-math': (payload: QuickMathUpdate) => void;
   'room:memory': (payload: MemoryUpdate) => void;

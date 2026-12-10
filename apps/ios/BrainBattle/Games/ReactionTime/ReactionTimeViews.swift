@@ -106,7 +106,7 @@ struct ReactionTimeRoomContent: View {
               ForEach(reveal.players) { result in
                 HStack(spacing: 10) {
                   PlayerAvatar(name: room.players.first { $0.id == result.playerId }?.name ?? "Player",
-                    avatarId: room.players.first { $0.id == result.playerId }?.avatarId, size: 32, photoOwner: result.playerId)
+                    avatarId: room.players.first { $0.id == result.playerId }?.avatarId, size: 32)
                   Text(room.players.first { $0.id == result.playerId }?.name ?? "Player")
                   Spacer()
                   Text(ReactionTimeText.elapsed(result.milliseconds, outcome: result.outcome)).bold().monospacedDigit()
@@ -309,7 +309,7 @@ struct ReactionTimeRoomContent: View {
           VStack(alignment: .leading) {
             PlayerAvatar(
               name: "Player", avatarId: room.players.first { $0.id == standing.playerId }?.avatarId,
-              size: 32, photoOwner: standing.playerId)
+              size: 32)
             Text(room.players.first { $0.id == standing.playerId }?.name ?? "Player").font(
               .headline)
             if player?.finishReason == "left" { Text("Forfeited").font(.caption) }

@@ -235,7 +235,7 @@ struct QuickMathRoomContent: View {
       ForEach(Array(visible)) { player in
         if let score = game.players.first(where: { $0.playerId == player.id }) {
           HStack(spacing: 7) {
-            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 23, photoOwner: player.id)
+            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 23)
             Text(player.name).lineLimit(1)
             Spacer(minLength: 4)
             Text("#\(score.rank)  ·  \(score.correct)").monospacedDigit().bold()

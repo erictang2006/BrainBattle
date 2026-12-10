@@ -7,6 +7,13 @@ struct AvatarArtwork: View {
   static let icons = [
     "star", "bolt", "planet", "crown", "moon", "sun", "flame", "mountain", "leaf", "controller",
   ]
+  static func presetID(_ id: String?) -> String {
+    guard let id, characters.contains(id) || icons.contains(id) else { return "fox" }
+    return id
+  }
+  init(id: String?) {
+    self.id = Self.presetID(id)
+  }
   private let symbols = [
     "star": "sparkle", "bolt": "bolt.fill", "planet": "sparkles", "crown": "crown", "moon": "moon",
     "sun": "sun.max", "flame": "flame", "mountain": "mountain.2", "leaf": "leaf",

@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { lockGuestData, lockGuests, openDatabase, readRows, type Database, type Transaction } from '@brain/db';
+import { liveRooms, lockGuestData, lockGuests, openDatabase, readRows, type Database, type Transaction } from '@brain/db';
 import { createApp } from '../apps/api/src/app.js';
 import { AccountDeletion } from '../apps/api/src/account-deletion.js';
 import { ModerationService } from '../apps/api/src/moderation.js';
-import { PhotoAvatars, type AvatarStorage } from '../apps/api/src/photo-avatars.js';
 import { GameService } from '../apps/api/src/service.js';
 import { LiveService } from '../apps/api/src/live-service.js';
 
@@ -81,13 +80,6 @@ function expectScoped(locks: Lock[], exclusiveGuests: Lock[]) {
   for (const lock of exclusiveGuests) expect(locks).toContainEqual(lock);
 }
 
-class MemoryStorage implements AvatarStorage {
-  photos = new Map<string, Buffer>();
-  async put(id: string, jpeg: Buffer) { this.photos.set(id, jpeg); }
-  async get(id: string) { return this.photos.get(id); }
-  async remove(id: string) { this.photos.delete(id); }
-}
-
 it('takes per-guest locks once each in key order under the shared fence', async () => {
   const [a, b] = [randomUUID(), randomUUID()];
   const locks = await db.db.transaction(async (tx) => {
@@ -156,35 +148,29 @@ it('scopes report, block, unblock and operator actions to the guests involved an
     .rejects.toMatchObject({ statusCode: 404 });
 });
 
-it('scopes avatar clear, review and preset rename to the owner while deletion still fences every writer', async () => {
+it('keeps a completed result while excluding a restricted guest from the next lobby', async () => {
+  const [host, peer] = await Promise.all([guest(), guest()]);
+  const room = await server.live.create(host.id, { experienceVersion: 5 });
+  await server.live.join(room.code, peer.id, 5);
+  const moderation = new ModerationService(db.db, server.live, () => now);
+  await moderation.report(host.id, { targetId: peer.id, contextId: room.id, contextKind: 'room', category: 'abuse' });
+  await db.db.update(liveRooms)
+    .set({ state: sql`jsonb_set(${liveRooms.state}, '{status}', '"completed"'::jsonb)`, nextWakeAt: null })
+    .where(eq(liveRooms.code, room.code));
+  const [report] = (await moderation.review()).filter(item => item.targetId === peer.id);
+  await moderation.decide(report.id, 'operator_fixture', 'restrict', 'policy-violation');
+  expect((await server.live.view(room.code, host.id)).players.map(player => player.id)).toContain(peer.id);
+  const next = await server.live.command(room.code, host.id, { action: 'rematch', matchNumber: 1 });
+  expect(next).toMatchObject({ status: 'lobby', matchNumber: 2 });
+  expect(next.players.map(player => player.id)).toEqual([host.id]);
+});
+
+it('locks preset writes per guest while deletion retains the exclusive fence', async () => {
   const owner = await guest();
-  const storage = new MemoryStorage();
   const { probe, last } = recording();
-  const photos = new PhotoAvatars(probe, storage, true, () => now, 10);
   const games = new GameService(probe, origin, () => now);
-  const jpeg = Buffer.from(await (await import('sharp')).default({
-    create: { width: 256, height: 256, channels: 3, background: '#335577' },
-  }).jpeg().toBuffer());
-
-  await photos.upload(owner.id, randomUUID(), jpeg);
-  const [first] = await photos.review();
-  await photos.decide(first.id, 'reviewer', true);
+  await expect(games.rename(owner.id, 'Preset Owner', 'owl')).resolves.toMatchObject({ avatarId: 'owl' });
   expectScoped(last(), await guestLocks([owner.id]));
-  await expect(photos.decide(first.id, 'reviewer', false)).rejects.toMatchObject({ statusCode: 409 });
-  await expect(photos.decide(randomUUID(), 'reviewer', false)).rejects.toMatchObject({ statusCode: 409 });
-
-  await photos.clear(owner.id);
-  expectScoped(last(), await guestLocks([owner.id]));
-  await expect(photos.clear(owner.id)).resolves.toMatchObject({ approved: false, pending: false });
-
-  await photos.upload(owner.id, randomUUID(), jpeg);
-  const [second] = await photos.review();
-  await photos.decide(second.id, 'reviewer', true);
-  await expect(games.rename(owner.id, 'Preset Owner', 'owl', true)).resolves.toMatchObject({ avatarId: 'owl' });
-  expectScoped(last(), await guestLocks([owner.id]));
-  expect(await photos.revision(owner.id, owner.id)).toBeUndefined();
-  await games.rename(owner.id, 'Plain Owner');
-  expect(last().filter((lock) => lock.class === '184053')).toEqual([]);
 
   const deletion = new AccountDeletion(probe, server.live, undefined, () => now);
   await deletion.reconcile([]);
@@ -232,24 +218,19 @@ it('verifies a block before locking the target, so an arbitrary UUID cannot stal
   expect(last().filter((lock) => lock.class === '184053')).toEqual([]);
 });
 
-it('limits preset renames and avatar clears per guest', async () => {
+it('limits preset changes per guest', async () => {
   const [owner, other] = await Promise.all([guest(), guest()]);
   const preset = (user: Guest) => request(user, 'PATCH', 'profile', { name: 'Preset Player', avatarId: 'owl', usePreset: true });
-  const clear = (user: Guest) => request(user, 'DELETE', 'profile/avatar');
   // Rejected names never reach the locked write and are not charged.
   for (let i = 0; i < 12; i++)
-    expect((await request(owner, 'PATCH', 'profile', { name: 'ＦＵＣＫ', usePreset: true })).statusCode).toBe(400);
+    expect((await request(owner, 'PATCH', 'profile', { name: 'ＦＵＣＫ', avatarId: 'owl', usePreset: true })).statusCode).toBe(400);
   for (let i = 0; i < 10; i++) {
     expect((await preset(owner)).statusCode).toBe(200);
-    expect((await clear(owner)).statusCode).toBe(200);
   }
   expect((await preset(owner)).statusCode).toBe(429);
-  expect((await clear(owner)).json()).toMatchObject({ error: expect.stringContaining('Too many avatar changes') });
   // Plain renames and other guests are not charged against this budget.
   expect((await request(owner, 'PATCH', 'profile', { name: 'Plain Player' })).statusCode).toBe(200);
   expect((await preset(other)).statusCode).toBe(200);
-  expect((await clear(other)).statusCode).toBe(200);
   now += 60_000;
   expect((await preset(owner)).statusCode).toBe(200);
-  expect((await clear(owner)).statusCode).toBe(200);
 });

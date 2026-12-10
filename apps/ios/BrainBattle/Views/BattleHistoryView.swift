@@ -101,10 +101,9 @@ struct BattleActivityRow: View {
     Button { app.path.append(activity.route) } label: {
       HStack(spacing: 12) {
         if let player = activity.player {
-          PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 46, photoOwner: player.id,
-            photoContext: PhotoAvatarContext(kind: "match", id: activity.id))
+          PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 46)
         } else if activity.title == "Solo practice" {
-          PlayerAvatar(name: app.profile?.name ?? "You", avatarId: app.profile?.avatarId, size: 46, photoOwner: app.profile?.id)
+          PlayerAvatar(name: app.profile?.name ?? "You", avatarId: app.profile?.avatarId, size: 46)
         } else { GameArtwork(game: activity.game, size: 46) }
         VStack(alignment: .leading, spacing: 4) {
           Text(activity.title).font(.system(.subheadline, design: .rounded, weight: .bold))

@@ -1,7 +1,5 @@
 # Brain Battle App Store readiness audit
 
-**Photo-avatar follow-up.** This audit describes the earlier preset-only client. The candidate now adds optional photo capture and selection behind a server flag. Use the current [photo avatar rollout](PHOTO_AVATARS.md) and [privacy disclosure draft](APP_STORE_PRIVACY_DISCLOSURES.md) for the camera prompt, image storage, review, and signed-device gates. The hosted feature remains subject to separate approval.
-
 Use the [final release checklist](FINAL_RELEASE_CHECKLIST.md) to record ownership, verification evidence and approvals for the public launch.
 
 **December 9, 2026 · audit baseline `2b1995e` · local release and performance hardening · hold public submission**

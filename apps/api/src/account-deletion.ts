@@ -13,7 +13,6 @@ import {
   type Transaction,
 } from '@brain/db';
 import { AppError } from './service.js';
-import { retireAvatarRecords, retireRestoredAvatars } from './avatar-records.js';
 import { LiveService } from './live-service.js';
 import { z } from 'zod';
 
@@ -123,7 +122,6 @@ export class AccountDeletion {
     private live: LiveService,
     private deleteProviderUser: DeleteUser | undefined,
     private now = Date.now,
-    private erasePhotos?: (ownerId: string) => Promise<boolean>,
   ) {}
 
   async receipt(value: string) {
@@ -167,7 +165,6 @@ export class AccountDeletion {
         .onConflictDoNothing()
         .returning();
       if (!entry) throw new AppError(409, 'This deletion reference is already in use.');
-      await retireAvatarRecords(tx, id, this.now());
       await scrubMatches(tx, id);
       const rooms = await this.live.scrubGuest(tx, id, 'indexed');
       return { entry, rooms };
@@ -199,7 +196,6 @@ export class AccountDeletion {
       return current?.completedAt != null;
     }
     try {
-      if (this.erasePhotos && !(await this.erasePhotos(entry.pendingUserId))) return false;
       await this.deleteProviderUser(entry.pendingUserId);
     } catch {
       return false;
@@ -227,7 +223,6 @@ export class AccountDeletion {
   async reconcile(entries: LedgerEntry[]) {
     return this.db.transaction(async (tx) => {
       await lockGuestData(tx, true);
-      await retireRestoredAvatars(tx, this.now());
       const digests = new Set(entries.map((entry) => entry.guestDigest));
       const ids = new Set<string>();
       for (const { id } of await tx.select({ id: profiles.id }).from(profiles))
