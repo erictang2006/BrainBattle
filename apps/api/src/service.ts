@@ -13,7 +13,7 @@ import {
 } from '@brain/shared';
 
 import { allocate } from './allocation-retries.js';
-import { AppError } from './errors.js';
+import { AppError, isUniqueViolation } from './errors.js';
 import { acceptedDisplayName, visibleDisplayName } from './display-names.js';
 import { pairAllowed, requireGuest, restricted, unavailable } from './moderation.js';
 export { AppError } from './errors.js';
@@ -41,15 +41,34 @@ export class GameService {
       return this.ensureProfile(tx, id);
     });
   }
-  async commitEnrollment(id: string, name: string | undefined, enrollment: typeof guestEnrollments.$inferInsert) {
-    return this.db.transaction(async (tx) => {
-      await lockGuestData(tx);
-      await requireGuest(tx, id);
-      const profile = await this.ensureProfile(tx, id);
-      if (name) await tx.update(profiles).set({ name }).where(eq(profiles.id, id));
-      await tx.insert(guestEnrollments).values(enrollment);
-      return name ? { ...profile, name } : profile;
-    });
+  // Returns the stored enrollment when another request or instance already committed this proof.
+  async commitEnrollment(
+    id: string,
+    name: string | undefined,
+    enrollment: typeof guestEnrollments.$inferInsert,
+  ): Promise<{ created: true; profile: Awaited<ReturnType<GameService['profile']>> }
+    | { created: false; enrollment: typeof guestEnrollments.$inferSelect }> {
+    const existing = () => this.db.select().from(guestEnrollments)
+      .where(eq(guestEnrollments.proofDigest, enrollment.proofDigest)).then(([row]) => row);
+    const lost = Symbol('lost enrollment race');
+    try {
+      return await this.db.transaction(async (tx) => {
+        await lockGuestData(tx);
+        await requireGuest(tx, id);
+        const profile = await this.ensureProfile(tx, id);
+        if (name) await tx.update(profiles).set({ name }).where(eq(profiles.id, id));
+        const [stored] = await tx.insert(guestEnrollments).values(enrollment)
+          .onConflictDoNothing().returning({ proofDigest: guestEnrollments.proofDigest });
+        // Roll back this attempt's profile too: its guest is unused when another enrollment won.
+        if (!stored) throw lost;
+        return { created: true as const, profile: name ? { ...profile, name } : profile };
+      });
+    } catch (error) {
+      if (error !== lost) throw error;
+      const winner = await existing();
+      if (!winner) throw new AppError(503, 'Guest signup is busy. Please retry.');
+      return { created: false, enrollment: winner };
+    }
   }
 
   private async ensureProfile(tx: Tx, id: string) {
@@ -290,6 +309,8 @@ export class GameService {
       const rules = game.rules(number);
       const expected = game.generate(round.seed, number).answer;
       const elapsed = this.now() - attempt.displayUntil;
+      // A concurrent request in another match can claim this submission ID after the check above.
+      // The unique index rejects it, which is a client conflict and not a server failure.
       await tx
         .update(attempts)
         .set({
@@ -308,7 +329,12 @@ export class GameService {
             eq(attempts.round, number),
             isNull(attempts.submittedAt),
           ),
-        );
+        )
+        .catch((error: unknown) => {
+          if (isUniqueViolation(error))
+            throw new AppError(409, 'This submission ID was already used in another round.');
+          throw error;
+        });
       return this.project(tx, match, playerId);
     });
   }

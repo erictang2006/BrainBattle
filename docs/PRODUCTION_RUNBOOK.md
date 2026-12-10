@@ -24,7 +24,7 @@ December 9, 2026. Guest account deletion and native release preparation are impl
 
 ## Pending migration inventory
 
-The repository includes 0001–0012. Run this **read-only** in **Supabase → SQL Editor → New query** on the intended project. Expected after deployment is one row per version from 1 through 12. If the table is missing or the list has unexpected gaps, resolve the database target and migration history before starting the new API.
+The repository includes 0001–0012. Run this **read-only** in **Supabase → SQL Editor → New query** on the intended project. Expected after deployment is one row per version from 1 through 13. If the table is missing or the list has unexpected gaps, resolve the database target and migration history before starting the new API.
 
 ```sql
 select version, applied_at from public.brain_migrations order by version;
@@ -44,6 +44,7 @@ select version, applied_at from public.brain_migrations order by version;
 | `0010_guest_safety.sql` | Adds private moderation and signup retry tables plus a room membership index. |
 | `0011_room_deadlines_and_allocations.sql` | Adds indexed room deadlines and private retry records for idempotent allocations. |
 | `0012_photo_avatars.sql` | Adds private photo references, upload lifecycle records and photo moderation evidence. See the [avatar rollout](PHOTO_AVATARS.md). |
+| `0013_integrity_and_index_cleanup.sql` | Drops six unused indexes, adds NOT VALID integrity checks on settled attempts and avatar reports, a trigger that makes settled attempts immutable, and revokes default client privileges. After auditing, run `ALTER TABLE attempts VALIDATE CONSTRAINT attempts_settled_together;` and `ALTER TABLE player_reports VALIDATE CONSTRAINT player_reports_avatar_evidence;` |
 
 The actual unapplied list is the difference between that journal and the repository inventory. Startup applies missing migrations transactionally. PostgreSQL index builds and schema changes can wait on locks, so verify migration time on staging and use a quiet deployment window.
 

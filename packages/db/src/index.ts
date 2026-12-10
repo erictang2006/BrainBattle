@@ -17,7 +17,7 @@ export async function readRows<T extends Record<string, unknown>>(db: Database, 
   // The direct driver returns a RowList and PGlite returns a result envelope.
   return (Array.isArray(result) ? result : result.rows) as T[];
 }
-export const requiredMigration = 12;
+export const requiredMigration = 13;
 export type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 export function guestDigest(id: string) {
@@ -40,6 +40,16 @@ export async function lockGuestData(tx: Transaction, exclusive = false) {
 export const projectRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const journal =
   'CREATE TABLE IF NOT EXISTS brain_migrations (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())';
+// Protect the journal in the same statement batch that creates it, so it is never exposed on first boot.
+const protectJournal = `DO $$
+DECLARE client_role text;
+BEGIN
+  ALTER TABLE brain_migrations ENABLE ROW LEVEL SECURITY;
+  REVOKE ALL ON brain_migrations FROM PUBLIC;
+  FOR client_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
+    EXECUTE format('REVOKE ALL ON public.brain_migrations FROM %I', client_role);
+  END LOOP;
+END $$`;
 export function databaseEnvironment(env: NodeJS.ProcessEnv) {
   const production = env.NODE_ENV === 'production' || env.RENDER === 'true';
   if (production && !env.DATABASE_URL) throw new Error('Production requires DATABASE_URL.');
@@ -66,6 +76,7 @@ export async function openDatabase(options: { url?: string; directory?: string; 
       '0010_guest_safety.sql',
       '0011_room_deadlines_and_allocations.sql',
       '0012_photo_avatars.sql',
+      '0013_integrity_and_index_cleanup.sql',
     ].map(async (file, index) => ({
       version: index + 1,
       sql: await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'),
@@ -98,6 +109,7 @@ export async function openDatabase(options: { url?: string; directory?: string; 
     try {
       if (options.migrate === false) return { db, close: () => client.end() };
       await client.unsafe(journal);
+      await client.unsafe(protectJournal);
       await client.begin(async (tx) => {
         await tx.unsafe('LOCK TABLE brain_migrations IN EXCLUSIVE MODE');
         for (const migration of migrations) {
@@ -120,6 +132,7 @@ export async function openDatabase(options: { url?: string; directory?: string; 
   const client = new PGlite(options.directory);
   try {
     await client.exec(journal);
+    await client.exec(protectJournal);
     await client.transaction(async (tx) => {
       for (const migration of migrations) {
         const applied = await tx.query('SELECT version FROM brain_migrations WHERE version = $1', [
