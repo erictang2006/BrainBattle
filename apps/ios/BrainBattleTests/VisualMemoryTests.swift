@@ -199,16 +199,24 @@ final class VisualMemoryTests: XCTestCase {
 }
 
 @MainActor final class FollowupTests: XCTestCase {
-  func testCorrectTileIsUniformMintAndHasNoSymbol() throws {
+  func testCorrectTileIsFlatMintWithACheckmark() throws {
     let renderer=ImageRenderer(content:MemoryFlipTile(correct:true,wrong:false,highlighted:false,pending:false,cornerRadius:9,enabled:false,reduceMotionOverride:true){}.frame(width:80,height:80))
     renderer.scale=1
     let cg=try XCTUnwrap(renderer.uiImage?.cgImage)
     var pixels=[UInt8](repeating:0,count:80*80*4)
     let context=try XCTUnwrap(CGContext(data:&pixels,width:80,height:80,bitsPerComponent:8,bytesPerRow:320,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
     context.draw(cg,in:CGRect(x:0,y:0,width:80,height:80))
-    let reference=Array(pixels[(25*80+25)*4..<(25*80+25)*4+4])
-    for y in 28...52 {for x in 28...52 {XCTAssertEqual(Array(pixels[(y*80+x)*4..<(y*80+x)*4+4]),reference)}}
-    let attachment=XCTAttachment(image:try XCTUnwrap(renderer.uiImage));attachment.name="Correct mint tile without checkmark";attachment.lifetime = .keepAlways;add(attachment)
+    func pixel(_ x:Int,_ y:Int) -> [UInt8] {Array(pixels[(y*80+x)*4..<(y*80+x)*4+4])}
+    let mint=pixel(25,25)
+    let symbol=28...52
+    var marked=0
+    // Flat mint everywhere inside the border, apart from the checkmark in the middle.
+    for y in 8...71 {for x in 8...71 {
+      if symbol.contains(x) && symbol.contains(y) {if pixel(x,y) != mint {marked+=1}}
+      else {XCTAssertEqual(pixel(x,y),mint)}
+    }}
+    XCTAssertGreaterThan(marked,20,"The correct tile should show its checkmark")
+    let attachment=XCTAttachment(image:try XCTUnwrap(renderer.uiImage));attachment.name="Correct mint tile with checkmark";attachment.lifetime = .keepAlways;add(attachment)
   }
   func testWrongShakeHasStableLayoutAndReturnsExactlyToOrigin() {
     let size=CGSize(width:80,height:80)
