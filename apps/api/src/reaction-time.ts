@@ -9,6 +9,30 @@ import {
 } from '@brain/shared';
 import { reactionStats } from '@brain/games';
 
+/**
+ * Reaction rules v2 adds the shared-mode latency bound below. Absent/1 keeps the original
+ * validation, so states and rooms persisted before v2 retain their exact rules.
+ */
+export const REACTION_RULES_VERSION = 2;
+/**
+ * Shared (server-timed green) attempts only: the most server receipt time may trail
+ * `greenAt + reactionMs`. That gap is cue delivery plus result upload, never reaction time.
+ * Honest worst case, from the repo's own timing budgets:
+ * - remote-cue release: scheduler lag up to 250 ms (PERFORMANCE_VERIFICATION investigation
+ *   threshold) plus one downlink leg (110 ms at the 220 ms RTT worst case modeled by
+ *   scripts/multiplayer-timing.ts); the scheduled-cue path instead tolerates up to 100 ms clock
+ *   uncertainty plus 150 ms late green presentation before the client reports an interruption;
+ * - client draw before measurement starts: up to 150 ms (the same late-presentation cutoff);
+ * - result upload over HTTP: one uplink leg plus a possible fresh TCP/TLS setup, about 1.5 RTT
+ *   (330 ms) at 220 ms RTT;
+ * - room-lock queueing behind up to eight players' submissions on hosted PostgreSQL (unmeasured;
+ *   budgeted at ~150 ms).
+ * That sums to ~990 ms, so allow 1,000 ms. It also equals the reaction penalty and keeps
+ * max reaction (999 ms) + allowance inside the 2,000 ms shared attempt expiry. A forged claim now
+ * has to arrive within reactionMs + 1,000 ms of green instead of any time before expiry.
+ */
+export const REACTION_LATENCY_ALLOWANCE_MS = 1000;
+
 type ReactionPlayer = {
   playerId: string;
   attempts: ReactionAttempt[];
@@ -25,6 +49,8 @@ type ReactionPlayer = {
   anonymousStats?: ReturnType<typeof reactionStats>;
 };
 export type ReactionState = {
+  /** Reaction rules version; absent means v1. Never projected to clients. */
+  rulesVersion?: number;
   refined?: boolean;
   shared?: boolean;
   sharedNextAt?: number;
@@ -37,8 +63,10 @@ export function startReaction(
   solo: boolean,
   shared = false,
   refined = false,
+  rulesVersion?: number,
 ): ReactionState {
   const state: ReactionState = {
+    ...(rulesVersion !== undefined && rulesVersion >= 2 ? { rulesVersion } : {}),
     shared,
     refined,
     endsAt: now + (solo ? 300_000 : REACTION_MATCH_MS),
@@ -141,7 +169,12 @@ export function submitReaction(
     ms < 80 ||
     ms >= REACTION_PENALTY_MS ||
     (active.greenAt !== undefined && now < active.greenAt) ||
-    now - active.startedAt + 100 < active.waitMs + ms
+    now - active.startedAt + 100 < active.waitMs + ms ||
+    // v2 shared rooms: bound transport time after the server's green (see allowance above).
+    (state.shared &&
+      (state.rulesVersion ?? 1) >= 2 &&
+      active.greenAt !== undefined &&
+      now - active.greenAt - ms > REACTION_LATENCY_ALLOWANCE_MS)
   )
     record(p, 'invalid', now);
   else record(p, 'reaction', now, ms);

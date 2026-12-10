@@ -58,6 +58,7 @@ import {
   finishReaction,
   reactionView,
   reactionRank,
+  REACTION_RULES_VERSION,
   type ReactionState,
 } from './reaction-time.js';
 
@@ -76,6 +77,8 @@ type State = {
   memory?: MemoryState;
   numberMemory?: NumberState;
   reaction?: ReactionState;
+  /** Set on every newly created room/match; absent rooms keep reaction rules v1. */
+  reactionRulesVersion?: number;
   odd?: OddState;
   quickMath?: QuickMathState;
   objectMemory?: ObjectMemoryState;
@@ -307,6 +310,7 @@ export class LiveService {
       ],
       expiresAt: this.now() + 2 * 60 * 60 * 1000,
       history: [],
+      reactionRulesVersion: REACTION_RULES_VERSION,
       ...(format === 'mixed-battle' ? { mixed: { index: 0, games: [] } } : {}),
     };
   }
@@ -728,7 +732,7 @@ export class LiveService {
         stage.numberMemory = startNumberMemory(ids, now, false, !!state.experienceVersion, (state.experienceVersion ?? 0) >= 4, (state.experienceVersion ?? 0) >= 6);
         stage.numberMemory.endsAt = stage.numberMemory.startsAt + 45_000;
       } else if (format === 'reaction-time') {
-        stage.reaction = startReaction(ids, now, false, !!state.experienceVersion, (state.experienceVersion ?? 0) >= 4);
+        stage.reaction = startReaction(ids, now, false, !!state.experienceVersion, (state.experienceVersion ?? 0) >= 4, state.reactionRulesVersion);
         stage.reaction.endsAt = now + 60_000;
       } else if (format === 'object-memory') {
         stage.objectMemory = startObjectMemory(ids, now, 'mixed', objectArtRules(state.experienceVersion));
@@ -1488,6 +1492,7 @@ export class LiveService {
             false,
             !!state.experienceVersion,
             (state.experienceVersion ?? 0) >= 4,
+            state.reactionRulesVersion,
           );
         else if (state.format === 'number-memory')
           state.numberMemory = startNumberMemory(

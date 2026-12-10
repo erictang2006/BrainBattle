@@ -21,6 +21,29 @@ interruptions retain existing durable retry/penalty handling. Hardware scanout a
 input latency still need real-phone validation; scheduled times do not guarantee
 identical physical display times.
 
+### Shared-mode latency bound (reaction rules v2) — December 10, 2026
+
+Rooms and matches created after this change store reaction rules version 2 on the
+server. In those shared (Play with Friends and Mixed Battle) attempts, the server also
+requires `(server receipt time − greenAt) − reactionMs` to be at most **1,000 ms**;
+otherwise the attempt is `invalid` (1,000 ms penalty). That gap is cue delivery plus
+result upload, never reaction time. The allowance covers both cue paths on a slow
+mobile link: a server-released remote cue (up to 250 ms scheduler lag plus a downlink
+leg) or a locally scheduled cue (up to 100 ms clock uncertainty plus 150 ms late
+presentation), client draw delay, an HTTP upload that may need a fresh connection at
+220 ms RTT, and room-lock queueing in an eight-player room. The derivation is in
+`REACTION_LATENCY_ALLOWANCE_MS` in `apps/api/src/reaction-time.ts`. Maximum reaction plus
+the allowance stays inside the 2,000 ms shared attempt expiry. A forged short claim must
+now arrive within its claimed duration plus 1,000 ms of green, instead of at any point
+before expiry.
+
+The request payload is unchanged, so existing iOS clients need no update. Rooms saved
+before this change (no stored reaction rules version), including matches already in
+progress, keep their original validation; the next match in a reused room code starts on
+v2. Solo and other independent attempts have no server green time, so this bound does
+not apply to them; they keep only the wait + reaction elapsed-time check (see
+Limitations).
+
 Standalone screens emphasize milliseconds, average, fastest, five attempts and
 final ranks. Lower average wins; the existing fastest-valid tie-break remains.
 The reaction area uses more height, the overall countdown is hidden, and shared
@@ -132,7 +155,11 @@ retain the existing Keychain entitlements (do not disable code signing).
 ## Limitations
 
 A modified client can read its own authorized wait and fabricate a plausible local
-measurement. Bounds and progression checks are reasonable casual-game protections,
+measurement. The shared-mode latency bound only limits how late a claim may
+arrive; a modified client that submits a fabricated duration promptly is still accepted.
+Solo and independent attempts have no server green timestamp, so their submissions are
+bounded only by the authorized wait + reaction elapsed time and the 20-second attempt
+expiry; a late, short claim there is not detected. Bounds and progression checks are reasonable casual-game protections,
 not proof of an honest human tap or hardware attestation. The renderer timestamps
 CPU drawing, not the physical display's photon output; refresh rate, display scanout,
 input hardware and OS scheduling still affect millisecond precision. Simulator

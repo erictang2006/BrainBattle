@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { openDatabase } from '@brain/db';
+import { eq } from 'drizzle-orm';
+import { liveRooms, openDatabase } from '@brain/db';
 import { compareReaction, reactionStats } from '@brain/games';
 import { type LiveSnapshot, type ReactionAttempt, type ReactionSubmit } from '@brain/shared';
 import { createLiveInput, liveCommand } from '@brain/shared/live';
@@ -12,6 +13,8 @@ import {
   beginReaction,
   submitReaction,
   advanceReaction,
+  REACTION_LATENCY_ALLOWANCE_MS,
+  REACTION_RULES_VERSION,
 } from '../apps/api/src/reaction-time.js';
 
 let database: Awaited<ReturnType<typeof openDatabase>>;
@@ -533,4 +536,76 @@ it('never awards a sixth attempt during deadline recovery', () => {
   advanceReaction(state, 999999);
   expect(state.players[0].attempts).toHaveLength(5);
   expect(reactionStats(state.players[0].attempts).averageMs).toBe(1000);
+});
+
+const lateSubmit = (state: ReturnType<typeof startReaction>, id: string, reactionMs: number, at: number) => {
+  const active = state.players.find((p) => p.playerId === id)!.active!;
+  submitReaction(state, id, {
+    action: 'reaction-submit', attempt: active.attempt, token: active.token,
+    submissionId: randomUUID(), outcome: 'reaction', reactionMs,
+  }, at);
+  return state.players.find((p) => p.playerId === id)!.attempts.at(-1)!;
+};
+
+it('invalidates a new shared attempt whose server receipt trails green by more than the latency allowance', () => {
+  const state = startReaction(['a', 'b'], 0, false, true, true, REACTION_RULES_VERSION);
+  const green = state.players[0].active!.greenAt!;
+  // A forged 80 ms claim submitted just before the 2 s expiry.
+  expect(lateSubmit(state, 'a', 80, green + 1900)).toMatchObject({ outcome: 'invalid', milliseconds: 1000 });
+  // Boundary: one millisecond beyond the allowance is rejected.
+  expect(lateSubmit(state, 'b', 250, green + 250 + REACTION_LATENCY_ALLOWANCE_MS + 1).outcome).toBe('invalid');
+});
+
+it('accepts an honest shared tap delayed by a slow mobile network up to the allowance', () => {
+  const state = startReaction(['a', 'b'], 0, false, true, true, REACTION_RULES_VERSION);
+  const green = state.players[0].active!.greenAt!;
+  expect(lateSubmit(state, 'a', 250, green + 250 + REACTION_LATENCY_ALLOWANCE_MS))
+    .toEqual({ attempt: 1, milliseconds: 250, outcome: 'reaction' });
+  expect(lateSubmit(state, 'b', 320, green + 320 + REACTION_LATENCY_ALLOWANCE_MS - 1).outcome).toBe('reaction');
+});
+
+it('keeps the saved validation for shared states created under the previous reaction rules', () => {
+  for (const rulesVersion of [undefined, 1]) {
+    const state = startReaction(['a', 'b'], 0, false, true, true, rulesVersion);
+    expect(state).not.toHaveProperty('rulesVersion');
+    const green = state.players[0].active!.greenAt!;
+    expect(lateSubmit(state, 'a', 80, green + 1900)).toMatchObject({ outcome: 'reaction', milliseconds: 80 });
+  }
+});
+
+it('leaves solo and independent attempts without a server green time unchanged', () => {
+  const state = startReaction(['a'], 0, true, false, false, REACTION_RULES_VERSION);
+  beginReaction(state, 'a', 1, 0);
+  const wait = state.players[0].active!.waitMs;
+  expect(lateSubmit(state, 'a', 80, wait + 15_000)).toMatchObject({ outcome: 'reaction', milliseconds: 80 });
+});
+
+async function sharedRoom(stripRules = false) {
+  const created = await service.create(ids[0], { format: 'reaction-time', experienceVersion: 4 });
+  await service.join(created.code, ids[1]);
+  if (stripRules) {
+    // Simulate a room persisted before reaction rules v2 existed.
+    const [row] = await database.db.select().from(liveRooms).where(eq(liveRooms.code, created.code));
+    const { reactionRulesVersion: _removed, ...legacy } = row.state as Record<string, unknown>;
+    expect(_removed).toBe(REACTION_RULES_VERSION);
+    await database.db.update(liveRooms).set({ state: legacy }).where(eq(liveRooms.code, created.code));
+  }
+  for (const id of ids.slice(0, 2)) {
+    await service.watch(created.code, id, id);
+    await service.command(created.code, id, { action: 'ready', ready: true, matchNumber: 1 });
+  }
+  const started = await service.command(created.code, ids[0], { action: 'start', matchNumber: 1 });
+  const active = mine(started).active!;
+  expect(active.greenAt).toBeDefined();
+  now = active.greenAt! + 1900;
+  const after = await service.command(created.code, ids[0], {
+    action: 'reaction-submit', matchNumber: 1, attempt: 1, token: active.token,
+    submissionId: randomUUID(), outcome: 'reaction', reactionMs: 80,
+  });
+  return mine(after).attempts![0];
+}
+
+it('applies the latency rule to newly created Friends rooms and not to rooms saved before it', async () => {
+  expect(await sharedRoom()).toMatchObject({ outcome: 'invalid', milliseconds: 1000 });
+  expect(await sharedRoom(true)).toMatchObject({ outcome: 'reaction', milliseconds: 80 });
 });
