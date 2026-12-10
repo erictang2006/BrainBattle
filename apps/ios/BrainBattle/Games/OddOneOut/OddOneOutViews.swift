@@ -288,7 +288,7 @@ struct OddOneOutRoomContent: View {
       ) { standing in
         HStack {
           Text("\(standing.rank)").font(.title2.bold()).frame(width: 28)
-          PlayerAvatar(name: name(standing.playerId), avatarId: room.players.first { $0.id == standing.playerId }?.avatarId, size: 32, photoOwner: standing.playerId)
+          PlayerAvatar(name: name(standing.playerId), avatarId: room.players.first { $0.id == standing.playerId }?.avatarId, size: 32)
           VStack(alignment:.leading,spacing:3) {
             Text(name(standing.playerId)).font(.headline)
             if let p=room.odd?.players.first(where:{$0.playerId == standing.playerId}) {

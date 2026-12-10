@@ -20,6 +20,7 @@ import { liveRooms, lockGuestData, profiles, readRows, type Database } from '@br
 import {
   GAME_ID,
   RULES_VERSION,
+  presetAvatarId,
   type LiveCommand,
   type LiveSnapshot,
   type LiveResult,
@@ -93,6 +94,7 @@ type State = {
   status: LiveSnapshot['status'];
   hostId: string;
   players: Player[];
+  kickedPlayers?: string[];
   expiresAt: number;
   mode?: 'solo' | 'duel' | 'party';
   capacity?: number;
@@ -113,6 +115,8 @@ const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const polishedRoom = (version?: number) => (version ?? 0) >= POLISH_EXPERIENCE;
 const memoryTransition = (version?: number) => polishedRoom(version) ? 4000 : undefined;
 const objectArtRules = (version?: number) => polishedRoom(version) ? 2 : 1;
+const canKickPlayers = (state: State) =>
+  state.status === 'lobby' && state.mode !== 'solo' && !state.archived && state.matchNumber !== undefined;
 const abandonedRoomMs = 24 * 60 * 60 * 1000;
 const roomUpdateBatch = 50;
 const roomRetryBatch = 8;
@@ -133,6 +137,7 @@ export class LiveService {
   private objectMemoryStates = new WeakMap<LiveSnapshot, ObjectMemoryState>();
   private quickMathStates = new WeakMap<LiveSnapshot, QuickMathState>();
   private excludedViewers = new WeakMap<LiveSnapshot, Set<string>>();
+  onPlayerRemoved: (code: string, playerId: string) => void = () => {};
   onWake: (deadline: number) => void = () => {};
   private memoryReceipts = new WeakMap<LiveSnapshot, { viewerId: string; sourceSocket?: string }>();
   onChanged: (state: LiveSnapshot, compact?: 'visual-memory' | 'quick-math' | 'object-memory') => void = () => {};
@@ -308,7 +313,12 @@ export class LiveService {
             : 0,
     };
   }
+  private requireRoomAccess(state: State, id: string) {
+    if (state.kickedPlayers?.includes(id))
+      throw new AppError(403, 'The host removed you from the room.', 'room_removed');
+  }
   private member(state: State, id: string) {
+    this.requireRoomAccess(state, id);
     const player = state.players.find((p) => p.id === id);
     if (!player) throw new AppError(403, 'You are not a member of this room.', 'room_membership_required');
     return player;
@@ -369,6 +379,7 @@ export class LiveService {
       });
   }
   private scrubPlayer(state: State, id: string, now: number) {
+    if (state.kickedPlayers) state.kickedPlayers = state.kickedPlayers.filter(playerId => playerId !== id);
     const player = state.players.find((p) => p.id === id);
     const remaining = state.players.filter((p) => p.id !== id && !p.matchAlias);
     if (state.hostId === id && remaining.length)
@@ -504,7 +515,7 @@ export class LiveService {
 
   private publicPlayers(state: State) {
     return state.players.map(({ id, name, avatarId, ready, forfeited, matchAlias, departed }) => ({
-      id, name: visibleDisplayName(name), avatarId: avatarId ?? 'fox', ready, forfeited,
+      id, name: visibleDisplayName(name), avatarId: presetAvatarId(avatarId), ready, forfeited,
       ...(matchAlias ? { matchAlias: true as const } : {}),
       ...(departed ? { departed: true as const } : {}),
       connected: this.connected(state.code, id),
@@ -759,6 +770,7 @@ export class LiveService {
     const snapshot: LiveSnapshot = {
       ...base,
       format: 'mixed-battle',
+      canKickPlayers: canKickPlayers(state) ? true : undefined,
       rulesVersion: state.rulesVersion,
       status: state.status,
       revision: state.revision,
@@ -870,6 +882,7 @@ export class LiveService {
     answerFormat?: 'quick-math' | 'object-memory',
     profileMemory = false,
     sourceSocket?: string,
+    afterCommit?: () => void,
   ) {
     let changed = false;
     let recoveryChanged = false;
@@ -972,6 +985,7 @@ export class LiveService {
       return projected;
     });
     lap('transaction-commit');
+    afterCommit?.();
     if (wakeAt !== null) this.onWake(wakeAt);
     if (recoveryChanged && compact === 'visual-memory') {
       this.memoryReceipts.delete(snapshot);
@@ -983,13 +997,15 @@ export class LiveService {
     if (audience) this.memoryReceipts.set(result, audience);
     return result;
   }
-  async view(code: string, playerId: string, force = false, experienceVersion?: number) {
+  async view(code: string, playerId: string, force = false, experienceVersion?: number,
+    onAuthorized?: (revision: number) => Promise<void> | void) {
     return this.mutate(
       code,
       (state) => {
         const member = this.member(state, playerId);
         this.requireExperience(state, experienceVersion);
         if (state.status === 'running' && (member.safetyExited || member.departed)) throw unavailable();
+        return onAuthorized?.(state.revision);
       },
       force,
       playerId,
@@ -999,6 +1015,7 @@ export class LiveService {
     return this.mutate(
       code,
       async (state, tx) => {
+        this.requireRoomAccess(state, playerId);
         const [profile] = await tx.select().from(profiles).where(eq(profiles.id, playerId));
         if (!profile) throw new AppError(401, 'Restore your guest profile first.');
         if (
@@ -1074,6 +1091,19 @@ export class LiveService {
         }
         if ((outer.experienceVersion ?? 0) >= 3 && !outer.archived && command.matchNumber !== outer.matchNumber)
           throw new AppError(409, 'This match has changed. Refresh the room and try again.');
+        if (command.action === 'kick-player') {
+          if (!canKickPlayers(outer) || command.matchNumber !== outer.matchNumber)
+            throw new AppError(409, 'Players can only be removed from the current lobby.');
+          if (outer.hostId !== id || membership.forfeited || membership.safetyExited)
+            throw new AppError(403, 'Only the host can remove players.');
+          if (command.targetId === id) throw new AppError(400, 'You cannot remove yourself.');
+          const index = outer.players.findIndex(p => p.id === command.targetId &&
+            !p.matchAlias && !p.departed && !p.safetyExited);
+          if (index === -1) throw new AppError(409, 'That player is no longer in the lobby.');
+          (outer.kickedPlayers ??= []).push(command.targetId);
+          outer.players.splice(index, 1);
+          return;
+        }
         if (command.action === 'object-memory-submit') {
           const stage = outer.mixed?.stage ?? outer;
           if (outer.archived || outer.status !== 'running' || stage.status !== 'running' ||
@@ -1262,12 +1292,13 @@ export class LiveService {
               state.mode ?? 'party', state.capacity ?? 8, state.rulesVersion, state.format);
             const saved: State = { ...state, id: archive.id, code: archive.code,
               archived: true, rematchCode: state.code };
+            delete saved.kickedPlayers;
             await tx.update(liveRooms).set({ state: saved, nextWakeAt: null }).where(eq(liveRooms.id, archive.id));
             const fresh = this.newRoom(player, state.roundCount ?? 1, 'party', 8,
               state.rulesVersion, state.format);
             const retained = { id: state.id, code: state.code, revision: state.revision,
               experienceVersion: state.experienceVersion, matchNumber: (state.matchNumber ?? 1) + 1,
-              progressionMode: state.progressionMode,
+              progressionMode: state.progressionMode, kickedPlayers: state.kickedPlayers,
               players: state.players.filter(p => !p.matchAlias && !p.departed && !p.safetyExited &&
                 (!p.forfeited || (state.experienceVersion ?? 0) >= 6))
                 .map(p => ({ ...p, ready: false, forfeited: false })) };
@@ -1450,9 +1481,11 @@ export class LiveService {
         : command.action === 'object-memory-submit' ? 'object-memory' : undefined,
       command.action === 'memory-taps' || command.action === 'memory-tap',
       sourceSocket,
+      command.action === 'kick-player' ? () => this.onPlayerRemoved(code, command.targetId) : undefined,
     );
   }
-  async watch(code: string, playerId: string, socketId: string, experienceVersion?: number) {
+  async watch(code: string, playerId: string, socketId: string, experienceVersion?: number,
+    subscribe?: (revision: number) => Promise<void> | void) {
     await this.view(code, playerId, false, experienceVersion);
     let room = this.presence.get(code);
     if (!room) {
@@ -1474,7 +1507,8 @@ export class LiveService {
     subscription.set(code, playerId);
     this.offlineSince.delete(`${code}:${playerId}`);
     try {
-      return await this.view(code, playerId, firstPresence, experienceVersion);
+      // Register the transport under the membership check so a concurrent removal can evict it.
+      return await this.view(code, playerId, firstPresence, experienceVersion, subscribe);
     } catch (error) {
       this.unwatch(code, playerId, socketId);
       throw error;
@@ -1583,6 +1617,7 @@ export class LiveService {
       id: state.id,
       experienceVersion: state.experienceVersion,
       archived: state.archived,
+      canKickPlayers: canKickPlayers(state) ? true : undefined,
       progressionMode: state.progressionMode,
       progressionGate: barrierView(state),
       matchNumber: state.matchNumber,

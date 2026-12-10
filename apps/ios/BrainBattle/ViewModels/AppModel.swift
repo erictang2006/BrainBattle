@@ -81,6 +81,19 @@ enum AppRoute: Hashable {
   var savedFriendsRoomKey: String {
     "liveRoom.\(configuration.apiURL.absoluteString).\(profile?.id ?? "")"
   }
+  func handleRoomRemoval(_ code: String) {
+    forgetLastOpenRoom(code: code)
+    if UserDefaults.standard.string(forKey: savedFriendsRoomKey) == code {
+      UserDefaults.standard.removeObject(forKey: savedFriendsRoomKey)
+    }
+    if resumableRoom?.code == code { resumableRoom = nil }
+    if pendingLiveCode == code { dismissInvitationIssue() }
+    safetyNotice = RoomRemoval.message
+    if path.isEmpty || path.contains(.liveRoom(code)) {
+      selectedTab = .home
+      path = []
+    }
+  }
   func rememberRoom(_ room: LiveSnapshot) {
     guard room.archived != true, room.mode != "solo",
       room.players.contains(where: { $0.id == profile?.id && $0.departed != true }) else { return }
@@ -107,6 +120,10 @@ enum AppRoute: Hashable {
     } catch let issue as APIError where [403, 404, 409, 410].contains(issue.status) {
       guard origin == configuration.apiURL, profile?.id == playerID, !deletionPending,
         UserDefaults.standard.string(forKey: key) == code else { return }
+      if issue.code == RoomRemoval.errorCode {
+        handleRoomRemoval(code)
+        return
+      }
       resumableRoom = nil
       UserDefaults.standard.removeObject(forKey: key)
     } catch {
@@ -232,6 +249,10 @@ enum AppRoute: Hashable {
     } catch let problem as APIError where [403, 404, 409, 410].contains(problem.status) {
       guard origin == configuration.apiURL, profile?.id == playerID, path.isEmpty,
         UserDefaults.standard.string(forKey: key) == code else { return }
+      if problem.code == RoomRemoval.errorCode {
+        handleRoomRemoval(code)
+        return
+      }
       resumableSoloRoom = nil
       UserDefaults.standard.removeObject(forKey: key)
     } catch {
@@ -275,7 +296,6 @@ enum AppRoute: Hashable {
       try await deletionAPI.recordDeletion(pending)
       deletionPending = true
       path = []
-      await PhotoAvatarCache.shared.purge()
       await resolveDeletion(pending)
     } catch { deletionMessage = error.localizedDescription }
   }
@@ -306,7 +326,6 @@ enum AppRoute: Hashable {
         return
       }
       try await deletionAPI.clearGuestSession()
-      await PhotoAvatarCache.shared.purge()
       clearGuestData(playerID: pending.playerID)
       try await deletionAPI.clearDeletionRecord()
       deletionPending = false
@@ -372,7 +391,6 @@ enum AppRoute: Hashable {
     defer { busy = false }
     do {
       try await deletionAPI.clearGuestSession()
-      await PhotoAvatarCache.shared.purge()
       let origin = configuration.apiURL.absoluteString
       if let id = profile?.id { clearGuestData(playerID: id) }
       else {
@@ -465,7 +483,9 @@ enum AppRoute: Hashable {
       } catch {
         guard !deletionPending, profile?.id == playerID, origin == configuration.apiURL,
           pendingLiveCode == code else { return }
-        if let issue = error as? APIError, ["guest_terminal", "guest_restricted"].contains(issue.code ?? "") {
+        if let issue = error as? APIError, issue.code == RoomRemoval.errorCode {
+          handleRoomRemoval(code)
+        } else if let issue = error as? APIError, ["guest_terminal", "guest_restricted"].contains(issue.code ?? "") {
           showSessionError(issue)
         } else {
           invitationIssue = error.localizedDescription

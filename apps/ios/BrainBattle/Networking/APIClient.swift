@@ -115,16 +115,6 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     _ path: String, method: String = "GET", body: Data? = nil, deleting: Bool = false,
     retryRotatedSession: Bool = true, allocationKey: String? = nil, query: [URLQueryItem] = []
   ) async throws -> T {
-    let (data, _) = try await response(path, method: method, body: body, deleting: deleting,
-      retryRotatedSession: retryRotatedSession, allocationKey: allocationKey, query: query)
-    return try JSONDecoder().decode(T.self, from: data)
-  }
-
-  private func response(
-    _ path: String, method: String = "GET", body: Data? = nil, deleting: Bool = false,
-    retryRotatedSession: Bool = true, allocationKey: String? = nil, query: [URLQueryItem] = [],
-    contentType: String = "application/json", etag: String? = nil, accepted: Set<Int> = []
-  ) async throws -> (Data, HTTPURLResponse) {
     if !deleting, try deletionRecord.read() != nil {
       throw APIError(status: 401, message: "Your account deletion is in progress.")
     }
@@ -137,8 +127,7 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     request.httpBody = body
     if let allocationKey { request.setValue(allocationKey, forHTTPHeaderField: "Idempotency-Key") }
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    if body != nil { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
-    if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+    if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
     let token = try credentials.read()
     if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
     let isRoomJoin = path.hasSuffix("/join") && path.hasPrefix("live/")
@@ -159,13 +148,13 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     }
     if http.statusCode == 401, path == "native/session", method == "GET", retryRotatedSession,
       let current = try credentials.read(), current != token {
-      return try await self.response(path, method: method, body: body, retryRotatedSession: false)
+      return try await self.request(path, method: method, body: body, retryRotatedSession: false)
     }
     if !deleting, let rotated = http.value(forHTTPHeaderField: "X-Brain-Session"), try credentials.read() == token {
       try credentials.write(rotated)
       if isRestore { LiveTiming.event("Guest credential refreshed") }
     }
-    guard (200..<300).contains(http.statusCode) || accepted.contains(http.statusCode) else {
+    guard (200..<300).contains(http.statusCode) else {
       let error = try? JSONDecoder().decode(ErrorBody.self, from: data)
       throw APIError(status: http.statusCode,
         message: error?.error ?? "The server could not complete this request (\(http.statusCode)).", code: error?.code)
@@ -177,7 +166,7 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
         status: 0,
         message: "This backend does not support native sessions yet. Update the Fastify server.")
     }
-    return (data, http)
+    return try JSONDecoder().decode(T.self, from: data)
   }
 
   private struct PendingAllocation: Codable {
@@ -239,35 +228,8 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     let _: SafetyResponse = try await request("safety/reports", method: "POST", body: encode(
       Report(targetId: action.targetId, contextId: action.contextId, contextKind: action.contextKind, category: category)))
   }
-  func avatarStatus() async throws -> PhotoAvatarStatus {
-    try await request("profile/avatar")
-  }
-
-  func uploadAvatar(_ jpeg: Data, key: UUID) async throws -> PhotoAvatarStatus {
-    let (data, _) = try await response("profile/avatar", method: "PUT", body: jpeg,
-      allocationKey: key.uuidString, contentType: "image/jpeg")
-    return try JSONDecoder().decode(PhotoAvatarStatus.self, from: data)
-  }
-
-  func removeAvatar() async throws -> PhotoAvatarStatus {
-    try await request("profile/avatar", method: "DELETE")
-  }
-
-  func photoAvatar(owner: String, context: PhotoAvatarContext?, etag: String?) async throws -> PhotoAvatarReply {
-    guard UUID(uuidString: owner) != nil else { return .missing }
-    let query = context.map { [URLQueryItem(name: "kind", value: $0.kind), URLQueryItem(name: "id", value: $0.id)] } ?? []
-    let (data, http) = try await response("profile/avatar/\(owner)", query: query, etag: etag, accepted: [304, 404])
-    if http.statusCode == 304 { return .unchanged }
-    if http.statusCode == 404 { return .missing }
-    guard let version = http.value(forHTTPHeaderField: "ETag"),
-      http.mimeType == "image/jpeg", !data.isEmpty, data.count <= 64 * 1024 else { return .missing }
-    return .image(data, version)
-  }
-
   func blockPlayer(_ action: SafetyInteraction) async throws -> [String] {
     let result: SafetyResponse = try await request("safety/blocks", method: "POST", body: encode(action))
-    await PhotoAvatarCache.shared.purge()
-    await MainActor.run { NotificationCenter.default.post(name: .photoAvatarChanged, object: nil) }
     return result.exitedRooms ?? []
   }
   func blockedPlayers() async throws -> [BlockedPlayer] {
@@ -299,9 +261,9 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     try signupRecord.delete()
   }
   func clearDeletionRecord() throws { try deletionRecord.delete() }
-  func updateProfile(name: String, avatarId: String, usePreset: Bool? = nil) async throws -> PlayerProfile {
-    struct Body: Encodable { let name: String; let avatarId: String; let usePreset: Bool? }
-    return try await request("profile", method: "PATCH", body: encode(Body(name: name, avatarId: avatarId, usePreset: usePreset)))
+  func updateProfile(name: String, avatarId: String) async throws -> PlayerProfile {
+    struct Body: Encodable { let name: String; let avatarId: String }
+    return try await request("profile", method: "PATCH", body: encode(Body(name: name, avatarId: avatarId)))
   }
   func rename(_ name: String) async throws -> PlayerProfile {
     try await request("profile", method: "PATCH", body: encode(["name": name]))

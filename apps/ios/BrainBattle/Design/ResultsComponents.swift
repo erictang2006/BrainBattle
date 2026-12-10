@@ -142,7 +142,7 @@ struct RankedResultRow: View {
       : AnyLayout(HStackLayout(spacing: 8))
     HStack(alignment: .top, spacing: 8) {
       ResultPlacement(rank: standing.rank, forfeited: player?.forfeited == true)
-      PlayerAvatar(name: player?.name ?? "Player", avatarId: player?.avatarId, size: 32, photoOwner: player?.id)
+      PlayerAvatar(name: player?.name ?? "Player", avatarId: player?.avatarId, size: 32)
       layout {
         VStack(alignment: .leading, spacing: 3) {
           Text(player?.name ?? "Player").font(theme.label(.subheadline))
@@ -170,8 +170,6 @@ struct ResultScoreCard: View {
   let name: String
   let value: String
   var avatarId: String? = nil
-  var photoOwner: String? = nil
-  var photoContext: PhotoAvatarContext? = nil
   var detail = "points"
   var color: Color?
   var placement: Int?
@@ -180,7 +178,7 @@ struct ResultScoreCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
-        PlayerAvatar(name: name, avatarId: avatarId, size: 36, photoOwner: photoOwner, photoContext: photoContext)
+        PlayerAvatar(name: name, avatarId: avatarId, size: 36)
         if let placement {
           Spacer(minLength: 0)
           ResultPlacement(rank: placement, forfeited: forfeited)
@@ -218,7 +216,6 @@ struct LiveResultComparison: View {
           name: player?.name ?? "Player",
           value: score(for: standing),
           avatarId: player?.avatarId,
-          photoOwner: player?.id,
           detail: detail(for: standing.playerId),
           color: standing.rank == 1 && player?.forfeited != true ? theme.accent : theme.visualGame,
           placement: standing.rank,

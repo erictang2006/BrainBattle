@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import { sql } from 'drizzle-orm';
 import { config } from 'dotenv';
 import { resolve } from 'node:path';
@@ -17,9 +16,6 @@ const appOptions = {
   supabaseKey: process.env.SUPABASE_ANON_KEY,
   supabaseAdminKey: process.env.SUPABASE_AUTH_ADMIN_KEY,
   logger: true,
-  avatarPhotosEnabled: process.env.BRAIN_AVATAR_PHOTOS_ENABLED === 'true',
-  avatarCapacity: z.coerce.number().int().min(1).max(50_000)
-    .parse(process.env.BRAIN_AVATAR_MAX_OBJECTS ?? '2000'),
 };
 validateAppConfiguration(appOptions);
 // The example/fallback secret is public in this repository. With local sessions on a non-loopback host,

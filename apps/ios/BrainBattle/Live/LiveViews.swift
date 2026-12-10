@@ -227,7 +227,6 @@ struct LiveRoomView: View {
 
   private var roomNavigation: some View {
     viewport
-      .environment(\.photoAvatarContext, model.displayRoom.map { PhotoAvatarContext(kind: "room", id: $0.id) })
       .environment(\.gameColors, GameColors.resolved(match: paletteMatch, fallback: gameColors))
       .onChange(of: paletteMatch, initial: true) { _, match in
         if let match { GameColors.keep(match: match, colors: gameColors) }
@@ -297,6 +296,9 @@ struct LiveRoomView: View {
       .onChange(of:model.room?.revision) { _,_ in
         if let room=model.room,room.mode != "solo" {app.rememberRoom(room)}
         if !canChooseRoomGame {showGamePicker=false}
+      }
+      .onChange(of: model.removedRoomCode) { _, code in
+        if let code { app.handleRoomRemoval(code) }
       }
       .onDisappear { model.stop() }
       .onChange(of: protectsNavigation) { _, isPlaying in
@@ -624,7 +626,7 @@ struct LiveRoomView: View {
         ForEach(room.mode == "solo" ? [] : (round.results ?? []).filter { $0.playerId != model.playerID }) { result in
           HStack {
             PlayerAvatar(name: room.players.first { $0.id == result.playerId }?.name ?? "Player",
-              avatarId: room.players.first { $0.id == result.playerId }?.avatarId, size: 32, photoOwner: result.playerId)
+              avatarId: room.players.first { $0.id == result.playerId }?.avatarId, size: 32)
             VStack(alignment: .leading, spacing: 3) {
               Text(room.players.first { $0.id == result.playerId }?.name ?? "Player").font(.headline)
               if let progress = room.survival?.players.first(where: { $0.playerId == result.playerId }) {
@@ -812,7 +814,7 @@ struct LiveRoomView: View {
     let ready = player.ready && player.connected && !player.forfeited && player.departed != true
     let status = player.departed == true ? "Left room" : playerStatus(player, room: room)
     return HStack(spacing: 10) {
-      PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 46, photoOwner: player.id)
+      PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 46)
         .overlay {
           if theme.isGameNight {
             Circle().strokeBorder(theme.border, lineWidth: 2).allowsHitTesting(false)
@@ -1056,7 +1058,7 @@ struct LiveRoomView: View {
         HStack {
           PlayerAvatar(
             name: room.players.first { $0.id == standing.playerId }?.name ?? "Player",
-            avatarId: room.players.first { $0.id == standing.playerId }?.avatarId, size: 32, photoOwner: standing.playerId)
+            avatarId: room.players.first { $0.id == standing.playerId }?.avatarId, size: 32)
           Text("\(standing.rank)").font(.title2.bold()).frame(width: 30)
             .foregroundStyle(standing.rank == 1 ? theme.orange : theme.ink)
           VStack(alignment: .leading) {
@@ -1099,7 +1101,8 @@ struct LiveRoomView: View {
   @ViewBuilder private func safetyAction(_ player: LivePlayer, room: LiveSnapshot) -> some View {
     if player.id != model.playerID, player.matchAlias != true {
       PlayerSafetyButton(name: player.name,
-        interaction: SafetyInteraction(targetId: player.id, contextId: room.id, contextKind: "room")) { rooms in
+        interaction: SafetyInteraction(targetId: player.id, contextId: room.id, contextKind: "room"),
+        onKick: kickAction(for: player, in: room)) { rooms in
         guard rooms.contains(room.code) else { return }
         model.stop()
         app.safetyNotice = "Player blocked. You left the room."
@@ -1110,6 +1113,12 @@ struct LiveRoomView: View {
         app.path = []
       }
     }
+  }
+  private func kickAction(for player: LivePlayer, in room: LiveSnapshot) -> (() async throws -> Void)? {
+    guard room.status == "lobby", room.canKickPlayers == true, room.hostId == model.playerID,
+      player.departed != true, let matchNumber = room.matchNumber
+    else { return nil }
+    return { try await model.kickPlayer(player.id, matchNumber: matchNumber) }
   }
   private func playerStatus(_ player: LivePlayer, room: LiveSnapshot) -> String {
     if let survival = room.survival,
@@ -1153,7 +1162,7 @@ struct LiveRoomView: View {
       ForEach(room.players) { player in
         HStack(spacing: 12) {
           PlayerAvatar(
-            name: player.name, color: theme.lavender, avatarId: player.avatarId, size: 44, photoOwner: player.id)
+            name: player.name, color: theme.lavender, avatarId: player.avatarId, size: 44)
           VStack(alignment: .leading, spacing: 3) {
             Text(player.name + (player.id == model.playerID ? " · You" : "")).font(.headline)
             Text(playerStatus(player, room: room))

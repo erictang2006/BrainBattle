@@ -239,7 +239,7 @@ it('switches and replays all formats in one room, rejects stale commands, and ar
   const { code, id: roomId } = state;
   for (const guest of players.slice(1)) await server.live.join(code, guest.id, 6);
   for (const guest of players) state = await server.live.watch(code, guest.id, guest.id);
-  const command = (guest: Guest, input: Exclude<LiveCommand, { action: 'quick-math-submit' | 'object-memory-submit' | 'progression-ready' }>) => server.live.command(code, guest.id, {
+  const command = (guest: Guest, input: Exclude<LiveCommand, { action: 'quick-math-submit' | 'object-memory-submit' | 'progression-ready' | 'kick-player' }>) => server.live.command(code, guest.id, {
     ...input, matchNumber: state.matchNumber,
   });
   const games = ['counting-boxes', 'visual-memory', 'number-memory', 'reaction-time',

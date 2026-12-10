@@ -48,8 +48,8 @@ it('retains profile, puzzle and original deadlines across a database restart and
     expect(resumed.you.name).toBe('Persistent Player');
     expect(resumed.inviteUrl).toBe(original.inviteUrl);
     expect(resumed.rounds[0]).toEqual(original.rounds[0]);
-    const journal = await database.db.execute(sql`SELECT version FROM brain_migrations`);
-    expect(journal.rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    const journal = await database.db.execute(sql`SELECT version FROM brain_migrations ORDER BY version`);
+    expect(journal.rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
   } finally {
     await database.close();
     await rm(directory, { recursive: true, force: true });
@@ -85,7 +85,7 @@ it('upgrades a v1 database additively without replacing existing profiles', asyn
     expect(profile.rows).toEqual([{ name: 'Original Player' }]);
     expect(
       (await upgraded.db.execute(sql`SELECT version FROM brain_migrations ORDER BY version`)).rows,
-    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((version) => ({ version })));
+    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map((version) => ({ version })));
     expect(
       (await upgraded.db.execute(sql`SELECT count(*)::int AS total FROM live_rooms`)).rows,
     ).toEqual([{ total: 0 }]);

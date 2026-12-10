@@ -17,6 +17,65 @@ import XCTest
   func testPolishedCountingEightPlayerParty() async throws {
     try await playPolished(party: true, mixed: false)
   }
+  func testHostCanCancelOrConfirmRemovalInBothThemes() async throws {
+    continueAfterFailure = false
+    for theme in ["social-rivalry", "game-night"] {
+      let app = XCUIApplication()
+      app.launchArguments = [
+        "-debug.apiOrigin", "http://127.0.0.1:4024", "-debug.webOrigin", "http://127.0.0.1:4024",
+        "-appearance.theme", theme,
+      ]
+      app.launch()
+      if app.textFields["onboardingName"].waitForExistence(timeout: 4) {
+        app.textFields["onboardingName"].tap()
+        app.textFields["onboardingName"].typeText("Lobby Host")
+        app.buttons["onboardingContinue"].tap()
+      }
+      let friends = app.buttons["playLive"]
+      XCTAssertTrue(friends.waitForExistence(timeout: 8))
+      reveal(friends, app: app)
+      friends.tap()
+      let create = app.buttons["createLiveRoom"]
+      XCTAssertTrue(create.waitForExistence(timeout: 8))
+      create.tap()
+      let roomCode = app.staticTexts["liveRoomCode"]
+      XCTAssertTrue(roomCode.waitForExistence(timeout: 12))
+      let (_, response) = try await URLSession.shared.data(
+        from: URL(string: "http://127.0.0.1:4025/join/\(roomCode.label)/duel")!)
+      XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+      let playerOptions = app.buttons.matching(
+        NSPredicate(format: "label BEGINSWITH %@", "Safety actions for ")).firstMatch
+      XCTAssertTrue(playerOptions.waitForExistence(timeout: 12))
+      let playerName = String(playerOptions.label.dropFirst("Safety actions for ".count))
+      reveal(playerOptions, app: app)
+      playerOptions.tap()
+      XCTAssertTrue(app.staticTexts["Report Player"].waitForExistence(timeout: 5))
+      XCTAssertTrue(app.buttons["Block Player"].exists)
+      let kick = app.buttons["Kick from Room"]
+      reveal(kick, app: app)
+      kick.tap()
+      let alert = app.alerts["Remove \(playerName)?"]
+      XCTAssertTrue(alert.waitForExistence(timeout: 5))
+      XCTAssertTrue(alert.staticTexts["They will be removed from this room."].exists)
+      alert.buttons["Cancel"].tap()
+
+      app.buttons["Done"].tap()
+      XCTAssertTrue(playerOptions.waitForExistence(timeout: 5))
+      playerOptions.tap()
+      reveal(kick, app: app)
+      kick.tap()
+      alert.buttons["Kick Player"].tap()
+      XCTAssertTrue(roomCode.waitForExistence(timeout: 5))
+      let removed = XCTNSPredicateExpectation(
+        predicate: NSPredicate(format: "exists == false"), object: playerOptions)
+      XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 8), .completed)
+      XCTAssertFalse(kick.exists)
+      app.buttons["leaveLiveRoom"].tap()
+      app.buttons["Leave Room"].tap()
+      XCTAssertTrue(app.buttons["tab.home"].waitForExistence(timeout: 5))
+      app.terminate()
+    }
+  }
   private func playPolished(party: Bool, mixed: Bool) async throws {
     continueAfterFailure = false
     let app = XCUIApplication()

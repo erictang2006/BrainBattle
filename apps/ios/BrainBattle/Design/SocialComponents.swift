@@ -90,10 +90,9 @@ struct FeaturedRivalryCard: View {
           typeSize.isAccessibilitySize
           ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 8))
         rivalsLayout {
-          rival(name: playerName, avatarId: app.profile?.avatarId, owner: app.profile?.id, wins: rivalry.wins, color: theme.peach)
+          rival(name: playerName, avatarId: app.profile?.avatarId, wins: rivalry.wins, color: theme.peach)
           BattleCubeIllustration().frame(width: 80, height: 80).accessibilityHidden(true)
-          rival(name: rivalry.opponent.name, avatarId: rivalry.opponent.avatarId, owner: rivalry.opponent.id,
-            context: PhotoAvatarContext(kind: "match", id: rivalry.lastMatchID), wins: rivalry.losses, color: theme.blue)
+          rival(name: rivalry.opponent.name, avatarId: rivalry.opponent.avatarId, wins: rivalry.losses, color: theme.blue)
         }
         Text(rivalry.message).font(.system(.title3, design: .rounded, weight: .bold))
           .fixedSize(horizontal: false, vertical: true)
@@ -129,9 +128,9 @@ struct FeaturedRivalryCard: View {
     .background(theme.lavender, in: RoundedRectangle(cornerRadius: 24))
     .accessibilityElement(children: .contain).accessibilityIdentifier("featuredRivalry")
   }
-  private func rival(name: String, avatarId: String? = nil, owner: String?, context: PhotoAvatarContext? = nil, wins: Int, color: Color) -> some View {
+  private func rival(name: String, avatarId: String? = nil, wins: Int, color: Color) -> some View {
     VStack(spacing: 7) {
-      PlayerAvatar(name: name, color: color, avatarId: avatarId, size: 48, photoOwner: owner, photoContext: context)
+      PlayerAvatar(name: name, color: color, avatarId: avatarId, size: 48)
         .overlay { Circle().stroke(.white.opacity(0.8), lineWidth: 3) }
       Text(name).font(.system(.subheadline, design: .rounded, weight: .bold))
         .lineLimit(2).multilineTextAlignment(.center)
@@ -153,8 +152,7 @@ struct PendingChallengeCard: View {
       : AnyLayout(HStackLayout(spacing: 12))
     layout {
       HStack(spacing: 12) {
-        PlayerAvatar(name: battle.opponent?.name ?? "You", color: theme.blue, avatarId: battle.opponent?.avatarId,
-          photoOwner: battle.opponent?.id, photoContext: PhotoAvatarContext(kind: "match", id: battle.id))
+        PlayerAvatar(name: battle.opponent?.name ?? "You", color: theme.blue, avatarId: battle.opponent?.avatarId)
         VStack(alignment: .leading, spacing: 4) {
           Text(battle.opponent?.name ?? "Your challenge")
             .font(.system(.subheadline, design: .rounded, weight: .bold)).lineLimit(2)
@@ -228,8 +226,7 @@ struct RecentBattleRow: View {
         : AnyLayout(HStackLayout(spacing: 12))
       layout {
         HStack(spacing: 12) {
-          PlayerAvatar(name: battle.opponent?.name ?? "You", color: theme.blue, avatarId: battle.opponent?.avatarId,
-          photoOwner: battle.opponent?.id, photoContext: PhotoAvatarContext(kind: "match", id: battle.id))
+          PlayerAvatar(name: battle.opponent?.name ?? "You", color: theme.blue, avatarId: battle.opponent?.avatarId)
           VStack(alignment: .leading, spacing: 4) {
             Text(battle.mode == .solo ? "Solo practice" : battle.opponent?.name ?? "Your friend")
               .font(.system(.subheadline, design: .rounded, weight: .bold)).lineLimit(2)

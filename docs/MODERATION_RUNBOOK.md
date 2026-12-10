@@ -1,6 +1,6 @@
 # Brain Battle moderation runbook
 
-Brain Battle is an invite-only game with custom display names, preset avatars and optional reviewed photo avatars. The production operator and monitored contact still need owner assignment. Complete the operational and device checks before describing the process as actively monitored. [Apple App Review Guideline 1.2](https://developer.apple.com/app-store/review/guidelines/#user-generated-content)
+Brain Battle is an invite-only game with custom display names and preset avatars. The production operator and monitored contact still need owner assignment. Complete the operational and device checks before describing the process as actively monitored. [Apple App Review Guideline 1.2](https://developer.apple.com/app-store/review/guidelines/#user-generated-content)
 
 ## Display names and reports
 
@@ -21,6 +21,16 @@ In a room roster, completed results or a web challenge, choose the participant's
 | Deletion | Deleting either participant removes their report and block records. Operator actions for a deleted target are removed. If only the reporter is deleted, an action against a surviving target may remain with the report reference cleared. The deleted account stays revoked. New unrelated guest IDs are possible without cross-account tracking. |
 
 The block error does not name the person whose decision makes the session unavailable. A guest may still infer a block when someone leaves a match. Existing shared screenshots and information copied by other players remain outside the service's control.
+
+## Live lobby removal
+
+The current host can select **Kick from Room** in another player's options and confirm with **Kick Player**. The command is available in multiplayer lobbies with a match number, including the lobby after a same-code replay. An active match and its completed results are closed to removals. Report Player and Block Player remain available through the same options sheet.
+
+The server validates the actor, target, lobby, and match under the same room lock used for joining and gameplay. Removal frees a seat and stores the excluded guest in the existing room state. The exclusion survives restart, host transfer, and same-code replay. Completed match archives keep their original roster and remain readable by their participants. The excluded guest can still join other rooms under the ordinary rules.
+
+Deploy the API before the updated native client when release is authorized. The client shows Kick only when the lobby advertises support. Updated native sockets opt in to the private removal event and show “The host removed you from the room.” The affected room’s shortcuts are cleared. Older sockets watching that room are disconnected and must revalidate membership on their next request. Join, watch, and room commands honor the stored exclusion for both clients. The existing room storage and experience versions support this change without a new migration.
+
+Local integration coverage includes HTTP and Socket.IO authorization with separate guests, malformed and duplicate actions, reconnects, replay archives, host transfer, concurrent requests, and the previous client’s wire contract. The 265-case backend suite and three Chrome socket and safety scenarios passed. A macOS Swift smoke check covered the Home notice and shortcut cleanup. The native suite includes confirmation and cancellation in Social Rivalry and Game Night. Simulator execution is pending.
 
 ## Operator setup and commands
 
@@ -76,7 +86,3 @@ check and suppress stale snapshots. The allocation retry record is private,
 expires after one hour and is removed with its guest. On staging, race a block
 or restriction against join and game switching. Confirm that a restored backup
 does not revive a guest or their retry records. [Release security checks](SECURITY_RELEASE.md)
-
-## Photo avatar queue
-
-When enabled, schedule private review before exposing any submitted photo. Use the existing 48-hour report response target, a primary and backup reviewer, and the existing support inbox. A photo report records the exact image that was current at submission. The `remove-avatar` decision revokes that image and schedules Storage deletion. Review, approval, rejection and recovery are covered in the [photo avatar runbook](PHOTO_AVATARS.md).

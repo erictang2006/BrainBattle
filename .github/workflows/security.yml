@@ -53,4 +53,4 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit
       - run: npm audit --audit-level=high
       - run: npm run typecheck
-      - run: npm test -- tests/security.test.ts tests/persistence.test.ts tests/native-auth.test.ts tests/account-deletion.test.ts tests/guest-safety.test.ts tests/release-hardening.test.ts tests/room-responsiveness.test.ts tests/live-scheduler.test.ts tests/socket-revalidation.test.ts tests/photo-avatars.test.ts --hookTimeout=60000 --testTimeout=60000
+      - run: npm test -- tests/security.test.ts tests/persistence.test.ts tests/native-auth.test.ts tests/account-deletion.test.ts tests/guest-safety.test.ts tests/release-hardening.test.ts tests/room-responsiveness.test.ts tests/live-scheduler.test.ts tests/socket-revalidation.test.ts tests/avatars.test.ts --hookTimeout=60000 --testTimeout=60000

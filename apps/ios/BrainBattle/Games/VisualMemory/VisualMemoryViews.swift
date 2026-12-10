@@ -370,7 +370,7 @@ struct VisualMemoryRoomContent: View {
         if let progress = players.first(where: { $0.playerId == player.id }) {
           let playing = ["prepare", "display", "recall"].contains(progress.phase)
           HStack(spacing: 10) {
-            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 24, photoOwner: player.id)
+            PlayerAvatar(name: player.name, avatarId: player.avatarId, size: 24)
             Text(player.name).font(.subheadline.bold())
             Spacer()
             Text(player.forfeited ? "Forfeited" : progress.finishReason == "eliminated" ? "Eliminated"
@@ -394,7 +394,7 @@ struct VisualMemoryRoomContent: View {
       ForEach(reveal.players) { result in
         HStack(spacing: 10) {
           PlayerAvatar(name: room.players.first { $0.id == result.playerId }?.name ?? "Player",
-            avatarId: room.players.first { $0.id == result.playerId }?.avatarId, size: 32, photoOwner: result.playerId)
+            avatarId: room.players.first { $0.id == result.playerId }?.avatarId, size: 32)
           VStack(alignment: .leading, spacing: 3) {
             Text(room.players.first { $0.id == result.playerId }?.name ?? "Player").font(.subheadline.bold())
             Text("\(result.mistakes) \(result.mistakes == 1 ? "mistake" : "mistakes") · \(result.heartsLost) \(result.heartsLost == 1 ? "heart" : "hearts") lost")
@@ -479,7 +479,7 @@ struct VisualMemoryRoomContent: View {
         HStack(spacing: 12) {
           Text("\(s.rank)").font(.title2.bold()).frame(width: 28)
           VStack(alignment: .leading, spacing: 4) {
-            PlayerAvatar(name: "Player", avatarId: room.players.first { $0.id == s.playerId }?.avatarId, size: 32, photoOwner: s.playerId)
+            PlayerAvatar(name: "Player", avatarId: room.players.first { $0.id == s.playerId }?.avatarId, size: 32)
             Text(room.players.first { $0.id == s.playerId }?.name ?? "Player").font(.headline)
             if let p = room.memory?.players.first(where: { $0.playerId == s.playerId }) {
               Text(

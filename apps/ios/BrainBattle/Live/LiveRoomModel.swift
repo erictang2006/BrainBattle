@@ -11,6 +11,8 @@ import Observation
   var connection = "Connecting…"
   var error: String?
   var accessIssue: APIError?
+  private(set) var removedRoomCode: String?
+  private var removedFromCurrentRoom = false
   var busy = false
   var clock: ServerClock?
   var uncertainty: Double?
@@ -121,6 +123,7 @@ import Observation
     socket.objectMemoryReceived = { [weak self] in self?.receive(.objectMemory($0)) }
     socket.quickMathReceived = { [weak self] in self?.receive(.quickMath($0)) }
     socket.memoryReceived = { [weak self] in self?.receive(.memory($0)) }
+    socket.roomRemoved = { [weak self] removal in self?.handleRoomRemoval(removal.code) }
     socket.stateReceived = { [weak self] snapshot in
       guard let self else { return }
       if socketAuthorized { reconcile(snapshot) }
@@ -170,7 +173,7 @@ import Observation
     }
   }
   func reconcile(_ state: LiveSnapshot) {
-    guard state.code == code, state.revision >= (room?.revision ?? -1) else { return }
+    guard !removedFromCurrentRoom, state.code == code, state.revision >= (room?.revision ?? -1) else { return }
     if let previous = room, state.revision == previous.revision, state.serverNow < previous.serverNow { return }
     if let receipt = memoryReceipt,
       state.revision >= receipt.revision || !acceptsMemoryReceipt(receipt, in: state) { memoryReceipt = nil }
@@ -338,6 +341,15 @@ import Observation
     guard let serverNow = ack.serverNow else { return nil }
     return ClockSample(rtt: (receivedAt - sentAt) * 1000, serverNow: serverNow, receivedAt: receivedAt)
   }
+  private func handleRoomRemoval(_ removedCode: String) {
+    if removedCode == code {
+      removedFromCurrentRoom = true
+      stop()
+      room = nil
+      retainedResult = nil
+    }
+    removedRoomCode = removedCode
+  }
   private func currentConnection(_ generation: UUID) -> Bool {
     !Task.isCancelled && connectionGeneration == generation
   }
@@ -389,8 +401,12 @@ import Observation
       // The socket closed for a reconnect; the next run resubscribes. Never show the raw error.
     } catch {
       if currentConnection(generation) {
-        if let issue = error as? APIError, [401, 403, 404, 409, 410].contains(issue.status) {
-          watchIssue = issue
+        if let issue = error as? APIError {
+          if issue.code == RoomRemoval.errorCode {
+            handleRoomRemoval(code)
+            return
+          }
+          if [401, 403, 404, 409, 410].contains(issue.status) { watchIssue = issue }
         }
         self.error = error.localizedDescription
         socket.close()
@@ -398,7 +414,7 @@ import Observation
     }
   }
   func run() async {
-    guard !Task.isCancelled else { return }
+    guard !Task.isCancelled, !removedFromCurrentRoom else { return }
     accessIssue = nil
     let generation = UUID()
     runGeneration = generation
@@ -467,6 +483,10 @@ import Observation
         }
       } catch let problem as APIError where [401, 403, 404, 409, 410].contains(problem.status) {
         guard !Task.isCancelled, runGeneration == generation else { return }
+        if problem.code == RoomRemoval.errorCode {
+          handleRoomRemoval(code)
+          return
+        }
         self.error = problem.message
         accessIssue = problem
         break
@@ -860,9 +880,18 @@ import Observation
       }
     }
   }
+  func kickPlayer(_ targetId: String, matchNumber: Int) async throws {
+    guard connected, !busy, let room, room.status == "lobby", room.canKickPlayers == true,
+      room.hostId == playerID, playerID != targetId, room.matchNumber == matchNumber
+    else { throw APIError(status: 409, message: "You can only remove players from your current lobby.") }
+    guard await command(action: "kick-player", targetId: targetId, expectedMatchNumber: matchNumber) else {
+      throw APIError(status: 409, message: error ?? "The player couldn’t be removed. Try again.")
+    }
+  }
   func command(
     action: String, ready: Bool? = nil, format: String? = nil, level: Int? = nil,
-    roundCount: Int? = nil, mode: String? = nil, turn: String? = nil
+    roundCount: Int? = nil, mode: String? = nil, turn: String? = nil,
+    targetId: String? = nil, expectedMatchNumber: Int? = nil
   ) async -> Bool {
     guard !busy, connected else { return false }
     let generation = gameGeneration
@@ -875,6 +904,7 @@ import Observation
       var format: String?
       var mode: String?
       var turn: String?
+      var targetId: String?
       var level: Int?
       var ready: Bool?
       var round: Int?
@@ -886,7 +916,8 @@ import Observation
       let code: String
       let command: Command
     }
-    var command = Command(action: action, matchNumber: room?.matchNumber, format: format, mode: mode, turn: turn, level: level, ready: ready, roundCount: roundCount)
+    var command = Command(action: action, matchNumber: expectedMatchNumber ?? room?.matchNumber,
+      format: format, mode: mode, turn: turn, targetId: targetId, level: level, ready: ready, roundCount: roundCount)
     if action == "submit" {
       command.round = room?.round?.number
       if pendingAnswer == nil { pendingAnswer = count }
@@ -906,8 +937,11 @@ import Observation
     } catch {
       guard generation == gameGeneration, currentConnection(connection) else { return false }
       self.error = error.localizedDescription
-      // Refresh through the existing HTTP session endpoint; keep the same guest and submission UUID.
-      if let problem = error as? APIError, problem.status == 401 { socket.close() }
+      if let problem = error as? APIError {
+        if problem.code == RoomRemoval.errorCode { handleRoomRemoval(code) }
+        // Refresh through the existing HTTP session endpoint; keep the same guest and submission UUID.
+        if problem.status == 401 { socket.close() }
+      }
       return false
     }
   }
