@@ -21,7 +21,8 @@ import UIKit
     }
   }
   func begin(_ id:UUID) {
-    guard scope != id else {return};scope=id;consumed=[]
+    // An interruption's .ended notification is not guaranteed; a new game scope must not stay muted.
+    guard scope != id else {return};scope=id;consumed=[];interrupted=false
     let token=gate.set(id)
     queue.async { [playback,gate] in playback.stop();playback.prepare {gate.matches(id,token)} }
   }

@@ -632,7 +632,12 @@ export async function createApp(options: Options) {
       if (await verifying !== playerId) throw new AppError(401, 'Authentication required.');
     };
     const revalidate = setInterval(() => {
-      void verify().catch(() => socket.disconnect(true));
+      // Only a definitive rejection ends the socket. Transient provider failures (429/5xx/timeouts)
+      // keep the connection and are retried on the next tick, so an Auth blip does not forfeit rooms.
+      void verify().catch((error) => {
+        if (error instanceof AppError && (error.statusCode === 401 || error.statusCode === 403))
+          socket.disconnect(true);
+      });
     }, 30_000);
     revalidate.unref();
     const handle = async (

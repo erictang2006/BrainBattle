@@ -95,6 +95,12 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     self.credentials = credentials ?? KeychainSessionStore(account: baseURL.absoluteString)
     self.deletionRecord = deletionRecord ?? KeychainSessionStore(
       account: baseURL.absoluteString, service: "com.brainbattle.account-deletion")
+    self.transport = transport ?? Self.sharedTransport
+  }
+
+  /// One process-wide session. A URLSession retains its delegate until invalidated, and APIClient is
+  /// created per screen/avatar fetch, so a session per instance leaked and repeated the TLS handshake.
+  private static let sharedTransport: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.httpCookieStorage = nil
     config.httpShouldSetCookies = false
@@ -102,10 +108,8 @@ actor APIClient: BrainAPI, GuestDeletionAPI {
     config.requestCachePolicy = .reloadIgnoringLocalCacheData
     config.timeoutIntervalForRequest = 15
     config.timeoutIntervalForResource = 25
-    self.transport =
-      transport
-      ?? URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
-  }
+    return URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+  }()
 
   private func request<T: Decodable & Sendable>(
     _ path: String, method: String = "GET", body: Data? = nil, deleting: Bool = false,

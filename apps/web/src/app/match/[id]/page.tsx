@@ -39,6 +39,10 @@ export default function MatchPage() {
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState('');
   const requestVersion = useRef(0);
+  // Session + socket setup is retried as a whole when it failed; otherwise "Try again" only refetched
+  // the match and the page silently ran without realtime updates.
+  const sessionReady = useRef(false);
+  const [setupAttempt, setSetupAttempt] = useState(0);
   const submissionIds = useRef<Record<number, string>>({});
   const accept = (data: MatchView) => {
     offset.current = data.serverNow - Date.now();
@@ -61,6 +65,7 @@ export default function MatchPage() {
     void ensureSession()
       .then(() => {
         if (!alive) return;
+        sessionReady.current = true;
         void refresh();
         socket = io({
           path: '/socket.io',
@@ -73,7 +78,9 @@ export default function MatchPage() {
           void refresh();
         });
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => {
+        if (alive) setError(e.message);
+      });
     const timer = setInterval(() => setNow(Date.now() + offset.current), 100);
     const poll = setInterval(() => {
       if (alive && document.visibilityState === 'visible') void refresh();
@@ -100,7 +107,7 @@ export default function MatchPage() {
       document.removeEventListener('visibilitychange', visible);
       window.removeEventListener('storage', accountChanged);
     };
-  }, [id]);
+  }, [id, setupAttempt]);
   const currentNumber = focused ?? match?.rounds.find((r) => r.state !== 'done')?.number ?? 5;
   const round = match?.rounds[currentNumber - 1];
   const phase =
@@ -182,7 +189,14 @@ export default function MatchPage() {
             {error ? (
               <>
                 <p role="alert">{error}</p>
-                <button className="button button-dark" onClick={refresh}>
+                <button
+                  className="button button-dark"
+                  onClick={() => {
+                    setError('');
+                    if (sessionReady.current) void refresh();
+                    else setSetupAttempt((n) => n + 1);
+                  }}
+                >
                   Try again
                 </button>
               </>
@@ -200,6 +214,8 @@ export default function MatchPage() {
     0,
     Math.ceil(((phase === 'display' ? round?.displayUntil : round?.deadline) ?? now) - now) / 1000,
   );
+  // Whole seconds for display and assistive tech; `remaining` stays fractional for the smooth progress bar.
+  const seconds = Math.ceil(remaining);
   const progress = Math.min(
     100,
     (remaining * 100) /
@@ -406,10 +422,10 @@ export default function MatchPage() {
                       <span
                         className={`timer ${remaining <= 3 ? 'urgent' : ''}`}
                         role="timer"
-                        aria-label={`${remaining} seconds remaining`}
+                        aria-label={`${seconds} seconds remaining`}
                       >
                         <Clock3 size={18} />
-                        {remaining.toFixed(0)}
+                        {seconds}
                         <small>s</small>
                       </span>
                     )}

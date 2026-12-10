@@ -408,7 +408,7 @@ svg {
   margin-bottom: 23px;
 }
 .muted {
-  color: #8d8691;
+  color: #716a75;
   font-size: 8px;
   letter-spacing: 1.6px;
 }
@@ -855,7 +855,7 @@ svg {
   border: 1px solid #e9e4eb;
   border-radius: 50%;
   font-size: 10px;
-  color: #b2a9ba;
+  color: #796b85;
   background: #f9f7fa;
   position: relative;
 }
@@ -891,7 +891,7 @@ svg {
   padding: 8px 11px;
   border-radius: 8px;
   font-size: 21px;
-  color: #8a709f;
+  color: #7d6393;
   background: #f7f1fc;
   font-variant-numeric: tabular-nums;
   min-width: 75px;
@@ -989,7 +989,7 @@ svg {
 }
 .hidden-puzzle p {
   font-size: 11px;
-  color: #a294af;
+  color: #776587;
   margin-top: 9px;
 }
 .round-instructions {
@@ -1012,7 +1012,7 @@ svg {
 }
 .round-instructions > small {
   display: block;
-  color: #b1a7b7;
+  color: #76687f;
   font-size: 9px;
   margin-top: 13px;
 }
@@ -1320,12 +1320,12 @@ svg {
   gap: 15px;
   padding: 130px 20px;
   font-size: 14px;
-  color: #a492af;
+  color: #7b6489;
 }
 .stage-loading {
   padding: 100px 20px;
   text-align: center;
-  color: #a492af;
+  color: #7b6489;
   font-size: 12px;
 }
 .invite-main {

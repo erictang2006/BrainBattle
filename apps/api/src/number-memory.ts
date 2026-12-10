@@ -162,7 +162,8 @@ export function submitNumberMemory(
   const canAnswer = p.phase === 'recall' ||
     (p.phase === 'display' && p.deliveryAllowanceMs !== undefined && now >= nominalEnd);
   if (p.level !== level || !canAnswer) return;
-  p.submittedAnswer = answer;
+  // Bound what is persisted and revealed to every player; a correct answer never exceeds the level.
+  p.submittedAnswer = answer.length > p.level + 1 ? answer.slice(0, p.level + 1) : answer;
   p.submissionId = submissionId;
   if (answer === numberMemoryNumber(state.seed, p.level)) {
     p.completedLevel = p.level;

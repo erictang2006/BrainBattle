@@ -15,6 +15,20 @@ const nextConfig: NextConfig = {
     };
     return configuration;
   },
+  async headers() {
+    const base = [
+      { key: 'X-Frame-Options', value: 'DENY' },
+      { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+      { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+      { key: 'X-Content-Type-Options', value: 'nosniff' },
+      { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+    ];
+    return [
+      { source: '/:path*', headers: base },
+      // Invitation tokens are bearer secrets in the URL; never leak them through Referer.
+      { source: '/invite/:token*', headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }] },
+    ];
+  },
   async rewrites() {
     return [
       {

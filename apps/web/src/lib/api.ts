@@ -109,8 +109,12 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, retry
       ...(retryKey ? { 'Idempotency-Key': retryKey } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const data = await response.json();
-  if (!response.ok) throw new RequestError(data.error ?? 'Something went wrong. Please try again.', response.status, data.code);
+  // Gateways and load balancers can answer with HTML or an empty body; never surface parser errors.
+  const data = await response.json().catch(() => null);
+  if (!response.ok)
+    throw new RequestError(data?.error ?? 'Something went wrong. Please try again.', response.status, data?.code);
+  if (data === null && response.status !== 204)
+    throw new RequestError('Something went wrong. Please try again.', response.status);
   return data as T;
 }
 

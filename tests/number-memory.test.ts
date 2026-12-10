@@ -143,6 +143,14 @@ it('progresses exactly once, preserves long answers, has no solo cap and ends on
   });
 });
 
+it('bounds a stored and revealed wrong answer to one digit past the level', async () => {
+  const initial = await solo();
+  const { p, number } = await recall(initial.code);
+  const failed = await submit(initial.code, p, '9'.repeat(4000));
+  expect(mine(failed)).toMatchObject({ phase: 'finished', finishReason: 'incorrect', correctNumber: number });
+  expect(mine(failed).submittedAnswer).toBe('9'.repeat(p.level + 1));
+});
+
 it('serializes duplicate submissions and ignores stale level commands', async () => {
   const initial = await solo();
   const { p, number } = await recall(initial.code);

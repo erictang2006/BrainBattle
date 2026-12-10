@@ -14,8 +14,10 @@ export default function InvitationPage() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
+    setError('');
     void ensureSession().catch((error) => {
       if (error instanceof RequestError && error.code === 'guest_missing') return null;
       throw error;
@@ -39,7 +41,7 @@ export default function InvitationPage() {
       active = false;
       window.removeEventListener('storage', accountChanged);
     };
-  }, [token]);
+  }, [token, attempt]);
   return (
     <>
       <Header profile={profile} />
@@ -71,6 +73,8 @@ export default function InvitationPage() {
             {error && (
               <div className="error-banner" role="alert">
                 {error}
+                {/* Loading failed before the invitation arrived; without a retry the page is a dead end. */}
+                {!invitation && <button onClick={() => setAttempt((n) => n + 1)}>Try again</button>}
               </div>
             )}
             {invitation?.expired ? (
