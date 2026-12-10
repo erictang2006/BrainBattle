@@ -118,6 +118,22 @@ const abandonedRoomMs = 24 * 60 * 60 * 1000;
 export function mixedBattlePoints(playerCount: number, rank: number) {
   return 100 * (playerCount - rank);
 }
+/**
+ * Every room that can name a guest, in a form the planner can answer from indexes:
+ * - roster: players[] and everything derived from it (results, sub-states, mixed stage, a member
+ *   host), via live_rooms_safety_members on state->'players' (jsonb_path_ops, so only @>);
+ * - host: a lobby keeps hostId after its last player leaves or safety-exits, and older rooms can
+ *   name a host no longer on the roster, via live_rooms_host on state->>'hostId'.
+ * The expressions must stay textually identical to the index definitions (0010 and 0014).
+ */
+export function guestRoomLookup(id: string) {
+  return sql`(${liveRooms.state}->'players' @> ${JSON.stringify([{ id }])}::jsonb
+    OR ${liveRooms.state}->>'hostId' = ${id})`;
+}
+/** Rooms linking to rematch rooms that were removed; the `?` predicate selects the partial index. */
+export function rematchLinkLookup(codes: string[]) {
+  return and(sql`${liveRooms.state} ? 'rematchCode'`, inArray(sql`${liveRooms.state}->>'rematchCode'`, codes));
+}
 /** One locked aggregate per room; never serialize this private state to a client. */
 export class LiveService {
   private presence = new Map<string, Map<string, Set<string>>>();
@@ -418,10 +434,16 @@ export class LiveService {
     if (state.mixed?.stage) this.scrubPlayer(state.mixed.stage, id, now);
   }
 
-  // Called in the exclusive deletion transaction, including when restoring a backup.
-  async scrubGuest(tx: Transaction, id: string) {
-    const rows = await tx.select().from(liveRooms)
-      .where(sql`strpos(${liveRooms.state}::text, ${JSON.stringify(id)}) > 0`);
+  /**
+   * Called in the exclusive deletion transaction. 'indexed' (account deletion) finds rooms through
+   * the roster and host indexes, so the global lock is held for time proportional to the guest's
+   * rooms rather than to every room ever played. 'exhaustive' (backup restore only) also catches
+   * unknown legacy references by casting every room to text.
+   */
+  async scrubGuest(tx: Transaction, id: string, lookup: 'indexed' | 'exhaustive' = 'indexed') {
+    const rows = await tx.select().from(liveRooms).where(lookup === 'indexed'
+      ? guestRoomLookup(id)
+      : sql`strpos(${liveRooms.state}::text, ${JSON.stringify(id)}) > 0`);
     const changed: string[] = [];
     const removed: string[] = [];
     for (const row of rows) {
@@ -441,7 +463,7 @@ export class LiveService {
     if (removed.length) {
       const cleared = await tx.update(liveRooms).set({
         state: sql`(${liveRooms.state} - 'rematchCode') || jsonb_build_object('revision', (${liveRooms.state}->>'revision')::bigint + 1)`,
-      }).where(inArray(sql`${liveRooms.state}->>'rematchCode'`, removed)).returning({ code: liveRooms.code });
+      }).where(rematchLinkLookup(removed)).returning({ code: liveRooms.code });
       changed.push(...cleared.map((row) => row.code));
     }
     return [...new Set(changed)];

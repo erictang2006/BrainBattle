@@ -17,7 +17,7 @@ export async function readRows<T extends Record<string, unknown>>(db: Database, 
   // The direct driver returns a RowList and PGlite returns a result envelope.
   return (Array.isArray(result) ? result : result.rows) as T[];
 }
-export const requiredMigration = 13;
+export const requiredMigration = 14;
 export type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 export function guestDigest(id: string) {
@@ -77,6 +77,7 @@ export async function openDatabase(options: { url?: string; directory?: string; 
       '0011_room_deadlines_and_allocations.sql',
       '0012_photo_avatars.sql',
       '0013_integrity_and_index_cleanup.sql',
+      '0014_live_room_deletion_lookups.sql',
     ].map(async (file, index) => ({
       version: index + 1,
       sql: await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'),

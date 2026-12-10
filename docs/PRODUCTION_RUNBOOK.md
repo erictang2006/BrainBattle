@@ -24,7 +24,7 @@ December 9, 2026. Guest account deletion and native release preparation are impl
 
 ## Pending migration inventory
 
-The repository includes 0001–0012. Run this **read-only** in **Supabase → SQL Editor → New query** on the intended project. Expected after deployment is one row per version from 1 through 13. If the table is missing or the list has unexpected gaps, resolve the database target and migration history before starting the new API.
+The repository includes 0001–0014. Run this **read-only** in **Supabase → SQL Editor → New query** on the intended project. Expected after deployment is one row per version from 1 through 14. If the table is missing or the list has unexpected gaps, resolve the database target and migration history before starting the new API.
 
 ```sql
 select version, applied_at from public.brain_migrations order by version;
@@ -45,6 +45,7 @@ select version, applied_at from public.brain_migrations order by version;
 | `0011_room_deadlines_and_allocations.sql` | Adds indexed room deadlines and private retry records for idempotent allocations. |
 | `0012_photo_avatars.sql` | Adds private photo references, upload lifecycle records and photo moderation evidence. See the [avatar rollout](PHOTO_AVATARS.md). |
 | `0013_integrity_and_index_cleanup.sql` | Drops six unused indexes, adds NOT VALID integrity checks on settled attempts and avatar reports, a trigger that makes settled attempts immutable, and revokes default client privileges. After auditing, run `ALTER TABLE attempts VALIDATE CONSTRAINT attempts_settled_together;` and `ALTER TABLE player_reports VALIDATE CONSTRAINT player_reports_avatar_evidence;` |
+| `0014_live_room_deletion_lookups.sql` | Adds two expression indexes on `live_rooms` (`state->>'hostId'`, and `state->>'rematchCode'` where the key exists) so account deletion finds rooms without scanning every room. No rows change. The transactional runner cannot use `CREATE INDEX CONCURRENTLY`, so each build reads the whole table and blocks `live_rooms` writes (all live gameplay) until it finishes: time it on a staging copy, and deploy in a quiet window. |
 
 The actual unapplied list is the difference between that journal and the repository inventory. Startup applies missing migrations transactionally. PostgreSQL index builds and schema changes can wait on locks, so verify migration time on staging and use a quiet deployment window.
 
