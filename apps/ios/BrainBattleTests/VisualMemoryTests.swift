@@ -208,6 +208,7 @@ final class VisualMemoryTests: XCTestCase {
     context.draw(cg,in:CGRect(x:0,y:0,width:80,height:80))
     func pixel(_ x:Int,_ y:Int) -> [UInt8] {Array(pixels[(y*80+x)*4..<(y*80+x)*4+4])}
     let mint=pixel(25,25)
+    XCTAssertEqual(mint,[217,234,223,255],"Correct tiles use the mint fill, 0xD9EADF")
     let symbol=28...52
     var marked=0
     // Flat mint everywhere inside the border, apart from the checkmark in the middle.
