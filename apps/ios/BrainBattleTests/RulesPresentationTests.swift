@@ -24,7 +24,8 @@ final class RulesPresentationTests: XCTestCase {
     controller.view.addSubview(scene)
     for yaw: CGFloat in [0, -0.55, 0.55] {
       scene.configure(
-        puzzle: puzzle, illustration: false, yaw: yaw, reduceMotion: true, revealCount: nil)
+        puzzle: puzzle, illustration: false, yaw: yaw, reduceMotion: true, revealCount: nil,
+        palette: .terracotta)
       scene.layoutIfNeeded()
       let layers = try XCTUnwrap(scene.layer.sublayers)
       XCTAssertEqual(layers.map(\.name), ["cube-ground", "cube-world"])
@@ -44,7 +45,9 @@ final class RulesPresentationTests: XCTestCase {
       add(attachment)
     }
     // Reveal fading must not bring rear walls back into the normal camera view.
-    scene.configure(puzzle: puzzle, illustration: false, yaw: 0, reduceMotion: true, revealCount: 1)
+    scene.configure(
+      puzzle: puzzle, illustration: false, yaw: 0, reduceMotion: true, revealCount: 1,
+      palette: .terracotta)
     for cube in scene.layer.sublayers?.last?.sublayers ?? [] {
       XCTAssertEqual(cube.sublayers?.map(\.isHidden), [true, false, false, true, false, true])
     }
