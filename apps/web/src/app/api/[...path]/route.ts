@@ -1,7 +1,26 @@
+import { isIP } from 'node:net';
+
 const requestHeaders = ['accept', 'authorization', 'content-type', 'cookie', 'idempotency-key', 'origin'];
 const responseHeaders = ['content-type', 'retry-after', 'x-brain-session'];
 
 export const dynamic = 'force-dynamic';
+
+/**
+ * Opt-in client address forwarding. BRAIN_CLIENT_IP_HEADER names a header that the hosting edge
+ * overwrites on every request (for example `true-client-ip` behind Render's Cloudflare edge), so a
+ * browser cannot choose its value. Unset, nothing is forwarded and the API keys its per-address
+ * budgets to this proxy. Client-supplied X-Forwarded-For is never copied: it is not in the
+ * allow-list above, and when this is enabled the API receives a single entry built here.
+ */
+function clientAddress(request: Request) {
+  const name = process.env.BRAIN_CLIENT_IP_HEADER?.trim();
+  const value = name ? request.headers.get(name) : null;
+  if (!value) return;
+  // For a list-valued header the trusted edge appends its observation last; earlier entries can
+  // come from the client.
+  const address = value.split(',').at(-1)!.trim();
+  return isIP(address) ? address : undefined;
+}
 
 async function proxy(request: Request, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
@@ -15,6 +34,8 @@ async function proxy(request: Request, context: { params: Promise<{ path: string
       const value = request.headers.get(name);
       if (value !== null) headers.set(name, value);
     }
+    const address = clientAddress(request);
+    if (address) headers.set('x-forwarded-for', address);
     let body: string | undefined;
     if (request.body) {
       const reader = request.body.getReader();

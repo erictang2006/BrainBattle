@@ -23,6 +23,7 @@ import { AppError, GameService, requireActiveGuest } from './service.js';
 import { ModerationService, interactionInput, reportInput, requireGuest, restricted } from './moderation.js';
 import { acceptedDisplayName } from './display-names.js';
 import { pruneAllocationRetries } from './allocation-retries.js';
+import { clientAddress, isIntermediaryAddress, maxTrustProxyHops, minuteBudget, peerKey } from './fairness.js';
 import { GuestEnrollment } from './guest-enrollment.js';
 import { AccountDeletion } from './account-deletion.js';
 import { LiveService } from './live-service.js';
@@ -44,6 +45,12 @@ type Options = {
   avatarPhotosEnabled?: boolean;
   avatarStorage?: AvatarStorage;
   avatarCapacity?: number;
+  /**
+   * Opt-in count of trusted reverse proxies in front of the API. Unset means X-Forwarded-For is
+   * ignored and the immediate TCP peer is the client address. Setting it without a proxy that
+   * appends the real client address lets any client choose its own rate-limit identity.
+   */
+  trustProxyHops?: number;
 };
 type Session = {
   localId?: string;
@@ -81,26 +88,13 @@ function isHttpsOrigin(value: string) {
   }
 }
 
-// Bounded, process-local budgets. Never trust caller-supplied forwarding headers here.
-function minuteBudget(now = Date.now) {
-  const maxKeys = 20_000;
-  const counts = new Map<string, number>();
-  let minute = -1;
-  return (key: string, limit: number) => {
-    const current = Math.floor(now() / 60_000);
-    if (current !== minute) {
-      counts.clear();
-      minute = current;
-    }
-    if (!counts.has(key) && counts.size >= maxKeys) return false;
-    const count = counts.get(key) ?? 0;
-    if (count >= limit) return false;
-    counts.set(key, count + 1);
-    return true;
-  };
-}
+/** Per-guest and per-address shares of the 1,024 authenticated socket slots on one instance. */
+export const socketLimits = { perGuest: 6, perPeer: 64, instance: 1024 } as const;
 
 export function validateAppConfiguration(options: Omit<Options, 'db'>) {
+  if (options.trustProxyHops !== undefined &&
+      (!Number.isInteger(options.trustProxyHops) || options.trustProxyHops < 1 || options.trustProxyHops > maxTrustProxyHops))
+    throw new Error(`BRAIN_TRUST_PROXY_HOPS must be a whole number from 1 to ${maxTrustProxyHops}.`);
   if (options.secret.length < 32)
     throw new Error('SESSION_SECRET must contain at least 32 characters.');
   if (!!options.supabaseUrl !== !!options.supabaseKey)
@@ -129,6 +123,9 @@ export async function createApp(options: Options) {
     genReqId: () => randomUUID(),
     bodyLimit: 8192,
     requestTimeout: 15_000,
+    // Off by default: req.ip is the TCP peer and X-Forwarded-For is never read. When opted in,
+    // trust exactly the configured number of hops (proxy-addr hop index 0 is the TCP peer).
+    trustProxy: options.trustProxyHops ? (_address: string, hop: number) => hop < options.trustProxyHops! : false,
   });
   app.server.headersTimeout = 10_000;
   app.addHook('onResponse', async (req, reply) => {
@@ -328,7 +325,7 @@ export async function createApp(options: Options) {
   const hasCredential = (req: FastifyRequest) => req.headers.authorization !== undefined || req.cookies['bb-session'] !== undefined;
   async function createGuest(req: FastifyRequest, reply: FastifyReply): Promise<Session> {
     if (!options.supabaseUrl) return { localId: randomUUID() };
-    if (!signupBudget(`peer:${req.ip}`, 12) || !signupBudget('instance', 45)) {
+    if (!signupBudget(`peer:${peerKey(req.ip)}`, 12) || !signupBudget('instance', 45)) {
       reply.header('Retry-After', String(Math.ceil((60_000 - now() % 60_000) / 1000)));
       throw new AppError(429, 'Too many new guests. Please try again shortly.');
     }
@@ -429,6 +426,9 @@ export async function createApp(options: Options) {
         : error instanceof AppError ? error.message : 'Invalid request.',
     });
   });
+  // Socket.IO requests bypass Fastify, so resolve the client with the same opt-in hop count.
+  const socketPeer = (request: IncomingMessage) =>
+    clientAddress(request.socket.remoteAddress, request.headers['x-forwarded-for'], options.trustProxyHops);
   const io = new Server<ClientToServerEvents, ServerToClientEvents>(app.server, {
     path: '/socket.io',
     addTrailingSlash: false,
@@ -438,7 +438,7 @@ export async function createApp(options: Options) {
     cors: { origin: options.origin, credentials: true },
     allowRequest: (req, done) => done(null,
       (!req.headers.origin || req.headers.origin === options.origin) &&
-      handshakeBudget(req.socket.remoteAddress ?? 'unknown', 180)),
+      handshakeBudget(peerKey(socketPeer(req)), 180)),
   });
   const socketRequest = (request: IncomingMessage) => ({
     cookies: app.parseCookie(request.headers.cookie ?? ''),
@@ -458,23 +458,42 @@ export async function createApp(options: Options) {
     }
   };
   const socketsByPlayer = new Map<string, number>();
+  const socketsByPeer = new Map<string, number>();
   let authenticatedSockets = 0;
+  const releaseCount = (counts: Map<string, number>, key: string) => {
+    const remaining = (counts.get(key) ?? 1) - 1;
+    if (remaining) counts.set(key, remaining);
+    else counts.delete(key);
+  };
   io.use(async (socket, next) => {
     try {
       const identity = await identify(socketRequest(socket.request));
       if (socket.conn.readyState !== 'open') return next(new Error('Connection closed'));
+      // A guest needs one socket per open room screen plus overlap while a dropped socket waits
+      // for its heartbeat timeout after a reconnect, so six leaves headroom without letting one
+      // guest hold more than a sliver of the instance. The address cap stops one source from
+      // minting guests to pin the instance cap. A private or loopback peer is a proxy or local
+      // tooling carrying many users (and the only peer seen behind a proxy unless
+      // BRAIN_TRUST_PROXY_HOPS is set), so it is exempt rather than turned into a global cap.
+      const address = socketPeer(socket.request);
+      const peer = isIntermediaryAddress(address) ? undefined : peerKey(address);
       const count = socketsByPlayer.get(identity) ?? 0;
-      if (count >= 8 || authenticatedSockets >= 1024) return next(new Error('Too many connections'));
+      const peerCount = peer ? socketsByPeer.get(peer) ?? 0 : 0;
+      if (count >= socketLimits.perGuest || peerCount >= socketLimits.perPeer ||
+          authenticatedSockets >= socketLimits.instance) {
+        if (peerCount >= socketLimits.perPeer) app.log.warn('Socket address connection cap reached');
+        return next(new Error('Too many connections'));
+      }
       socketsByPlayer.set(identity, count + 1);
+      if (peer) socketsByPeer.set(peer, peerCount + 1);
       authenticatedSockets++;
       let released = false;
       const release = () => {
         if (released) return;
         released = true;
         socket.conn.off('close', release);
-        const remaining = (socketsByPlayer.get(identity) ?? 1) - 1;
-        if (remaining) socketsByPlayer.set(identity, remaining);
-        else socketsByPlayer.delete(identity);
+        releaseCount(socketsByPlayer, identity);
+        if (peer) releaseCount(socketsByPeer, peer);
         authenticatedSockets--;
       };
       socket.conn.once('close', release);
@@ -845,7 +864,7 @@ export async function createApp(options: Options) {
       .parse(req.body ?? {});
     const id = await identify(req, reply);
     limitAdmission(id, 'join');
-    if (!joinBudget(`peer:${req.ip}`, 120) || !joinBudget('instance', 240))
+    if (!joinBudget(`peer:${peerKey(req.ip)}`, 120) || !joinBudget('instance', 240))
       throw new AppError(429, 'Too many room requests. Try again in a minute.');
     try {
       return await live.join(liveCode.parse(req.params.code), id, input.experienceVersion ?? 0);
