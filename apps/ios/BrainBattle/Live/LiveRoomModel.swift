@@ -365,6 +365,8 @@ import Observation
       await flushQuickMath()
       await flushObjectMemory()
       if pendingAnswer != nil, room?.round != nil { _ = await command(action: "submit") }
+    } catch is CancellationError {
+      // The socket closed for a reconnect; the next run resubscribes. Never show the raw error.
     } catch {
       if !Task.isCancelled {
         if let issue = error as? APIError, [401, 403, 404, 409, 410].contains(issue.status) {
@@ -659,6 +661,8 @@ import Observation
         pendingNumberCommand = nil
       }
       error = nil
+    } catch is CancellationError {
+      // Reconnecting; the pending command is kept and flushed after resubscribing.
     } catch {
       guard generation == gameGeneration else { return }
       self.error = error.localizedDescription
@@ -834,6 +838,9 @@ import Observation
       if let state = ack.state { reconcile(state) }
       if generation == gameGeneration { error = nil }
       return true
+    } catch is CancellationError {
+      // Reconnecting; the draft answer and submission UUID are kept for the resubscribe flush.
+      return false
     } catch {
       guard generation == gameGeneration else { return false }
       self.error = error.localizedDescription

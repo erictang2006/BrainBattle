@@ -22,6 +22,13 @@ const appOptions = {
     .parse(process.env.BRAIN_AVATAR_MAX_OBJECTS ?? '2000'),
 };
 validateAppConfiguration(appOptions);
+// The example/fallback secret is public in this repository. With local sessions on a non-loopback host,
+// anyone on the network could sign a session cookie for any player ID they have seen in a room.
+const listenHost = process.env.HOST ?? '127.0.0.1';
+const loopback = ['127.0.0.1', '::1', 'localhost'].includes(listenHost);
+if (!production && !appOptions.supabaseUrl && !loopback && appOptions.secret.startsWith('local-development'))
+  console.warn('WARNING: the API is reachable beyond this machine with the public example SESSION_SECRET. ' +
+    'Use only on a trusted network, or set SESSION_SECRET to 32+ random characters.');
 if (production && !appOptions.supabaseAdminKey)
   throw new Error('Production requires SUPABASE_AUTH_ADMIN_KEY for guest account deletion.');
 const ledgerPath = process.env.GUEST_DELETION_RESTORE_LEDGER_FILE;
@@ -55,7 +62,7 @@ if (ledger) {
   }
 }
 const { app } = await createApp({ ...appOptions, db: database.db });
-await app.listen({ port: Number(process.env.PORT ?? 4000), host: process.env.HOST ?? '127.0.0.1' })
+await app.listen({ port: Number(process.env.PORT ?? 4000), host: listenHost })
   .catch(async () => {
     await app.close();
     await database.close();
@@ -63,7 +70,17 @@ await app.listen({ port: Number(process.env.PORT ?? 4000), host: process.env.HOS
   });
 for (const signal of ['SIGTERM', 'SIGINT'])
   process.once(signal, async () => {
-    await app.close();
-    await database.close();
-    process.exit(0);
+    let code = 0;
+    try {
+      await app.close();
+    } catch {
+      code = 1;
+      app.log.error('API shutdown did not complete cleanly');
+    }
+    try {
+      await database.close();
+    } catch {
+      code = 1;
+    }
+    process.exit(code);
   });

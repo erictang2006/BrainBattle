@@ -787,8 +787,7 @@ export class LiveService {
     if (objectMemory) this.objectMemoryStates.set(snapshot, objectMemory);
     return snapshot;
   }
-  private nextWake(state: State, updatedAt: number): number | null {
-    const now = this.now();
+  private nextWake(state: State, updatedAt: number, now = this.now()): number | null {
     const deadlines: number[] = [];
     const add = (...values: (number | null | undefined)[]) => {
       for (const value of values) if (value != null && value > now) deadlines.push(value);
@@ -929,12 +928,15 @@ export class LiveService {
         state.status = 'closed';
       this.advance(state);
       await operation(state, tx);
+      // Capture the clock that the final advance() uses so nextWake() cannot drop a deadline
+      // that falls between this advance and a later clock read (the room would never wake).
+      const advancedAt = this.now();
       this.advance(state);
       lap('engine-and-command');
       changed = JSON.stringify(state) !== before;
-      due = row.nextWakeAt !== null && row.nextWakeAt <= this.now();
+      due = row.nextWakeAt !== null && row.nextWakeAt <= advancedAt;
       const updatedAt = changed ? this.now() : row.updatedAt;
-      wakeAt = this.nextWake(state, updatedAt);
+      wakeAt = this.nextWake(state, updatedAt, advancedAt);
       if (changed || due || wakeAt !== row.nextWakeAt) {
         // Revisions also order a phase-only projection, such as a cue release.
         if (changed || due) state.revision++;
@@ -1494,7 +1496,17 @@ export class LiveService {
   async disconnect(socketId: string) {
     const changed = [...(this.subscriptions.get(socketId) ?? [])]
       .filter(([code, id]) => this.unwatch(code, id, socketId));
-    for (const [code] of changed) await this.mutate(code, () => {}, true);
+    // One failing room (deleted row, transient DB error) must not skip presence updates for the
+    // rest; failed rooms keep their offline marker and are retried by the scheduler shortly.
+    let failed = false;
+    for (const [code] of changed) {
+      try {
+        await this.mutate(code, () => {}, true);
+      } catch {
+        failed = true;
+      }
+    }
+    if (failed) this.onWake(this.now() + 1000);
   }
   async tickRoom(code: string) {
     await this.mutate(code, () => {});

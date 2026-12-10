@@ -98,7 +98,7 @@ struct MatchView: View {
           if let error = model.error {
             ErrorNotice(message: error).accessibilityIdentifier("submissionError")
             Button("Refresh round") { Task { await model.refresh() } }
-              .font(.caption.bold()).frame(minHeight: 36).disabled(model.busy)
+              .font(.caption.bold()).frame(minHeight: 44).disabled(model.busy)
           }
           if round.inputAvailable(at: now) { submitButton }
         }.padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 8)

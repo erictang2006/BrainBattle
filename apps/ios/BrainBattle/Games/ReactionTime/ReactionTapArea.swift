@@ -24,6 +24,7 @@ final class ReactionSurface: UIView {
   private var timer: ReactionTimer
   private var link: CADisplayLink?
   private var message = "Wait for green."
+  private var announcedGreen = false
   var onResult: (String, Int?) -> Void
   init(waitMs: Double, scheduledGreenAt: Double? = nil, waitForServer: Bool = false, onResult: @escaping (String, Int?) -> Void)
   {
@@ -35,7 +36,8 @@ final class ReactionSurface: UIView {
     isMultipleTouchEnabled = false
     isAccessibilityElement = true
     accessibilityIdentifier = "reactionTapArea"
-    accessibilityTraits = [.button]
+    // Direct interaction lets VoiceOver users tap once, without a double-tap that inflates their time.
+    accessibilityTraits = [.button, .allowsDirectInteraction]
     accessibilityLabel = message
     layer.cornerRadius = 28
     clipsToBounds = true
@@ -93,9 +95,14 @@ final class ReactionSurface: UIView {
     UIRectFill(bounds)
     if timer.phase != .finished { message = green ? "TAP!" : "Wait for green." }
     accessibilityLabel = message
+    if green && !announcedGreen {
+      announcedGreen = true
+      UIAccessibility.post(notification: .announcement, argument: "Tap now")
+    }
     let paragraph = NSMutableParagraphStyle()
     paragraph.alignment = .center
-    let font = UIFont.systemFont(ofSize: green ? 52 : 30, weight: .bold)
+    let font = UIFontMetrics(forTextStyle: .largeTitle)
+      .scaledFont(for: .systemFont(ofSize: green ? 52 : 30, weight: .bold), maximumPointSize: 84)
     let text = NSAttributedString(
       string: message,
       attributes: [

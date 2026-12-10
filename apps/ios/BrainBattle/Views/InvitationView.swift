@@ -43,6 +43,7 @@ struct InvitationView: View {
   @State private var invitation: Invitation?
   @State private var busy = false
   @State private var error: String?
+  @ScaledMetric(relativeTo: .largeTitle) private var titleSize = 36.0
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 24) {
@@ -51,7 +52,8 @@ struct InvitationView: View {
         Text(
           invitation.map { "Play against \($0.hostName)" } ?? "A friend challenged you"
         )
-        .font(.system(size: 36, weight: .heavy, design: theme.displayDesign)).tracking(-1.5)
+        .font(.system(size: titleSize, weight: .heavy, design: theme.displayDesign)).tracking(-1.5)
+        .accessibilityAddTraits(.isHeader)
         Text(
           "\(invitation?.rounds ?? 5) rounds. Play whenever you’re ready."
         )

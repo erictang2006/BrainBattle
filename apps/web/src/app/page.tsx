@@ -39,9 +39,48 @@ export default function Home() {
   const [pending, setPending] = useState<BrowserDeletion | null>(null);
   const [deleted, setDeleted] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [savingName, setSavingName] = useState(false);
   const [confirmDeletion, setConfirmDeletion] = useState(false);
   const [recovery, setRecovery] = useState<string>();
   const deletionRequest = useRef(false);
+  const dialogRef = useRef<HTMLElement>(null);
+  // Keyboard support for the modal: move focus in, close on Escape, keep Tab inside, restore focus.
+  useEffect(() => {
+    if (!modal) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = dialogRef.current;
+    const focusable = () =>
+      Array.from(dialog?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])',
+      ) ?? []);
+    if (dialog && !dialog.contains(document.activeElement)) {
+      const first = focusable().find((el) => !el.classList.contains('modal-close'));
+      (first ?? dialog).focus();
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setModal(null);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const items = focusable();
+      if (!items.length) return;
+      const [first, last] = [items[0], items[items.length - 1]];
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [modal]);
   async function connect(startFresh = false) {
     try {
       const p = await (startFresh ? createGuest() : ensureSession());
@@ -124,6 +163,7 @@ export default function Home() {
     <>
       <Header profile={profile} onProfile={profile ? () => {
         setConfirmDeletion(false);
+        setError('');
         setModal('profile');
       } : undefined} />
       <main className="home-main">
@@ -413,6 +453,8 @@ export default function Home() {
       {modal && (
         <div className="modal-backdrop" onClick={() => setModal(null)}>
           <section
+            ref={dialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-labelledby="modal-title"
@@ -450,6 +492,9 @@ export default function Home() {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  if (savingName) return;
+                  setSavingName(true);
+                  setError('');
                   try {
                     const updated = await api<Profile>('/profile', 'PATCH', { name });
                     const deletion = browserDeletion();
@@ -458,6 +503,8 @@ export default function Home() {
                     setModal(null);
                   } catch (e) {
                     setError((e as Error).message);
+                  } finally {
+                    setSavingName(false);
                   }
                 }}
               >
@@ -478,8 +525,14 @@ export default function Home() {
                   maxLength={24}
                   required
                 />
-                <button className="button button-dark" type="submit">
-                  Save player name <Check size={17} />
+                {/* The page banner sits behind the backdrop, so surface failures inside the dialog too. */}
+                {error && (
+                  <p className="error-banner" role="alert">
+                    {error}
+                  </p>
+                )}
+                <button className="button button-dark" type="submit" disabled={savingName}>
+                  {savingName ? 'Saving…' : 'Save player name'} <Check size={17} />
                 </button>
               </form>
               <LegalLinks label="Guest profile legal links" />

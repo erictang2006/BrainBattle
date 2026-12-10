@@ -54,6 +54,7 @@ enum SocketIOWire {
 }
 
 @MainActor final class LiveSocket {
+  private static let log = Logger(subsystem: "com.brainbattle.app", category: "Live")
   private let session: URLSession
   private var task: URLSessionWebSocketTask?
   private var lastPacket = ProcessInfo.processInfo.systemUptime
@@ -66,12 +67,18 @@ enum SocketIOWire {
   var stateReceived: (LiveSnapshot) -> Void = { _ in }
   var connected: () -> Void = {}
 
-  init() {
+  /// Shared for the same reason as APIClient's transport: never-invalidated per-instance sessions leak.
+  /// Deliberately no resource timeout, which would end long-lived sockets.
+  private static let sharedSession: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.httpCookieStorage = nil
     config.urlCache = nil
     config.timeoutIntervalForRequest = 15
-    session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+    return URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+  }()
+
+  init() {
+    session = Self.sharedSession
   }
   func run(baseURL: URL, credential: String) async throws {
     var url = URLComponents(
@@ -84,9 +91,15 @@ enum SocketIOWire {
     request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
     request.setValue(String(LiveExperience.current), forHTTPHeaderField: LiveExperience.header)
     let socket = session.webSocketTask(with: request)
+    // A retry can start a new run while the previous one is still unwinding; drop the old socket now
+    // so the server never sees two live connections for this player.
+    close()
     task = socket
     socket.resume()
-    defer { if task === socket { close() } }
+    defer {
+      socket.cancel(with: .goingAway, reason: nil)
+      if task === socket { close() }
+    }
     lastPacket = ProcessInfo.processInfo.systemUptime
     // Detect silent stalls too; Socket.IO's server heartbeat is every 25 seconds.
     let watchdog = Task { [weak self] in
@@ -114,21 +127,31 @@ enum SocketIOWire {
         connected()
       case .ping(let payload): try await socket.send(.string("3" + payload))
       case .event(let name, let data):
-        if name == "room:state" {
-          stateReceived(try JSONDecoder().decode(LiveSnapshot.self, from: data))
-        } else if name == "room:memory" {
-          memoryReceived(try JSONDecoder().decode(MemoryUpdate.self, from: data))
-        } else if name == "room:object-memory" {
-          objectMemoryReceived(try JSONDecoder().decode(ObjectMemoryUpdate.self, from: data))
-        } else if name == "room:quick-math" {
-          quickMathReceived(try JSONDecoder().decode(QuickMathUpdate.self, from: data))
+        // One event this client cannot decode must not tear down the socket: that caused a
+        // reconnect loop roughly every second. Skip it; the next snapshot resynchronizes state.
+        do {
+          if name == "room:state" {
+            stateReceived(try JSONDecoder().decode(LiveSnapshot.self, from: data))
+          } else if name == "room:memory" {
+            memoryReceived(try JSONDecoder().decode(MemoryUpdate.self, from: data))
+          } else if name == "room:object-memory" {
+            objectMemoryReceived(try JSONDecoder().decode(ObjectMemoryUpdate.self, from: data))
+          } else if name == "room:quick-math" {
+            quickMathReceived(try JSONDecoder().decode(QuickMathUpdate.self, from: data))
+          }
+        } catch {
+          Self.log.error("Skipped undecodable \(name, privacy: .public) event")
         }
       case .ack(let id, let data):
         LiveTiming.event("Live ACK received")
-        let ack = try JSONDecoder().decode(LiveAck.self, from: data)
-        LiveTiming.event("Live ACK decoded")
-        timeouts.removeValue(forKey: id)?.cancel()
-        pending.removeValue(forKey: id)?.resume(returning: ack)
+        do {
+          let ack = try JSONDecoder().decode(LiveAck.self, from: data)
+          LiveTiming.event("Live ACK decoded")
+          timeouts.removeValue(forKey: id)?.cancel()
+          pending.removeValue(forKey: id)?.resume(returning: ack)
+        } catch {
+          fail(id, error: APIError(status: 0, message: "The room sent an unexpected reply. Please retry."))
+        }
       case .ignored: break
       }
     }
