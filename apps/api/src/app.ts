@@ -140,7 +140,6 @@ export async function createApp(options: Options) {
     [PROGRESSION_EXPERIENCE, POLISH_EXPERIENCE, OBJECT_MEMORY_EXPERIENCE, QUICK_MATH_EXPERIENCE]
       .find(version => String(version) === value) ?? 0;
   const moderation = new ModerationService(options.db, live, options.now);
-  const enrollment = new GuestEnrollment(options.db, service, options.secret, options.now);
   await app.register(cookie, { secret: options.secret });
   await app.register(rateLimit, { max: 180, timeWindow: '1 minute' });
   const handshakeBudget = minuteBudget(options.now);
@@ -186,6 +185,10 @@ export async function createApp(options: Options) {
     const { error } = await adminClient.auth.admin.deleteUser(id, false);
     if (error && error.code !== 'user_not_found') throw error;
   } : options.supabaseUrl ? undefined : async () => {}, now, id => avatars.cleanup(id));
+  const enrollment = new GuestEnrollment(options.db, service, options.secret, options.now, adminClient ? async (id) => {
+    const { error } = await adminClient.auth.admin.deleteUser(id, false);
+    if (error && error.code !== 'user_not_found') throw error;
+  } : undefined);
   let pendingAuth = 0;
   async function providerCall<T>(operation: () => Promise<T>): Promise<T> {
     if (pendingAuth >= 64) throw new AppError(503, 'Guest sign-in is busy. Please retry.');

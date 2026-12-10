@@ -83,11 +83,10 @@ FROM pg_publication_tables WHERE schemaname = 'public' ORDER BY pubname, tablena
 
 SELECT indexname, tablename
 FROM pg_indexes WHERE schemaname = 'public' AND indexname IN (
-  'guest_deletions_pending', 'matches_guest_deletion_host', 'matches_guest_deletion_guest',
+  'guest_deletions_pending',
   'player_blocks_reverse', 'player_reports_pending', 'player_reports_target',
   'player_reports_reporter_history', 'moderation_actions_target', 'moderation_actions_report',
   'guest_enrollments_expiry', 'guest_enrollments_guest', 'live_rooms_safety_members',
-  'live_rooms_running_code', 'live_rooms_housekeeping_order',
   'live_rooms_due', 'live_rooms_history_recency', 'matches_host_recency',
   'matches_guest_recency', 'attempts_player_matches', 'allocation_retries_expiry'
 ) ORDER BY tablename, indexname;
