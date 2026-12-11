@@ -139,8 +139,8 @@ struct LiveRoomView: View {
   @State private var shownMemoryResultDeadline: Double = 0
   @State private var showGhostIntroduction = false
   @State private var introducedGhostMatch: Int?
-  init(code: String, playerID: String, apiURL: URL) {
-    _model = State(initialValue: LiveRoomModel(code: code, playerID: playerID, apiURL: apiURL))
+  init(code: String, playerID: String, apiURL: URL, solo: Bool = false) {
+    _model = State(initialValue: LiveRoomModel(code: code, playerID: playerID, apiURL: apiURL, solo: solo))
   }
   private var showingResults: Bool {
     guard let room = model.displayRoom else { return false }
@@ -1034,9 +1034,7 @@ struct LiveRoomView: View {
           Button("Choose Another Game") {
             app.path = [.chooseGame(.solo)]
           }.frame(minHeight: 44)
-          if room.isQuickMath || room.isObjectMemory {
-            Button("Back to Home") { returnHome() }.frame(minHeight: 44)
-          }
+          Button("Back to Home") { returnHome() }.frame(minHeight: 44)
         } else {
           if canChooseRoomGame {
             Button("Choose Another Game") { showGamePicker = true }

@@ -20,7 +20,7 @@ enum AppRoute: Hashable {
   case memoryLiveMenu
   case joinRoom
   case liveMenu
-  case liveRoom(String)
+  case liveRoom(String, solo: Bool = false)
   case match(String)
   case invitation(String)
 }
@@ -59,7 +59,7 @@ enum AppRoute: Hashable {
   var pendingLiveCode: String?
   var path: [AppRoute] = [] {
     didSet {
-      if case .liveRoom(let code) = path.last {
+      if case .liveRoom(let code, _) = path.last {
         UserDefaults.standard.set(code, forKey: activeLiveKey)
         resumableSoloRoom = nil
       }

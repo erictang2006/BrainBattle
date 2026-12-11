@@ -92,6 +92,39 @@ final class NetworkingTests: XCTestCase {
     } catch let error as APIError { XCTAssertEqual(error.status, 401) }
     XCTAssertEqual(try store.read(), "existing")
   }
+  func testSavedSoloRoomRetriesOnlyAnExplicitCapabilityRejection() async throws {
+    let store = MemoryCredentials()
+    try store.write("existing")
+    let tested = client(store: store)
+    StubProtocol.handler = { request in
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer existing")
+      XCTAssertEqual(request.url?.path, "/api/live/rooms/ABC234")
+      let version = request.value(forHTTPHeaderField: LiveExperience.header)
+      if version == "12" {
+        return (HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!,
+          Data(#"{"error":"Update Brain Battle to join this room.","code":"client_update_required"}"#.utf8))
+      }
+      XCTAssertEqual(version, "10")
+      return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+        Data(#"{"id":"room","code":"ABC234","revision":1,"format":"quick-math","rulesVersion":1,"status":"running","hostId":"guest","mode":"solo","capacity":1,"roundCount":1,"expiresAt":60000,"serverNow":1000,"players":[],"lineup":[],"standings":[]}"#.utf8))
+    }
+    let saved = try await tested.liveRoom(code: "ABC234")
+    let known = try await tested.liveRoom(code: "ABC234", solo: true)
+    XCTAssertEqual(saved.mode, "solo")
+    XCTAssertEqual(known.code, saved.code)
+
+    StubProtocol.handler = { request in
+      XCTAssertEqual(request.value(forHTTPHeaderField: LiveExperience.header), "12")
+      return (HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!,
+        Data(#"{"error":"You are not a member.","code":"room_membership_required"}"#.utf8))
+    }
+    do {
+      _ = try await tested.liveRoom(code: "ABC234")
+      XCTFail("Expected the original authorization error")
+    } catch let issue as APIError {
+      XCTAssertEqual(issue.code, "room_membership_required")
+    }
+  }
   func testKeychainRoundTrip() throws {
     let account = "unit-test-\(UUID().uuidString)"
     defer {
@@ -162,7 +195,7 @@ final class NetworkingTests: XCTestCase {
     let key = "activeLive.\(origin.absoluteString).guest"
     defer { UserDefaults.standard.removeObject(forKey: key) }
 
-    app.path = [.chooseGame(.solo), .liveRoom("MEMORY")]
+    app.path = [.chooseGame(.solo), .liveRoom("MEMORY", solo: true)]
     app.path.removeLast()
     app.path.removeLast()
     app.path = [.history]

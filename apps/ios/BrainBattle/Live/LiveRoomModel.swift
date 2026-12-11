@@ -5,6 +5,7 @@ import Observation
   let code: String
   let playerID: String
   let api: APIClient
+  private let solo: Bool
   var retainedResult: LiveSnapshot?
   private(set) var ghostIntroductionMatch: Int?
   var displayRoom: LiveSnapshot? { retainedResult ?? room }
@@ -95,12 +96,13 @@ import Observation
   var connected: Bool { connection == "Connected" }
 
   init(
-    code: String, playerID: String, apiURL: URL,
+    code: String, playerID: String, apiURL: URL, solo: Bool = false,
     loadCredential: (@MainActor () async throws -> String)? = nil,
     runSocket: (@MainActor (URL, String) async throws -> Void)? = nil
   ) {
     self.code = code
     self.playerID = playerID
+    self.solo = solo
     let api = APIClient(baseURL: apiURL)
     self.api = api
     self.loadCredential = loadCredential ?? { try await api.liveCredential() }
@@ -468,7 +470,8 @@ import Observation
           if let runSocket {
             try await runSocket(api.baseURL, credential)
           } else {
-            try await socket.run(baseURL: api.baseURL, credential: credential) {
+            try await socket.run(baseURL: api.baseURL, credential: credential,
+              experienceVersion: solo ? LiveExperience.solo : LiveExperience.current) {
               self.runGeneration == generation
             }
           }
@@ -483,7 +486,7 @@ import Observation
             retriedJoin = false
           }
           endConnection()
-          if problem?.code == "room_membership_required", !retriedJoin {
+          if problem?.code == "room_membership_required", !solo, !retriedJoin {
             retriedJoin = true
             mustRejoin = true
             continue
@@ -573,7 +576,7 @@ import Observation
     } catch {
       guard currentConnection(connection), objectMemoryPending == command else { return }
       if let issue = error as? APIError, [400, 403, 409, 429].contains(issue.status) {
-        let state = try? await api.liveRoom(code: code)
+        let state = try? await api.liveRoom(code: code, solo: solo)
         guard currentConnection(connection) else { return }
         if let state { reconcile(state) }
         if objectMemoryPending == command { objectMemoryPending = nil }
@@ -620,7 +623,7 @@ import Observation
       guard currentConnection(connection), quickMathPending == command else { return }
       if let issue = error as? APIError, [400, 403, 409, 429].contains(issue.status) {
         quickMathPending = nil
-        if let state = try? await api.liveRoom(code: code), currentConnection(connection) { reconcile(state) }
+        if let state = try? await api.liveRoom(code: code, solo: solo), currentConnection(connection) { reconcile(state) }
       } else {
         // Retry the same index after the existing room watch restores the authoritative turn.
         socket.close()
@@ -991,6 +994,10 @@ import Observation
     guard await command(action: "rematch") else { return }
     if room?.status == "lobby" { return }
     guard let code = room?.rematchCode else { return }
+    if room?.mode == "solo" {
+      app.path = [.liveRoom(code, solo: true)]
+      return
+    }
     let connection = connectionGeneration
     do {
       _ = try await api.joinLiveRoom(code: code)
@@ -1011,7 +1018,7 @@ import Observation
         try await api.leaveRoom(room)
       } catch let issue as APIError where issue.status == 409 {
         // The host may have started the next match while Leave was being confirmed.
-        let current = try await api.liveRoom(code: code)
+        let current = try await api.liveRoom(code: code, solo: solo)
         try await api.leaveRoom(current)
       }
       return true

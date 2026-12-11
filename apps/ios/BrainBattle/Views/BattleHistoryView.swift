@@ -36,7 +36,7 @@ extension AppModel {
     }
     do {
       let history=try await api.boxesHistory()
-      items += history.games.map { BattleActivity(id:$0.code,game:.boxes,title:title($0.mode),detail:"\($0.level) levels completed",date:Date(timeIntervalSince1970:$0.updatedAt/1000),complete:$0.completed,route:.liveRoom($0.code)) }
+      items += history.games.map { BattleActivity(id:$0.code,game:.boxes,title:title($0.mode),detail:"\($0.level) levels completed",date:Date(timeIntervalSince1970:$0.updatedAt/1000),complete:$0.completed,route:.liveRoom($0.code, solo: $0.mode == "solo")) }
     } catch { failed.append("Counting Boxes");items += extraActivities.filter{$0.game == .boxes} }
     // Preserve cached sections when an individual history endpoint is unavailable.
     do {
@@ -44,7 +44,7 @@ extension AppModel {
       items += history.games.map {
         BattleActivity(id: $0.code, game: .visual, title: title($0.mode),
           detail: "Level \($0.level)" + ($0.completed && $0.mode != "solo" ? " · Rank \($0.rank)" : ""),
-          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code))
+          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code, solo: $0.mode == "solo"))
       }
     } catch { failed.append("Visual Memory"); items += extraActivities.filter { $0.game == .visual } }
     do {
@@ -52,7 +52,7 @@ extension AppModel {
       items += history.games.map {
         BattleActivity(id: $0.code, game: .number, title: title($0.mode),
           detail: "Level \($0.level)" + ($0.completed && $0.mode != "solo" ? " · Rank \($0.rank)" : ""),
-          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code))
+          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code, solo: $0.mode == "solo"))
       }
     } catch { failed.append("Number Memory"); items += extraActivities.filter { $0.game == .number } }
     do {
@@ -60,7 +60,7 @@ extension AppModel {
       items += history.games.map {
         BattleActivity(id: $0.code, game: .reaction, title: title($0.mode),
           detail: $0.averageMs.map { "\(ReactionTimeText.average($0)) ms average" } ?? "\($0.attempts)/5 attempts",
-          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code))
+          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code, solo: $0.mode == "solo"))
       }
     } catch { failed.append("Reaction Time"); items += extraActivities.filter { $0.game == .reaction } }
     do {
@@ -68,7 +68,7 @@ extension AppModel {
       items += history.games.map {
         BattleActivity(id: $0.code, game: .odd, title: title($0.mode) + ($0.roundCount.map { " · \($0) rounds" } ?? ""),
           detail: "Level \($0.level) · \($0.correct) correct · \($0.score.formatted()) points" + ($0.completed && $0.mode != "solo" ? " · Rank \($0.rank)" : ""),
-          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code))
+          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code, solo: $0.mode == "solo"))
       }
     } catch { failed.append("Odd One Out"); items += extraActivities.filter { $0.game == .odd } }
     do {
@@ -76,7 +76,7 @@ extension AppModel {
       items += history.games.map {
         BattleActivity(id: $0.code, game: .quickMath, title: title($0.mode),
           detail: "\($0.correct) correct · " + QuickMathProgress.accuracy(correct: $0.correct, incorrect: $0.incorrect),
-          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code))
+          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code, solo: $0.mode == "solo"))
       }
     } catch { failed.append("Quick Math"); items += extraActivities.filter { $0.game == .quickMath } }
     do {
@@ -84,7 +84,7 @@ extension AppModel {
       items += history.games.map {
         BattleActivity(id: $0.code, game: .objectMemory, title: title($0.mode),
           detail: "Level \($0.level) · \($0.correct) correct",
-          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code))
+          date: Date(timeIntervalSince1970: $0.updatedAt / 1000), complete: $0.completed, route: .liveRoom($0.code, solo: $0.mode == "solo"))
       }
     } catch { failed.append("Object Memory"); items += extraActivities.filter { $0.game == .objectMemory } }
     guard origin == configuration.apiURL, profile?.id == playerID, !deletionPending, !Task.isCancelled else { return }
