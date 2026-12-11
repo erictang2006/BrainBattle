@@ -306,3 +306,24 @@ it('keeps Solo private and independent of the open Friends lobby limit', async (
   expect((await request(outsider, path)).statusCode).toBe(403);
   expect((await request(outsider, path + '/join', { experienceVersion: 10 })).statusCode).toBe(404);
 });
+
+it('accepts the HTTP answer routes the app uses for Odd One Out and Reaction Time at the Solo version', async () => {
+  // The native app posts these two games' commands over HTTP rather than Socket.IO. They must work at
+  // the Solo capability (10): a pre-Ghost API answers any newer version with client_update_required.
+  const actor = await guest();
+  const command = (code: string, payload: object) => request(actor, roomPath(code) + '/command', payload);
+
+  const odd = (await request(actor, 'odd-one-out/solo', formats['odd-one-out'])).json<LiveSnapshot>();
+  now = odd.odd!.startsAt;
+  const oddRoom = (await request(actor, roomPath(odd.code))).json<LiveSnapshot>();
+  const answered = await command(odd.code, { action: 'odd-submit', matchNumber: oddRoom.matchNumber, round: 1,
+    tile: 0, submissionId: randomUUID() });
+  expect(answered.statusCode).toBe(200);
+  expect(answered.json<LiveSnapshot>().odd!.reveal!.results).toHaveLength(1);
+
+  const reaction = (await request(actor, 'reaction-time/solo', formats['reaction-time'])).json<LiveSnapshot>();
+  now = reaction.reaction!.players[0].nextAt!;
+  const armed = await command(reaction.code, { action: 'reaction-start', matchNumber: reaction.matchNumber, attempt: 1 });
+  expect(armed.statusCode).toBe(200);
+  expect(armed.json<LiveSnapshot>().reaction!.players[0].active).toBeDefined();
+});
