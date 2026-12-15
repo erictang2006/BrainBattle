@@ -38,6 +38,7 @@ enum AppRoute: Hashable {
   private(set) var resumableSoloRoom: LiveSnapshot?
   var selectedTab: BrainBattleTab = .home
   var extraActivities: [BattleActivity] = []
+  var boxesBestLevel: Int?
   var gameActivityIssue: String?
   var recent: [RecentMatch] = []
   var homeHistory = HomeHistory.empty
@@ -89,7 +90,7 @@ enum AppRoute: Hashable {
     if resumableRoom?.code == code { resumableRoom = nil }
     if pendingLiveCode == code { dismissInvitationIssue() }
     safetyNotice = RoomRemoval.message
-    if path.isEmpty || path.contains(.liveRoom(code)) {
+    if path.isEmpty || path.contains(.liveRoom(code)) || path.contains(.liveRoom(code, solo: true)) {
       selectedTab = .home
       path = []
     }
@@ -358,6 +359,7 @@ enum AppRoute: Hashable {
     homeHistory = .empty
     recent = []
     extraActivities = []
+    boxesBestLevel = nil
     homeHistoryIssue = nil
     gameActivityIssue = nil
     error = nil
@@ -537,6 +539,7 @@ enum AppRoute: Hashable {
       resumableRoom = nil
       resumableSoloRoom = nil
       extraActivities = []
+      boxesBestLevel = nil
       gameActivityIssue = nil
       recent = []
       homeHistory = .empty

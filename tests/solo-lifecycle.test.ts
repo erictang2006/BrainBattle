@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { liveRooms, openDatabase } from '@brain/db';
+import { readFile } from 'node:fs/promises';
+import { liveRooms, openDatabase, soloRuns } from '@brain/db';
 import { objectIdentity, oddPuzzle, quickMathQuestion } from '@brain/games';
 import type { LiveAck, LiveCommand, LiveSnapshot } from '@brain/shared/live';
-import { eq } from 'drizzle-orm';
+import type { SoloSummary } from '@brain/shared';
+import { eq, inArray } from 'drizzle-orm';
 import { io, type Socket } from 'socket.io-client';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createApp } from '../apps/api/src/app.js';
@@ -240,6 +242,8 @@ it.each(Object.keys(formats) as Format[])('runs the complete %s Solo lifecycle t
     expect(state.standings[0].ghostPoints).toBeUndefined();
   };
   expectSolo(initial);
+  expect((await request(actor, 'solo/active')).json()).toEqual({ room: { code: initial.code, format } });
+  expect((await request(actor, 'solo/summary')).json()).toEqual({ totalRuns: 0, games: [], recent: [] });
   let socket = await connect(actor);
   const watch = (code: string) => ask(socket, 'room:watch', { code });
   const at = async (ms = now, code = initial.code) => {
@@ -271,6 +275,14 @@ it.each(Object.keys(formats) as Format[])('runs the complete %s Solo lifecycle t
     expect(history).toMatchObject({ ...expectedBest, games: [
       expect.objectContaining({ code: final.code, completed: true, mode: 'solo' }),
     ] });
+    // The finished run is recorded once in solo_runs and summarized with the same best.
+    const { bestScoresByRounds, ...bests } = expectedBest as Record<string, unknown> & { bestScoresByRounds?: Record<number, number> };
+    const summary = (await request(actor, 'solo/summary')).json<SoloSummary>();
+    expect(summary).toMatchObject({ totalRuns: 1, games: [{ format, runs: 1, lastPlayedAt: now,
+      ...bests, ...(bestScoresByRounds && { bestScore: bestScoresByRounds[5] }) }],
+    recent: [{ code: final.code, format, completedAt: now, roundCount: format === 'odd-one-out' ? 5 : null }] });
+    expect(await database.db.select().from(soloRuns).where(eq(soloRuns.guestId, actor.id))).toHaveLength(1);
+    expect((await request(actor, 'solo/active')).json()).toEqual({ room: null });
 
     const command = { action: 'rematch', matchNumber: final.matchNumber } as const;
     const replay = await send(command);
@@ -292,6 +304,9 @@ it.each(Object.keys(formats) as Format[])('runs the complete %s Solo lifecycle t
     const leave = await request(actor, roomPath(code) + '/command', { action: 'leave', matchNumber: fresh.matchNumber });
     expect(leave.statusCode).toBe(200);
     expect((await at(now, final.code)).status).toBe('completed');
+    // A run the player left is not a finished run: it adds nothing to the record.
+    expect((await request(actor, 'solo/summary')).json<SoloSummary>().totalRuns).toBe(1);
+    expect((await request(actor, 'solo/active')).json()).toEqual({ room: null });
   } finally { socket.disconnect(); }
 });
 
@@ -305,4 +320,36 @@ it('keeps Solo private and independent of the open Friends lobby limit', async (
   const path = roomPath(created.json<LiveSnapshot>().code);
   expect((await request(outsider, path)).statusCode).toBe(403);
   expect((await request(outsider, path + '/join', { experienceVersion: 10 })).statusCode).toBe(404);
+});
+
+it('backfills the same Solo records from rooms completed before migration 0016', async () => {
+  // Runs after the lifecycle cases above, which completed one recorded run per Solo game.
+  const strip = ({ completedAt: _, ...run }: typeof soloRuns.$inferSelect) => run;
+  const recorded = await database.db.select().from(soloRuns).orderBy(soloRuns.roomId);
+  expect(new Set(recorded.map(run => run.format)).size).toBe(7);
+  await database.db.delete(soloRuns);
+  const client = (database.db as unknown as { $client: { exec(query: string): Promise<unknown> } }).$client;
+  await client.exec(await readFile(new URL('../packages/db/migrations/0016_solo_runs.sql', import.meta.url), 'utf8'));
+  const backfilled = await database.db.select().from(soloRuns).orderBy(soloRuns.roomId);
+  expect(backfilled.map(strip)).toEqual(recorded.map(strip));
+  // Replaying the migration is a no-op.
+  await client.exec(await readFile(new URL('../packages/db/migrations/0016_solo_runs.sql', import.meta.url), 'utf8'));
+  expect(await database.db.select().from(soloRuns)).toHaveLength(recorded.length);
+});
+
+it('backfills malformed legacy Solo rooms without aborting the migration', async () => {
+  const [{ guestId }] = await database.db.select().from(soloRuns).limit(1);
+  const room = (code: string, state: object) => ({ id: randomUUID(), code, updatedAt: now, nextWakeAt: null,
+    state: { mode: 'solo', status: 'completed', code, ...state } });
+  const fractional = room('LEGQM1', { hostId: guestId, quickMath: { players: [{ playerId: guestId, correct: 3.6, incorrect: 'x' }] } });
+  const badHost = room('LEGQM2', { hostId: 'not-a-uuid', quickMath: { players: [{ playerId: 'not-a-uuid', correct: 1 }] } });
+  const scalar = room('LEGQM3', { hostId: guestId, odd: { players: 7 } });
+  const timedOut = room('LEGRT1', { hostId: guestId, reaction: { players: [{ playerId: guestId, finishReason: 'deadline',
+    attempts: [{ milliseconds: 300 }] }] } });
+  await database.db.insert(liveRooms).values([fractional, badHost, scalar, timedOut]);
+  const client = (database.db as unknown as { $client: { exec(query: string): Promise<unknown> } }).$client;
+  await client.exec(await readFile(new URL('../packages/db/migrations/0016_solo_runs.sql', import.meta.url), 'utf8'));
+  const legacy = await database.db.select().from(soloRuns).where(inArray(soloRuns.code, ['LEGQM1', 'LEGQM2', 'LEGQM3', 'LEGRT1']));
+  expect(legacy).toEqual([expect.objectContaining({ code: 'LEGQM1', score: 4, correct: 4, incorrect: null })]);
+  await database.db.delete(liveRooms).where(inArray(liveRooms.code, ['LEGQM1', 'LEGQM2', 'LEGQM3', 'LEGRT1']));
 });

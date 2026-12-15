@@ -125,6 +125,43 @@ final class NetworkingTests: XCTestCase {
       XCTAssertEqual(issue.code, "room_membership_required")
     }
   }
+  func testSoloSummaryDecodesNullableBestsAndBuildsProfileRows() async throws {
+    let store = MemoryCredentials()
+    try store.write("existing")
+    StubProtocol.handler = { request in
+      XCTAssertEqual(request.url?.path, "/api/solo/summary")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer existing")
+      return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+        Data(#"{"totalRuns":12,"games":[{"format":"counting-boxes","runs":3,"lastPlayedAt":1820000000000,"bestScore":null,"bestLevel":7,"bestCorrect":null,"bestAverageMs":null},{"format":"odd-one-out","runs":2,"lastPlayedAt":1820000000001,"bestScore":null,"bestLevel":4,"bestCorrect":9,"bestAverageMs":null},{"format":"quick-math","runs":4,"lastPlayedAt":1820000000002,"bestScore":14,"bestLevel":null,"bestCorrect":14,"bestAverageMs":null},{"format":"reaction-time","runs":2,"lastPlayedAt":1820000000003,"bestScore":null,"bestLevel":null,"bestCorrect":null,"bestAverageMs":231.6},{"format":"visual-memory","runs":1,"lastPlayedAt":1820000000004,"bestScore":null,"bestLevel":null,"bestCorrect":null,"bestAverageMs":null}],"recent":[{"code":"ABC234","format":"quick-math","completedAt":1820000000000,"score":14,"level":null,"correct":14,"averageMs":null}]}"#.utf8))
+    }
+    let summary = try await client(store: store).soloSummary()
+    XCTAssertEqual(summary.totalRuns, 12)
+    XCTAssertEqual(summary.games.count, 5)
+    let boxes = try XCTUnwrap(summary.games.first)
+    XCTAssertEqual(boxes.format, "counting-boxes")
+    XCTAssertEqual(boxes.runs, 3)
+    XCTAssertEqual(boxes.lastPlayedAt, 1_820_000_000_000)
+    XCTAssertNil(boxes.bestScore)
+    XCTAssertEqual(boxes.bestLevel, 7)
+    XCTAssertNil(boxes.bestCorrect)
+    XCTAssertNil(boxes.bestAverageMs)
+    XCTAssertEqual(summary.games[3].bestAverageMs, 231.6)
+    let run = try XCTUnwrap(summary.recent.first)
+    XCTAssertEqual(run.code, "ABC234")
+    XCTAssertEqual(run.format, "quick-math")
+    XCTAssertEqual(run.completedAt, 1_820_000_000_000)
+    XCTAssertEqual(run.score, 14)
+    XCTAssertNil(run.level)
+    XCTAssertEqual(run.correct, 14)
+    XCTAssertNil(run.averageMs)
+    // Odd One Out falls back to its level when no score exists; a game with no relevant best is skipped.
+    XCTAssertEqual(summary.profileBests, [
+      "Counting Boxes": "Level 7",
+      "Odd One Out": "Level 4",
+      "Quick Math": "14 correct",
+      "Reaction Time": "232 ms",
+    ])
+  }
   func testKeychainRoundTrip() throws {
     let account = "unit-test-\(UUID().uuidString)"
     defer {

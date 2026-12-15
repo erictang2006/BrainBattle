@@ -155,7 +155,7 @@ it('preserves the 0012 journal and historical reports while safely retiring the 
     const upgraded = await openDatabase({ directory: join(dir, 'postgres') });
     try {
       expect(await readRows(upgraded.db, sql`select version from brain_migrations where version >= 12 order by version`))
-        .toEqual([{ version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }]);
+        .toEqual([{ version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }]);
       expect(await readRows(upgraded.db, sql`select to_regclass('public.photo_avatars') as legacy`)).toEqual([{ legacy: null }]);
       expect(await readRows(upgraded.db, sql`select column_name from information_schema.columns
         where table_schema = 'public' and (

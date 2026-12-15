@@ -13,11 +13,11 @@ import {
   type BoxSurvival,
 } from './box-survival.js';
 import { startOdd, advanceOdd, submitOdd, oddView, oddRank, type OddState } from './odd-one-out.js';
-import { QUICK_MATH_EXPERIENCE, oddDefaultRounds, oddRoundCount, type OddHistory, type QuickMathHistory, type QuickMathUpdate } from '@brain/shared';
+import { QUICK_MATH_EXPERIENCE, oddDefaultRounds, oddRoundCount, type OddHistory, type QuickMathHistory, type QuickMathUpdate, type SoloSummary } from '@brain/shared';
 import { quickMathPlayer, quickMathProgress, startQuickMath, submitQuickMath, type QuickMathState } from './quick-math.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, inArray, isNotNull, notInArray, sql } from 'drizzle-orm';
-import { liveRooms, lockGuestData, lockGuests, profiles, readRows, type Database } from '@brain/db';
+import { liveRooms, lockGuestData, lockGuests, profiles, readRows, soloRuns, type Database } from '@brain/db';
 import {
   GAME_ID,
   RULES_VERSION,
@@ -1020,6 +1020,7 @@ export class LiveService {
       }
 
       lap('roster-and-before-state');
+      const statusBefore = state.status;
       if (this.abandonedCandidate(state) && row.updatedAt <= this.now() - abandonedRoomMs)
         state.status = 'closed';
       this.advance(state);
@@ -1033,6 +1034,13 @@ export class LiveService {
       due = row.nextWakeAt !== null && row.nextWakeAt <= advancedAt;
       const updatedAt = changed ? this.now() : row.updatedAt;
       wakeAt = this.nextWake(state, updatedAt, advancedAt);
+      // A finished Solo run is recorded once, in the transaction that finishes it. The record
+      // sits in a savepoint: if it ever fails, the game still completes for the player.
+      if (state.mode === 'solo' && statusBefore !== 'completed' && state.status === 'completed') {
+        const run = soloRun(state, row.id, this.now());
+        if (run) await tx.transaction(savepoint => savepoint.insert(soloRuns).values(run).onConflictDoNothing())
+          .catch(() => console.error('Solo run record failed'));
+      }
       if (changed || due || wakeAt !== row.nextWakeAt) {
         // Revisions also order a phase-only projection, such as a cue release.
         if (changed || due) state.revision++;
@@ -2129,6 +2137,55 @@ export class LiveService {
     return { rows: rows.map(row => ({ ...row, state: row.state as State })), best: aggregate[0] };
   }
 
+  /** Personal bests, run counts and recent runs across every Solo game. */
+  async soloSummary(playerId: string): Promise<SoloSummary> {
+    const [games, recent] = await Promise.all([
+      this.db.select({
+        format: soloRuns.format,
+        runs: sql<number>`count(*)::integer`,
+        lastPlayedAt: sql<number>`max(${soloRuns.completedAt})`,
+        bestScore: sql<number | null>`max(${soloRuns.score})`,
+        bestLevel: sql<number | null>`max(${soloRuns.level})`,
+        bestCorrect: sql<number | null>`max(${soloRuns.correct})`,
+        bestAverageMs: sql<number | null>`min(${soloRuns.averageMs})`,
+      }).from(soloRuns).where(eq(soloRuns.guestId, playerId)).groupBy(soloRuns.format),
+      this.db.select({
+        code: soloRuns.code, format: soloRuns.format, completedAt: soloRuns.completedAt,
+        score: soloRuns.score, level: soloRuns.level, correct: soloRuns.correct,
+        averageMs: soloRuns.averageMs, roundCount: soloRuns.roundCount,
+      }).from(soloRuns).where(eq(soloRuns.guestId, playerId))
+        .orderBy(desc(soloRuns.completedAt), desc(soloRuns.roomId)).limit(20),
+    ]);
+    const number = (value: unknown) => value === null || value === undefined ? null : Number(value);
+    return {
+      totalRuns: games.reduce((sum, game) => sum + Number(game.runs), 0),
+      games: games.map(game => ({
+        format: game.format as SoloFormat, runs: Number(game.runs),
+        lastPlayedAt: Number(game.lastPlayedAt), bestScore: number(game.bestScore),
+        bestLevel: number(game.bestLevel), bestCorrect: number(game.bestCorrect),
+        bestAverageMs: number(game.bestAverageMs),
+      })).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt),
+      recent: recent.map(run => ({ ...run, format: run.format as SoloFormat,
+        completedAt: Number(run.completedAt) })),
+    };
+  }
+
+  /** The player's newest unfinished Solo run, so any device can resume it. */
+  async activeSolo(playerId: string): Promise<{ room: { code: string; format: string } | null }> {
+    const [row] = await this.db.select({ code: liveRooms.code, state: liveRooms.state }).from(liveRooms)
+      .where(and(
+        // Untimed Solo games never expire, so a run untouched for a day is not offered again.
+        sql`${liveRooms.updatedAt} > ${this.now() - abandonedRoomMs}`,
+        sql`${liveRooms.state}->'players' @> ${JSON.stringify([{ id: playerId }])}::jsonb`,
+        sql`${liveRooms.state}->>'mode' = 'solo'`,
+        sql`${liveRooms.state}->>'status' = 'running'`,
+        sql`${liveRooms.state}->>'hostId' = ${playerId}`,
+      ))
+      .orderBy(desc(liveRooms.updatedAt), desc(liveRooms.id)).limit(1);
+    if (!row) return { room: null };
+    return { room: { code: row.code, format: (row.state as State).format ?? 'counting-boxes' } };
+  }
+
   async boxesHistory(playerId: string) {
     const { rows, best } = await this.historyRows(playerId, 'survival');
     return { bestLevel: best.level ?? 0, games: rows.map(({ state: s, updatedAt }) => ({
@@ -2195,4 +2252,48 @@ export class LiveService {
         rank: s.standings.find(entry => entry.playerId === playerId)!.rank };
     }) };
   }
+}
+
+type SoloFormat = Exclude<NonNullable<State['format']>, 'mixed-battle'>;
+const soloGames = [
+  ['survival', 'counting-boxes'], ['memory', 'visual-memory'], ['numberMemory', 'number-memory'],
+  ['reaction', 'reaction-time'], ['odd', 'odd-one-out'], ['quickMath', 'quick-math'],
+  ['objectMemory', 'object-memory'],
+] as const satisfies readonly (readonly [keyof State, SoloFormat])[];
+type SoloPlayer = {
+  playerId?: string; left?: boolean; score?: number; level?: number; completedLevel?: number;
+  levelReached?: number; correct?: number; incorrect?: number; finishReason?: string;
+  attempts?: { milliseconds: number }[];
+};
+const whole = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : null;
+
+/** The stored result of a completed Solo run. Field choices match the 0016 backfill. */
+function soloRun(state: State, roomId: string, completedAt: number): typeof soloRuns.$inferInsert | undefined {
+  if (state.mode !== 'solo' || state.status !== 'completed' || state.mixed) return;
+  const entry = soloGames.find(([key]) => state[key] !== undefined);
+  if (!entry) return;
+  const [key, format] = entry;
+  const players = (state[key] as { players?: SoloPlayer[] }).players ?? [];
+  const p = players.find(player => player.playerId === state.hostId);
+  // Box, Quick Math, Odd and Object Memory mark a departure with `left`; the rest with finishReason.
+  if (!p || p.left || p.finishReason === 'left') return;
+  const pick = <K extends keyof SoloPlayer>(field: K, ...formats: SoloFormat[]) =>
+    formats.includes(format) ? whole(p[field]) : null;
+  // A Reaction Time run that ran out of time has no result to record.
+  if (format === 'reaction-time' && (p.finishReason !== 'complete' || !p.attempts?.length)) return;
+  const reaction = format === 'reaction-time' ? p.attempts!.map(a => a.milliseconds) : undefined;
+  return {
+    roomId, guestId: state.hostId, code: state.code, format,
+    experienceVersion: state.experienceVersion ?? null,
+    roundCount: format === 'odd-one-out' ? state.odd?.roundCount ?? null : null,
+    score: format === 'quick-math' ? whole(p.correct) : pick('score', 'odd-one-out', 'number-memory', 'visual-memory'),
+    level: format === 'visual-memory' || format === 'odd-one-out' ? whole(p.level)
+      : format === 'object-memory' ? whole(p.levelReached)
+      : pick('completedLevel', 'counting-boxes', 'number-memory'),
+    correct: pick('correct', 'odd-one-out', 'quick-math', 'object-memory'),
+    incorrect: pick('incorrect', 'quick-math', 'object-memory'),
+    averageMs: reaction ? reaction.reduce((sum, ms) => sum + ms, 0) / reaction.length : null,
+    fastestMs: reaction ? Math.round(Math.min(...reaction)) : null,
+    completedAt,
+  };
 }

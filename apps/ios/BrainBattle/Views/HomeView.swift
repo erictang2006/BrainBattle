@@ -4,6 +4,7 @@ struct HomeView: View {
   @Environment(\.battleTheme) private var theme
   @State private var gamesPlayed: Int?
   @State private var profileBests: [String: String] = [:]
+  @State private var statsPlayerID: String?
   @Environment(AppModel.self) private var app
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -219,6 +220,21 @@ struct HomeView: View {
         .font(.footnote).foregroundStyle(theme.muted).multilineTextAlignment(.center)
     }.padding(24).frame(maxWidth: .infinity)
       .background(theme.surface, in: RoundedRectangle(cornerRadius: 24))
+      .task(id: app.profile?.id) { await loadProfileStats() }
+  }
+
+  /// Best-effort: a failed request keeps the last values and never surfaces an error.
+  private func loadProfileStats() async {
+    guard !app.deletionPending, let playerID = app.profile?.id, let api = app.api as? APIClient else { return }
+    // Another guest's numbers must never show while this guest's load is in flight.
+    if statsPlayerID != playerID { gamesPlayed = nil; profileBests = [:]; statsPlayerID = playerID }
+    async let played = api.profileSummary()
+    async let solo = api.soloSummary()
+    let summary = try? await played
+    let soloSummary = try? await solo
+    guard app.profile?.id == playerID, !Task.isCancelled else { return }
+    if let summary { gamesPlayed = summary.gamesPlayed }
+    if let soloSummary { profileBests = soloSummary.profileBests }
   }
 
 }

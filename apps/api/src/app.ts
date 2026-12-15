@@ -810,6 +810,12 @@ export async function createApp(options: Options) {
     const input = createLiveInput.parse(req.body ?? {});
     return createRoom(req, reply, input);
   });
+  app.get('/api/solo/summary', async (req, reply) =>
+    live.soloSummary(await identify(req, reply)),
+  );
+  app.get('/api/solo/active', async (req, reply) =>
+    live.activeSolo(await identify(req, reply)),
+  );
   app.get('/api/counting-boxes/history', async (req, reply) =>
     live.boxesHistory(await identify(req, reply)),
   );
