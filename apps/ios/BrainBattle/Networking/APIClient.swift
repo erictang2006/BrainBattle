@@ -343,15 +343,17 @@ extension APIClient {
     try await request("quick-math/history", query: code.map { [URLQueryItem(name: "excluding", value: $0)] } ?? [])
   }
   func oddHistory() async throws -> OddHistory { try await request("odd-one-out/history") }
-  func oddCommand(code: String, command: OddCommand) async throws -> LiveSnapshot {
-    try await request("live/rooms/\(code)/command", method: "POST", body: encode(command))
+  func oddCommand(code: String, command: OddCommand, solo: Bool = false) async throws -> LiveSnapshot {
+    try await request("live/rooms/\(code)/command", method: "POST", body: encode(command),
+      liveExperience: solo ? LiveExperience.solo : LiveExperience.current)
   }
   func createReactionSolo() async throws -> LiveSnapshot {
     try await allocate("reaction-time/solo", body: encode([String: String]()))
   }
   func reactionHistory() async throws -> ReactionHistory { try await request("reaction-time/history") }
-  func reactionCommand(code: String, command: ReactionCommand) async throws -> LiveSnapshot {
-    try await request("live/rooms/\(code)/command", method: "POST", body: encode(command))
+  func reactionCommand(code: String, command: ReactionCommand, solo: Bool = false) async throws -> LiveSnapshot {
+    try await request("live/rooms/\(code)/command", method: "POST", body: encode(command),
+      liveExperience: solo ? LiveExperience.solo : LiveExperience.current)
   }
   func createNumberSolo() async throws -> LiveSnapshot {
     try await allocate("number-memory/solo", body: encode(["experienceVersion":7]))

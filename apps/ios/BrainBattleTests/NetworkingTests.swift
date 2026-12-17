@@ -125,6 +125,31 @@ final class NetworkingTests: XCTestCase {
       XCTAssertEqual(issue.code, "room_membership_required")
     }
   }
+  func testSoloOddAndReactionCommandsUseTheSoloVersion() async throws {
+    let store = MemoryCredentials()
+    try store.write("existing")
+    let tested = client(store: store)
+    // These two games post their answers over HTTP, so the room's Solo version has to travel with them.
+    // A pre-Ghost API answers any newer version with client_update_required.
+    let odd = OddCommand(round: 1, tile: 0, submissionId: "answer")
+    let reaction = ReactionCommand(action: "reaction-start", attempt: 1)
+    StubProtocol.handler = { request in
+      XCTAssertEqual(request.url?.path, "/api/live/rooms/ABC234/command")
+      XCTAssertEqual(request.value(forHTTPHeaderField: LiveExperience.header), "10")
+      return (HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!,
+        Data(#"{"error":"Stop here.","code":"stop"}"#.utf8))
+    }
+    do { _ = try await tested.oddCommand(code: "ABC234", command: odd, solo: true) } catch is APIError {}
+    do { _ = try await tested.reactionCommand(code: "ABC234", command: reaction, solo: true) } catch is APIError {}
+
+    StubProtocol.handler = { request in
+      XCTAssertEqual(request.value(forHTTPHeaderField: LiveExperience.header), "12")
+      return (HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!,
+        Data(#"{"error":"Stop here.","code":"stop"}"#.utf8))
+    }
+    do { _ = try await tested.oddCommand(code: "ABC234", command: odd) } catch is APIError {}
+    do { _ = try await tested.reactionCommand(code: "ABC234", command: reaction) } catch is APIError {}
+  }
   func testKeychainRoundTrip() throws {
     let account = "unit-test-\(UUID().uuidString)"
     defer {

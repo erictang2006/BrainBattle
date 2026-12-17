@@ -655,7 +655,7 @@ import Observation
     oddSending = true
     defer { if generation == gameGeneration { oddSending = false } }
     do {
-      let state = try await api.oddCommand(code: code, command: command)
+      let state = try await api.oddCommand(code: code, command: command, solo: solo)
       guard generation == gameGeneration, currentConnection(connection) else { return }
       reconcile(state)
       error = nil
@@ -678,7 +678,8 @@ import Observation
     do {
       let state = try await api.reactionCommand(
         code: code,
-        command: ReactionCommand(matchNumber: room?.matchNumber, action: "reaction-start", attempt: p.completedAttempts + 1))
+        command: ReactionCommand(matchNumber: room?.matchNumber, action: "reaction-start", attempt: p.completedAttempts + 1),
+        solo: solo)
       guard generation == gameGeneration, currentConnection(connection) else { return }
       if connected, reactionPending == nil {
         reactionArmedToken =
@@ -719,7 +720,7 @@ import Observation
     reactionSending = true
     defer { if generation == gameGeneration { reactionSending = false } }
     do {
-      let state = try await api.reactionCommand(code: code, command: command)
+      let state = try await api.reactionCommand(code: code, command: command, solo: solo)
       guard generation == gameGeneration, currentConnection(connection) else { return }
       reconcile(state)
       error = nil
