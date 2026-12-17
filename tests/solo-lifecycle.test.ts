@@ -414,6 +414,32 @@ it('retains the exact completion time and retries a failed insert after a servic
   expect(settled.state).not.toHaveProperty('pendingSolo');
 });
 
+it('stops retrying a Solo record that still fails a day after the run finished', async () => {
+  const actor = await guest();
+  const run = (await request(actor, 'quick-math/solo', {})).json<LiveSnapshot>();
+  const finishedAt = run.quickMath!.endsAt;
+  now = finishedAt;
+  const errors: unknown[] = [];
+  const log = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.join(' ')); };
+  await database.db.execute(sql`ALTER TABLE solo_runs ADD CONSTRAINT simulate_failure CHECK (false) NOT VALID`);
+  try {
+    expect((await request(actor, roomPath(run.code))).json<LiveSnapshot>().status).toBe('completed');
+    const restarted = new LiveService(database.db, () => now);
+    // A permanent failure retries with backoff, then gives up once the run is a day old.
+    now = finishedAt + 86_400_000 + 1;
+    await restarted.tickRoom(run.code);
+  } finally {
+    await database.db.execute(sql`ALTER TABLE solo_runs DROP CONSTRAINT simulate_failure`);
+    console.error = log;
+  }
+  const [settled] = await database.db.select().from(liveRooms).where(eq(liveRooms.code, run.code));
+  expect(settled.state).not.toHaveProperty('pendingSolo');
+  expect(settled.nextWakeAt).toBeNull();
+  expect(await database.db.select().from(soloRuns).where(eq(soloRuns.guestId, actor.id))).toHaveLength(0);
+  expect(errors.at(-1)).toBe('Solo run record dropped after retries: ' + run.code);
+});
+
 it('keeps Odd One Out legacy and each fixed length separate for the owner only', async () => {
   const actor = await guest();
   for (const [index, roundCount] of [null, 5, 10, 15, 20, 5].entries()) {

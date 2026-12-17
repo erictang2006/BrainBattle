@@ -1048,9 +1048,16 @@ export class LiveService {
               .onConflictDoNothing({ target: soloRuns.roomId }));
             delete state.pendingSolo;
           } catch {
-            const delay = Math.min(300_000, (pending?.delay ?? 500) * 2);
-            state.pendingSolo = { completedAt, retryAt: advancedAt + delay, delay };
-            console.error('Solo run record deferred');
+            // A failure that outlasts a day of backoff is permanent (for example a constraint the
+            // run can never satisfy): stop waking the room for it.
+            if (advancedAt - completedAt > abandonedRoomMs) {
+              delete state.pendingSolo;
+              console.error('Solo run record dropped after retries: ' + state.code);
+            } else {
+              const delay = Math.min(300_000, (pending?.delay ?? 500) * 2);
+              state.pendingSolo = { completedAt, retryAt: advancedAt + delay, delay };
+              console.error('Solo run record deferred: ' + state.code);
+            }
           }
         }
       }
