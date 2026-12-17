@@ -136,3 +136,4 @@ export * from './reaction-time.js';
 export * from './odd-one-out.js';
 export * from './quick-math.js';
 export * from './object-memory.js';
+export * from './solo.js';

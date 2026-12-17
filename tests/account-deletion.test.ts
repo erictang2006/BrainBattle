@@ -13,6 +13,7 @@ import {
   openDatabase,
   profiles,
   rounds,
+  soloRuns,
 } from '@brain/db';
 import { getGame } from '@brain/games';
 import type { LiveCommand, LiveSnapshot, MatchView } from '@brain/shared';
@@ -165,6 +166,10 @@ it('removes Solo, transfers a waiting lobby, removes the guest from other lobbie
   });
   await server.live.join(hostRoom.code, survivor.id, 5);
   await server.live.join(guestRoom.code, user.id, 5);
+  // A recorded Solo result is guest data too: deletion must leave none behind.
+  const [soloRow] = await db.db.select().from(liveRooms).where(eq(liveRooms.code, solo.code));
+  await db.db.insert(soloRuns).values({ roomId: soloRow.id, guestId: user.id, code: solo.code,
+    format: 'counting-boxes', level: 3, completedAt: now });
   const socket = await connect(user);
   expect(
     await socket.timeout(2500).emitWithAck('room:watch', { code: hostRoom.code }),
@@ -188,6 +193,7 @@ it('removes Solo, transfers a waiting lobby, removes the guest from other lobbie
   ]);
   for (const room of [solo, empty])
     expect(await db.db.select().from(liveRooms).where(eq(liveRooms.code, room.code))).toEqual([]);
+  expect(await db.db.select().from(soloRuns).where(eq(soloRuns.guestId, user.id))).toEqual([]);
   await expect(server.service.profile(user.id)).rejects.toMatchObject({ statusCode: 401 });
   await expect(server.live.join(hostRoom.code, user.id, 5)).rejects.toMatchObject({
     statusCode: 401,

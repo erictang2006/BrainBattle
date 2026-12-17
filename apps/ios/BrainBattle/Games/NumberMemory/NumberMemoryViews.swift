@@ -20,7 +20,7 @@ struct NumberMemoryMenuView: View {
           .buttonStyle(BattleButtonStyle(secondary: true)).accessibilityIdentifier("numberLive")
         if busy { ProgressView("Preparing your number…") }
         if let history {
-          Label("Personal best · Level \(history.bestLevel)", systemImage: "trophy.fill")
+          Label("Solo & Friends best · Level \(history.bestLevel)", systemImage: "trophy.fill")
             .font(.system(.title3, design: .rounded, weight: .bold))
             .accessibilityIdentifier("numberPersonalBest")
           if !history.games.isEmpty { Text("Recent Number Memory games").font(.headline) }
@@ -267,7 +267,7 @@ struct NumberMemoryRoomContent: View {
         Text("Answer window expired.").font(.subheadline).foregroundStyle(theme.muted)
       }
       if let bestLevel {
-        Label("Personal best · Level \(bestLevel)", systemImage: "star.fill").font(.headline)
+        Label("Solo & Friends best · Level \(bestLevel)", systemImage: "star.fill").font(.headline)
       }
       if room.status != "completed" {
         Text(

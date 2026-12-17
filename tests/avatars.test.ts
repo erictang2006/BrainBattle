@@ -26,7 +26,7 @@ it('preserves guest identity, defaults old profiles, validates both collections 
     }
     expect((await game.rename(id, 'Renamed')).avatarId).toBe('controller');
     expect(profileInput.safeParse({ name: 'Guest', avatarId: '../../secret' }).success).toBe(false);
-    expect(await game.profileSummary(id)).toEqual({ gamesPlayed: 0 });
+    expect(await game.profileSummary(id)).toEqual({ gamesPlayed: 0, friendsCompleted: 0, ghostGames: 0 });
   } finally {
     await db.close();
   }
@@ -46,7 +46,7 @@ it('persists both profile fields through an actual database restart and projects
     game = new GameService(db.db, 'http://localhost:3000');
     expect(await game.profile(id)).toMatchObject({ id, name: 'Saved Guest', avatarId: 'planet' });
     expect((await game.view(match.id, id)).you.avatarId).toBe('planet');
-    expect(await game.profileSummary(id)).toEqual({ gamesPlayed: 1 });
+    expect(await game.profileSummary(id)).toEqual({ gamesPlayed: 1, friendsCompleted: 0, ghostGames: 0 });
   } finally {
     await db.close();
     await rm(directory, { recursive: true, force: true });
@@ -155,7 +155,7 @@ it('preserves the 0012 journal and historical reports while safely retiring the 
     const upgraded = await openDatabase({ directory: join(dir, 'postgres') });
     try {
       expect(await readRows(upgraded.db, sql`select version from brain_migrations where version >= 12 order by version`))
-        .toEqual([{ version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }]);
+        .toEqual([{ version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }]);
       expect(await readRows(upgraded.db, sql`select to_regclass('public.photo_avatars') as legacy`)).toEqual([{ legacy: null }]);
       expect(await readRows(upgraded.db, sql`select column_name from information_schema.columns
         where table_schema = 'public' and (

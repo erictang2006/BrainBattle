@@ -38,6 +38,7 @@ enum AppRoute: Hashable {
   private(set) var resumableSoloRoom: LiveSnapshot?
   var selectedTab: BrainBattleTab = .home
   var extraActivities: [BattleActivity] = []
+  var boxesBestLevel: Int?
   var gameActivityIssue: String?
   var recent: [RecentMatch] = []
   var homeHistory = HomeHistory.empty
@@ -89,7 +90,7 @@ enum AppRoute: Hashable {
     if resumableRoom?.code == code { resumableRoom = nil }
     if pendingLiveCode == code { dismissInvitationIssue() }
     safetyNotice = RoomRemoval.message
-    if path.isEmpty || path.contains(.liveRoom(code)) {
+    if path.isEmpty || path.contains(.liveRoom(code)) || path.contains(.liveRoom(code, solo: true)) {
       selectedTab = .home
       path = []
     }
@@ -220,43 +221,60 @@ enum AppRoute: Hashable {
     guard !deletionPending, authIssue == nil, let playerID = profile?.id, path.isEmpty else { return }
     let origin = configuration.apiURL
     let key = activeLiveKey
-    guard let code = UserDefaults.standard.string(forKey: key), LiveRoomCode.parse(code) != nil else {
-      resumableSoloRoom = nil
-      return
+    guard let client = api as? APIClient else { return }
+    let saved = UserDefaults.standard.string(forKey: key)
+    func stillCurrent() -> Bool {
+      !Task.isCancelled && !deletionPending && authIssue == nil && origin == configuration.apiURL &&
+        profile?.id == playerID && path.isEmpty && pendingLiveCode == nil && pendingInvitation == nil &&
+        UserDefaults.standard.string(forKey: key) == saved
     }
-    // The Friends refresh already validates the saved persistent room.
-    guard UserDefaults.standard.string(forKey: savedFriendsRoomKey) != code else { return }
-    do {
-      let state = try await APIClient(baseURL: origin).liveRoom(code: code)
-      guard !Task.isCancelled, !deletionPending, authIssue == nil, origin == configuration.apiURL,
-        profile?.id == playerID, path.isEmpty, pendingLiveCode == nil, pendingInvitation == nil,
-        UserDefaults.standard.string(forKey: key) == code
-      else { return }
-      let canReturn = ["lobby", "running"].contains(state.status) ||
-        ((state.isQuickMath || state.isObjectMemory) && state.mode == "solo" && state.status == "completed")
-      if state.archived != true, canReturn,
-        state.players.contains(where: { $0.id == playerID && !$0.forfeited && $0.departed != true })
-      {
-        if state.mode == "solo" {
-          resumableSoloRoom = state
-        } else {
-          rememberRoom(state)
+    // Keep the local resume path (including older APIs and saved results). A
+    // Friends code is validated independently and must not hide an active Solo.
+    let local = saved.flatMap(LiveRoomCode.parse)
+    if let code = local, code != UserDefaults.standard.string(forKey: savedFriendsRoomKey) {
+      do {
+        let state = try await client.liveRoom(code: code)
+        guard stillCurrent() else { return }
+        if state.code == code, state.archived != true,
+          state.players.contains(where: { $0.id == playerID && !$0.forfeited && $0.departed != true })
+        {
+          if state.mode != "solo" {
+            rememberRoom(state)
+          } else if state.status == "running" ||
+            ((state.isQuickMath || state.isObjectMemory) && state.status == "completed") {
+            resumableSoloRoom = state
+            return
+          }
         }
-      } else {
+      } catch let issue as APIError where [403, 404, 409, 410].contains(issue.status) {
+        guard stillCurrent() else { return }
+        if issue.code == RoomRemoval.errorCode { handleRoomRemoval(code); return }
+      } catch { return }
+      resumableSoloRoom = nil
+    }
+    do {
+      let candidate = try await client.activeSolo().room
+      guard stillCurrent() else { return }
+      guard let candidate, let code = LiveRoomCode.parse(candidate.code), candidate.code == code else {
         resumableSoloRoom = nil
-        UserDefaults.standard.removeObject(forKey: key)
-      }
-    } catch let problem as APIError where [403, 404, 409, 410].contains(problem.status) {
-      guard origin == configuration.apiURL, profile?.id == playerID, path.isEmpty,
-        UserDefaults.standard.string(forKey: key) == code else { return }
-      if problem.code == RoomRemoval.errorCode {
-        handleRoomRemoval(code)
+        if local != UserDefaults.standard.string(forKey: savedFriendsRoomKey) {
+          UserDefaults.standard.removeObject(forKey: key)
+        }
         return
       }
-      resumableSoloRoom = nil
-      UserDefaults.standard.removeObject(forKey: key)
+      // A summary is just a hint. The snapshot authorizes membership and
+      // advances any deadlines that elapsed while the device was away.
+      let room = try await client.liveRoom(code: code, solo: true)
+      guard stillCurrent() else { return }
+      guard room.code == code, room.mode == "solo", room.hostId == playerID,
+        room.status == "running", room.archived != true, room.activeFormat == candidate.format,
+        room.players.contains(where: { $0.id == playerID && !$0.forfeited && $0.departed != true })
+      else { resumableSoloRoom = nil; return }
+      resumableSoloRoom = room
+    } catch let issue as APIError where [403, 404, 409, 410].contains(issue.status) {
+      if stillCurrent() { resumableSoloRoom = nil }
     } catch {
-      // A temporary interruption leaves the room available from Home.
+      // A temporary interruption leaves the last validated snapshot available.
     }
   }
 
@@ -358,6 +376,7 @@ enum AppRoute: Hashable {
     homeHistory = .empty
     recent = []
     extraActivities = []
+    boxesBestLevel = nil
     homeHistoryIssue = nil
     gameActivityIssue = nil
     error = nil
@@ -537,6 +556,7 @@ enum AppRoute: Hashable {
       resumableRoom = nil
       resumableSoloRoom = nil
       extraActivities = []
+      boxesBestLevel = nil
       gameActivityIssue = nil
       recent = []
       homeHistory = .empty

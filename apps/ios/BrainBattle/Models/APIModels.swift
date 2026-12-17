@@ -205,4 +205,71 @@ enum InvitationLink {
   }
 }
 
-struct ProfileSummary: Decodable { let gamesPlayed: Int }
+struct ProfileSummary: Decodable, Sendable {
+  let gamesPlayed: Int
+  let friendsCompleted: Int?
+  let ghostGames: Int?
+}
+
+struct ActiveSolo: Decodable, Sendable {
+  struct Room: Decodable, Sendable {
+    let code: String
+    let format: String
+  }
+  let room: Room?
+}
+
+/// `GET /api/solo/summary`: per-game Solo bests plus the newest completed Solo runs.
+struct SoloSummary: Decodable, Sendable {
+  let totalRuns: Int
+  let games: [SoloGameSummary]
+  let recent: [SoloRecentRun]
+
+  /// Profile rows keyed by game and format; games without a relevant best are left out.
+  var profileBests: [String: String] {
+    var bests: [String: String] = [:]
+    for entry in games {
+      guard let game = BattleGame(rawValue: entry.format), let best = entry.bestText(for: game) else { continue }
+      bests[entry.title] = best
+    }
+    return bests
+  }
+}
+
+struct SoloGameSummary: Decodable, Sendable {
+  let format: String
+  let roundCount: Int?
+  var title: String {
+    let title = BattleGame(rawValue: format)?.title ?? format
+    guard format == BattleGame.odd.rawValue, let roundCount else { return title }
+    return "\(title) · \(roundCount) rounds"
+  }
+  let runs: Int
+  let lastPlayedAt: Int64
+  let bestScore: Int?
+  let bestLevel: Int?
+  let bestCorrect: Int?
+  let bestAverageMs: Double?
+
+  func bestText(for game: BattleGame) -> String? {
+    switch game {
+    case .boxes, .visual, .number, .objectMemory: bestLevel.map { "Level \($0)" }
+    case .odd: bestScore.map { "\($0) pts" } ?? bestLevel.map { "Level \($0)" }
+    case .quickMath: bestCorrect.map { "\($0) correct" }
+    case .reaction: bestAverageMs.map { "\(Int($0.rounded())) ms" }
+    case .mixed: nil
+    }
+  }
+}
+
+struct SoloRecentRun: Decodable, Identifiable, Sendable {
+  var id: String { code }
+  let code: String
+  let format: String
+  let completedAt: Int64
+  let roundCount: Int?
+  let score: Int?
+  let level: Int?
+  let correct: Int?
+  let averageMs: Double?
+}

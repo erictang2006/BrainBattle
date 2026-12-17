@@ -103,6 +103,10 @@ it('counts the same cubes, settles without ghosts, and moves ghost ranks indepen
   expect(standing(final, host)).toMatchObject({ rank: 1 });
   expect(standing(final, a).ghostPoints).toBeUndefined();
   expect(standing(final, challenger).topGhost).toBe(true);
+  const stats = new GameService(database.db, 'http://localhost:3000');
+  expect(await stats.profileSummary(challenger)).toEqual({ gamesPlayed: 1, friendsCompleted: 1, ghostGames: 1 });
+  expect(await stats.profileSummary(host)).toEqual({ gamesPlayed: 1, friendsCompleted: 1, ghostGames: 0 });
+  expect((await live.soloSummary(challenger)).totalRuns).toBe(0);
   expect(final.players.find(p => p.id === a)?.forfeited).toBe(true);
 });
 

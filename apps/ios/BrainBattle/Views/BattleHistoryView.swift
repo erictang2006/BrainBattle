@@ -31,11 +31,13 @@ extension AppModel {
     defer { LiveTiming.event("Game histories finished") }
     var items: [BattleActivity] = []
     var failed: [String] = []
+    var boxesBest: Int?
     func title(_ mode: String) -> String {
       mode == "solo" ? "Solo practice" : "Friends"
     }
     do {
       let history=try await api.boxesHistory()
+      boxesBest = history.bestLevel
       items += history.games.map { BattleActivity(id:$0.code,game:.boxes,title:title($0.mode),detail:"\($0.level) levels completed",date:Date(timeIntervalSince1970:$0.updatedAt/1000),complete:$0.completed,route:.liveRoom($0.code, solo: $0.mode == "solo")) }
     } catch { failed.append("Counting Boxes");items += extraActivities.filter{$0.game == .boxes} }
     // Preserve cached sections when an individual history endpoint is unavailable.
@@ -89,6 +91,7 @@ extension AppModel {
     } catch { failed.append("Object Memory"); items += extraActivities.filter { $0.game == .objectMemory } }
     guard origin == configuration.apiURL, profile?.id == playerID, !deletionPending, !Task.isCancelled else { return }
     extraActivities = items
+    if let boxesBest { boxesBestLevel = boxesBest }
     gameActivityIssue = failed.isEmpty ? nil : "Some game history couldn’t be refreshed. Pull down to retry."
   }
 }
@@ -129,6 +132,10 @@ struct BattleHistoryView: View {
     async let gameActivity: Void = app.refreshGameActivity()
     _ = await (boxMatches, gameActivity)
   }
+  private func bestDetail(_ game: BattleGame) -> String {
+    guard game == .boxes, let level = app.boxesBestLevel, level > 0 else { return "Personal best & game history" }
+    return "Solo & Friends best · Level \(level)"
+  }
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
@@ -138,8 +145,8 @@ struct BattleHistoryView: View {
         }
         ForEach(app.battleActivities) { BattleActivityRow(activity: $0) }
         Text("Personal bests").font(.system(.title3, design: .rounded, weight: .bold)).padding(.top)
-        ForEach([BattleGame.visual, .number, .reaction, .odd, .quickMath, .objectMemory]) { game in
-          GameSelectionRow(game: game, detail: "Personal best & game history") {
+        ForEach([BattleGame.boxes, .visual, .number, .reaction, .odd, .quickMath, .objectMemory]) { game in
+          GameSelectionRow(game: game, detail: bestDetail(game)) {
             switch game {
             case .visual: app.path.append(.visualMemory)
             case .number: app.path.append(.numberMemory)
@@ -147,7 +154,8 @@ struct BattleHistoryView: View {
             case .odd: app.path.append(.oddOneOut)
             case .quickMath: app.path.append(.quickMath)
             case .objectMemory: app.path.append(.objectMemory)
-            case .boxes, .mixed: break
+            case .boxes: app.path.append(.gameModes(.boxes))
+            case .mixed: break
             }
           }
         }

@@ -18,7 +18,7 @@ struct QuickMathMenuView: View {
           .buttonStyle(BattleButtonStyle(secondary: true)).disabled(app.busy)
         if let history {
           if let best = history.bestScore {
-            Label("Personal best · \(best) correct", systemImage: "star.fill").font(.headline)
+            Label("Solo best · \(best) correct", systemImage: "star.fill").font(.headline)
           }
           ForEach(history.games) { game in
             Button { app.path.append(.liveRoom(game.code, solo: game.mode == "solo")) } label: {
@@ -263,8 +263,8 @@ struct QuickMathRoomContent: View {
         if room.mode == "solo", let best = history?.bestScore {
           let eligible = room.players.contains { $0.id == model.playerID && !$0.forfeited }
           let improvement = history?.previousBest.map { eligible && me.correct == best ? max(0, best - $0) : 0 }
-          Label(improvement.map { $0 > 0 ? "New best · \(best) correct (+\($0))" : "Personal best · \(best) correct" }
-            ?? "Personal best · \(best) correct", systemImage: "star.fill")
+          Label(improvement.map { $0 > 0 ? "New best · \(best) correct (+\($0))" : "Solo best · \(best) correct" }
+            ?? "Solo best · \(best) correct", systemImage: "star.fill")
             .font(.headline)
         }
       }

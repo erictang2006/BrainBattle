@@ -52,7 +52,7 @@ struct OddOneOutMenuView: View {
         }
         if let history {
           if let best = history.bestScoresByRounds?[validRounds] {
-            Label("Personal best · \(best.formatted()) points in \(validRounds) rounds",
+            Label("Solo best · \(best.formatted()) points in \(validRounds) rounds",
               systemImage: "trophy").font(.subheadline)
           }
           ForEach(soloOnly ? [] : history.games) { game in
@@ -267,7 +267,7 @@ struct OddOneOutRoomContent: View {
       if player.left { Text("Run ended early.").foregroundStyle(theme.muted) }
       if room.mode == "solo", let history,
         let best = (game.roundCount == nil ? history.bestScore : history.bestScoresByRounds?[game.roundCount ?? 0]) {
-        Label("Personal best · \(best.formatted()) points", systemImage: "trophy")
+        Label("Solo best · \(best.formatted()) points", systemImage: "trophy")
           .font(.headline).accessibilityIdentifier("oddPersonalBest")
       }
       ShareLink(

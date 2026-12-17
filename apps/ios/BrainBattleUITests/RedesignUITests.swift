@@ -2,6 +2,35 @@ import XCTest
 
 /// Requires scripts/redesign-fixture.ts. All writes use the in-memory API on 4020.
 @MainActor final class RedesignUITests: XCTestCase {
+  func testCompletedSoloRecordAppearsInBothProfileThemes() throws {
+    #if !DEBUG
+      throw XCTSkip("Requires the in-memory API on 4024.")
+    #else
+      let app = launch()
+      app.buttons["practiceSolo"].tap()
+      app.buttons["game.counting-boxes"].tap()
+      let submit = app.buttons["liveSubmit"]
+      XCTAssertTrue(submit.waitForExistence(timeout: 15))
+      // Submit zero on the first level for a deterministic completed run.
+      submit.tap()
+      XCTAssertTrue(app.buttons["liveRematch"].waitForExistence(timeout: 12))
+      for theme in ["social-rivalry", "game-night"] {
+        app.terminate()
+        app.launchArguments = ["-debug.apiOrigin", "http://127.0.0.1:4024",
+          "-debug.webOrigin", "http://127.0.0.1:4024", "-appearance.theme", theme]
+        app.launch()
+        home(app)
+        app.buttons["tab.profile"].tap()
+        XCTAssertTrue(app.staticTexts["Solo personal bests"].waitForExistence(timeout: 8))
+        let record = app.descendants(matching: .any).matching(
+          NSPredicate(format: "label CONTAINS 'Counting Boxes' AND label CONTAINS 'Level'")).firstMatch
+        XCTAssertTrue(record.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["retryProfileStats"].exists)
+        capture(app, "Solo records \(theme)")
+      }
+    #endif
+  }
+
   func testOverhaulProgressiveGridParty() async throws {
     let app=try await startOverhaulParty(game:"counting-boxes")
     let code=app.staticTexts["liveRoomCode"].exists ? app.staticTexts["liveRoomCode"].label : lastOverhaulCode

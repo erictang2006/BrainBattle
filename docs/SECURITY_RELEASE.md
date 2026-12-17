@@ -7,12 +7,12 @@ Use an existing disposable staging environment for the checks below. The API app
 ## Supabase dashboard
 
 1. Open **Authentication → Sign In / Providers**. Confirm **Allow anonymous sign-ins** is enabled. Under **Authentication → Rate Limits**, check the anonymous signup limit and watch for `429` during a staging play session from a clean install. Provider limits can count signups from the shared API egress IP. Keep the existing limit unless measured legitimate traffic requires adjustment. CAPTCHA requires sending a challenge token from the clients, so enabling it now would interrupt guest signup. [Supabase Auth configuration](https://supabase.com/docs/guides/auth/general-configuration) · [Auth rate limits](https://supabase.com/docs/guides/auth/rate-limits)
-2. Open **Integrations → Data API** and turn off **Enable Data API** if this project is dedicated to Brain Battle and no other consumers use it. Confirm **Database → Replication/Publications** has no Brain Battle private tables in the `supabase_realtime` publication. Open **Database → Tables** and verify RLS on all thirteen app tables listed below. Client roles need no policies or grants for them. [Supabase Data API security](https://supabase.com/docs/guides/api/securing-your-api)
+2. Open **Integrations → Data API** and turn off **Enable Data API** if this project is dedicated to Brain Battle and no other consumers use it. Confirm **Database → Replication/Publications** has no Brain Battle private tables in the `supabase_realtime` publication. Open **Database → Tables** and verify RLS on all fourteen app tables listed below. Client roles need no policies or grants for them. [Supabase Data API security](https://supabase.com/docs/guides/api/securing-your-api)
 3. Open **Database → Settings → SSL Configuration**. Download the server CA if needed by the connection shown in **Connect**. Use the DNS hostname from the direct or session pooler connection string. Confirm certificate-verified connections on staging before enabling **Enforce SSL on incoming connections**. Enabling that setting disconnects plaintext sessions. If another application shares the project, verify it before changing the setting. [Supabase database connections](https://supabase.com/docs/guides/database/connecting-to-postgres) · [SSL enforcement](https://supabase.com/docs/guides/platform/ssl-enforcement)
-4. After staging startup, open **SQL Editor → New query**. The first query should show versions 6 through 15. The second should return zero rows. Also confirm any existing views or RPCs in exposed schemas do not read or write the private tables on behalf of browser roles.
+4. After staging startup, open **SQL Editor → New query**. The first query should show versions 6 through 16. The second should return zero rows. Also confirm any existing views or RPCs in exposed schemas do not read or write the private tables on behalf of browser roles.
 
 ```sql
-select version from public.brain_migrations where version between 6 and 15 order by version;
+select version from public.brain_migrations where version between 6 and 16 order by version;
 
 select r.rolname, c.relname
 from pg_roles r
@@ -22,7 +22,7 @@ where r.rolname in ('anon', 'authenticated')
   and n.nspname = 'public'
   and c.relname in ('profiles', 'matches', 'rounds', 'attempts', 'live_rooms', 'brain_migrations',
     'guest_deletions', 'player_blocks', 'player_reports', 'guest_restrictions', 'moderation_actions',
-    'guest_enrollments', 'allocation_retries')
+    'guest_enrollments', 'allocation_retries', 'solo_runs')
   and (not c.relrowsecurity
     or has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
     or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'));
@@ -57,7 +57,7 @@ Active provider verification is cached for at most five seconds and never beyond
 
 ## Runtime role and indirect access
 
-The default owner-run migrations remain compatible. For the optional distinct runtime role, apply journal entries 1–11 with the verified owner connection, then enable DATABASE_MIGRATIONS=external with the runtime login. Verify explicit RLS policies for the trusted runtime role, journal read access, ordinary DML, and denial of owner/DDL operations. Keep browser roles and PUBLIC outside that role and its policies. The operator uses a separate TLS-verified login and never needs access to signup session ciphertext. [Moderation role](MODERATION_RUNBOOK.md#operator-setup-and-commands)
+The default owner-run migrations remain compatible. For the optional distinct runtime role, apply journal entries 1–16 with the verified owner connection, then enable DATABASE_MIGRATIONS=external with the runtime login. Verify explicit RLS policies for the trusted runtime role, journal read access, ordinary DML, and denial of owner/DDL operations. Keep browser roles and PUBLIC outside that role and its policies. The operator uses a separate TLS-verified login and never needs access to signup session ciphertext. [Moderation role](MODERATION_RUNBOOK.md#operator-setup-and-commands)
 
 Review all roles reachable by anon and authenticated through membership. Confirm the catalog query above returns zero rows. Inspect exposed views, security-definer functions, RPC grants, publication membership and Data API exposure. A zero-row direct grants check does not certify those paths. With disposable staging credentials, exercise actual anonymous/user JWT denials and inspect provider-side Auth and request limits. Preserve certificate and hostname checks even when the connection string includes its own SSL mode.
 

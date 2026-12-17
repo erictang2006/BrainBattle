@@ -150,6 +150,84 @@ final class NetworkingTests: XCTestCase {
     do { _ = try await tested.oddCommand(code: "ABC234", command: odd) } catch is APIError {}
     do { _ = try await tested.reactionCommand(code: "ABC234", command: reaction) } catch is APIError {}
   }
+  func testSoloSummaryDecodesNullableBestsAndBuildsProfileRows() async throws {
+    let store = MemoryCredentials()
+    try store.write("existing")
+    StubProtocol.handler = { request in
+      XCTAssertEqual(request.url?.path, "/api/solo/summary")
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer existing")
+      return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+        Data(#"{"totalRuns":12,"games":[{"format":"counting-boxes","runs":3,"lastPlayedAt":1820000000000,"bestScore":null,"bestLevel":7,"bestCorrect":null,"bestAverageMs":null},{"format":"odd-one-out","runs":2,"lastPlayedAt":1820000000001,"bestScore":null,"bestLevel":4,"bestCorrect":9,"bestAverageMs":null},{"format":"quick-math","runs":4,"lastPlayedAt":1820000000002,"bestScore":14,"bestLevel":null,"bestCorrect":14,"bestAverageMs":null},{"format":"reaction-time","runs":2,"lastPlayedAt":1820000000003,"bestScore":null,"bestLevel":null,"bestCorrect":null,"bestAverageMs":231.6},{"format":"visual-memory","runs":1,"lastPlayedAt":1820000000004,"bestScore":null,"bestLevel":null,"bestCorrect":null,"bestAverageMs":null}],"recent":[{"code":"ABC234","format":"quick-math","completedAt":1820000000000,"score":14,"level":null,"correct":14,"averageMs":null}]}"#.utf8))
+    }
+    let summary = try await client(store: store).soloSummary()
+    XCTAssertEqual(summary.totalRuns, 12)
+    XCTAssertEqual(summary.games.count, 5)
+    let boxes = try XCTUnwrap(summary.games.first)
+    XCTAssertEqual(boxes.format, "counting-boxes")
+    XCTAssertEqual(boxes.runs, 3)
+    XCTAssertEqual(boxes.lastPlayedAt, 1_820_000_000_000)
+    XCTAssertNil(boxes.bestScore)
+    XCTAssertEqual(boxes.bestLevel, 7)
+    XCTAssertNil(boxes.bestCorrect)
+    XCTAssertNil(boxes.bestAverageMs)
+    XCTAssertEqual(summary.games[3].bestAverageMs, 231.6)
+    let run = try XCTUnwrap(summary.recent.first)
+    XCTAssertEqual(run.code, "ABC234")
+    XCTAssertEqual(run.format, "quick-math")
+    XCTAssertEqual(run.completedAt, 1_820_000_000_000)
+    XCTAssertEqual(run.score, 14)
+    XCTAssertNil(run.level)
+    XCTAssertEqual(run.correct, 14)
+    XCTAssertNil(run.averageMs)
+    // Odd One Out falls back to its level when no score exists; a game with no relevant best is skipped.
+    XCTAssertEqual(summary.profileBests, [
+      "Counting Boxes": "Level 7",
+      "Odd One Out": "Level 4",
+      "Quick Math": "14 correct",
+      "Reaction Time": "232 ms",
+    ])
+  }
+  func testOddBestsKeepEachLengthAndLegacySeparate() throws {
+    let games = [5, 10, 15, 20].map { rounds in
+      #"{"format":"odd-one-out","roundCount":\#(rounds),"runs":1,"lastPlayedAt":1000,"bestScore":\#(rounds * 100)}"#
+    }.joined(separator: ",")
+    let data = Data(#"{"totalRuns":5,"games":[\#(games),{"format":"odd-one-out","runs":1,"lastPlayedAt":500,"bestScore":19}],"recent":[]}"#.utf8)
+    let summary = try JSONDecoder().decode(SoloSummary.self, from: data)
+    XCTAssertEqual(summary.profileBests.count, 5)
+    XCTAssertEqual(summary.profileBests["Odd One Out"], "19 pts")
+    for length in [5, 10, 15, 20] {
+      XCTAssertEqual(summary.profileBests["Odd One Out · \(length) rounds"], "\(length * 100) pts")
+    }
+  }
+
+  @MainActor
+  func testServerSoloResumeValidatesSnapshotAndKeepsFriendsCode() async throws {
+    let origin = URL(string: "https://\(UUID().uuidString).example.invalid")!
+    let store = MemoryCredentials()
+    try store.write("existing")
+    let app = AppModel(configuration: AppConfiguration(apiURL: origin, webURL: origin), api: client(store: store))
+    app.profile = PlayerProfile(id: "guest", name: "Player")
+    let friends = app.savedFriendsRoomKey
+    UserDefaults.standard.set("DEF456", forKey: friends)
+    defer { UserDefaults.standard.removeObject(forKey: friends) }
+    for member in ["guest", "other"] {
+      StubProtocol.handler = { request in
+        let body: String
+        if request.url?.path == "/api/solo/active" {
+          body = #"{"room":{"code":"ABC234","format":"number-memory"}}"#
+        } else {
+          XCTAssertEqual(request.url?.path, "/api/live/rooms/ABC234")
+          XCTAssertEqual(request.value(forHTTPHeaderField: LiveExperience.header), "10")
+          body = #"{"id":"room","code":"ABC234","revision":2,"format":"number-memory","rulesVersion":3,"status":"running","hostId":"guest","mode":"solo","capacity":1,"roundCount":1,"expiresAt":9000,"serverNow":1000,"players":[{"id":"\#(member)","name":"Player","ready":false,"connected":false,"forfeited":false}],"lineup":[],"standings":[]}"#
+        }
+        return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+      }
+      await app.refreshLastOpenRoom()
+      XCTAssertEqual(app.resumableSoloRoom?.code, member == "guest" ? "ABC234" : nil)
+      XCTAssertEqual(UserDefaults.standard.string(forKey: friends), "DEF456")
+    }
+  }
+
   func testKeychainRoundTrip() throws {
     let account = "unit-test-\(UUID().uuidString)"
     defer {

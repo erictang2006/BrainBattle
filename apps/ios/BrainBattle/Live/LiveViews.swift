@@ -695,33 +695,40 @@ struct LiveRoomView: View {
     let next = room.isOddOneOut ? "round" : room.isReactionTime ? "attempt" : "level"
     let eligible = room.players.filter { gate.eligible.contains($0.id) }
     let ready = gate.ready.contains(model.playerID)
+    // Solo has no one to wait for, so it gets a plain advance button like countingReadiness.
+    // One typed value keeps the Button below cheap for the type checker.
+    let advanceTitle: LocalizedStringKey
+    if ready { advanceTitle = "Ready ✓" }
+    else if room.mode == "solo" { advanceTitle = room.isOddOneOut ? "Next Round" : room.isReactionTime ? "Next Attempt" : "Next Level" }
+    else { advanceTitle = room.isOddOneOut ? "Ready for Next Round" : room.isReactionTime ? "Ready for Next Attempt" : "Ready for Next Level" }
     return VStack(alignment: .leading, spacing: 8) {
       if let end = gate.countdownAt, let clock = model.clock {
         SharedReviewCountdown(nextAt: end, clock: clock, destination: "Next " + next)
       } else {
-        Text("\(gate.ready.count) of \(eligible.count) ready").font(.headline)
-          .accessibilityIdentifier("progressionReadyCount")
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-          let now = model.clock?.milliseconds() ?? room.serverNow
-          let gameEnd = room.memory?.endsAt ?? room.numberMemory?.endsAt ?? room.reaction?.endsAt ?? .infinity
-          let seconds = max(0, Int(ceil((min(gate.deadline, gameEnd) - now) / 1000)))
-          Text(gameEnd <= gate.deadline
-            ? "Match time ends in \(seconds)s."
-            : "Countdown starts in \(seconds)s if anyone is still waiting.")
-            .font(.caption).foregroundStyle(theme.muted).monospacedDigit()
-        }
-        ScrollView(.horizontal) {
-          HStack(spacing: 10) {
-            ForEach(eligible) { player in
-              let isReady = gate.ready.contains(player.id)
-              Label(player.name, systemImage: isReady ? "checkmark.circle.fill" : "circle")
-                .font(.caption).accessibilityLabel(player.name + (isReady ? ", ready" : player.connected ? ", waiting" : ", offline"))
-            }
+        if room.mode != "solo" {
+          Text("\(gate.ready.count) of \(eligible.count) ready").font(.headline)
+            .accessibilityIdentifier("progressionReadyCount")
+          TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let now = model.clock?.milliseconds() ?? room.serverNow
+            let gameEnd = room.memory?.endsAt ?? room.numberMemory?.endsAt ?? room.reaction?.endsAt ?? .infinity
+            let seconds = max(0, Int(ceil((min(gate.deadline, gameEnd) - now) / 1000)))
+            Text(gameEnd <= gate.deadline
+              ? "Match time ends in \(seconds)s."
+              : "Countdown starts in \(seconds)s if anyone is still waiting.")
+              .font(.caption).foregroundStyle(theme.muted).monospacedDigit()
           }
-        }.scrollIndicators(.hidden)
+          ScrollView(.horizontal) {
+            HStack(spacing: 10) {
+              ForEach(eligible) { player in
+                let isReady = gate.ready.contains(player.id)
+                Label(player.name, systemImage: isReady ? "checkmark.circle.fill" : "circle")
+                  .font(.caption).accessibilityLabel(player.name + (isReady ? ", ready" : player.connected ? ", waiting" : ", offline"))
+              }
+            }
+          }.scrollIndicators(.hidden)
+        }
         if gate.eligible.contains(model.playerID) {
-          Button(ready ? "Ready ✓" : room.isOddOneOut ? "Ready for Next Round"
-            : room.isReactionTime ? "Ready for Next Attempt" : "Ready for Next Level") {
+          Button(advanceTitle) {
             Task { _ = await model.command(action: "progression-ready", turn: gate.turn) }
           }.buttonStyle(BattleButtonStyle())
             .disabled(ready || model.busy || !model.connected)
@@ -959,7 +966,7 @@ struct LiveRoomView: View {
         Text(
           "Highest completed level · \(room.standings.first{$0.playerId == model.playerID}?.totalScore ?? 0)"
         ).font(.headline)
-        if let boxesBest { Text("Personal best · Level \(boxesBest)").font(.subheadline) }
+        if let boxesBest { Text("Solo & Friends best · Level \(boxesBest)").font(.subheadline) }
       }
       if room.survival != nil,let reveal=room.round?.reveal {
         DisclosureGroup("Review the count") {

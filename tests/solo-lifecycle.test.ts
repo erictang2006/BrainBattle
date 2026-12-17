@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { liveRooms, openDatabase } from '@brain/db';
+import { readFile } from 'node:fs/promises';
+import { liveRooms, openDatabase, soloRuns } from '@brain/db';
 import { objectIdentity, oddPuzzle, quickMathQuestion } from '@brain/games';
 import type { LiveAck, LiveCommand, LiveSnapshot } from '@brain/shared/live';
-import { eq } from 'drizzle-orm';
+import type { SoloSummary } from '@brain/shared';
+import { LiveService } from '../apps/api/src/live-service.js';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { io, type Socket } from 'socket.io-client';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createApp } from '../apps/api/src/app.js';
@@ -240,6 +243,8 @@ it.each(Object.keys(formats) as Format[])('runs the complete %s Solo lifecycle t
     expect(state.standings[0].ghostPoints).toBeUndefined();
   };
   expectSolo(initial);
+  expect((await request(actor, 'solo/active')).json()).toEqual({ room: { code: initial.code, format } });
+  expect((await request(actor, 'solo/summary')).json()).toEqual({ totalRuns: 0, games: [], recent: [] });
   let socket = await connect(actor);
   const watch = (code: string) => ask(socket, 'room:watch', { code });
   const at = async (ms = now, code = initial.code) => {
@@ -271,6 +276,14 @@ it.each(Object.keys(formats) as Format[])('runs the complete %s Solo lifecycle t
     expect(history).toMatchObject({ ...expectedBest, games: [
       expect.objectContaining({ code: final.code, completed: true, mode: 'solo' }),
     ] });
+    // The finished run is recorded once in solo_runs and summarized with the same best.
+    const { bestScoresByRounds, ...bests } = expectedBest as Record<string, unknown> & { bestScoresByRounds?: Record<number, number> };
+    const summary = (await request(actor, 'solo/summary')).json<SoloSummary>();
+    expect(summary).toMatchObject({ totalRuns: 1, games: [{ format, runs: 1, lastPlayedAt: now,
+      ...bests, ...(bestScoresByRounds && { bestScore: bestScoresByRounds[5] }) }],
+    recent: [{ code: final.code, format, completedAt: now, roundCount: format === 'odd-one-out' ? 5 : null }] });
+    expect(await database.db.select().from(soloRuns).where(eq(soloRuns.guestId, actor.id))).toHaveLength(1);
+    expect((await request(actor, 'solo/active')).json()).toEqual({ room: null });
 
     const command = { action: 'rematch', matchNumber: final.matchNumber } as const;
     const replay = await send(command);
@@ -292,6 +305,9 @@ it.each(Object.keys(formats) as Format[])('runs the complete %s Solo lifecycle t
     const leave = await request(actor, roomPath(code) + '/command', { action: 'leave', matchNumber: fresh.matchNumber });
     expect(leave.statusCode).toBe(200);
     expect((await at(now, final.code)).status).toBe('completed');
+    // A run the player left is not a finished run: it adds nothing to the record.
+    expect((await request(actor, 'solo/summary')).json<SoloSummary>().totalRuns).toBe(1);
+    expect((await request(actor, 'solo/active')).json()).toEqual({ room: null });
   } finally { socket.disconnect(); }
 });
 
@@ -302,6 +318,8 @@ it('keeps Solo private and independent of the open Friends lobby limit', async (
   expect((await request(owner, 'live/rooms', { experienceVersion: 10 })).statusCode).toBe(429);
   const created = await request(owner, 'object-memory/solo', formats['object-memory']);
   expect(created.statusCode).toBe(200);
+  expect((await request(outsider, 'solo/active')).json()).toEqual({ room: null });
+  expect((await request(outsider, 'solo/summary')).json()).toEqual({ totalRuns: 0, games: [], recent: [] });
   const path = roomPath(created.json<LiveSnapshot>().code);
   expect((await request(outsider, path)).statusCode).toBe(403);
   expect((await request(outsider, path + '/join', { experienceVersion: 10 })).statusCode).toBe(404);
@@ -326,4 +344,104 @@ it('accepts the HTTP answer routes the app uses for Odd One Out and Reaction Tim
   const armed = await command(reaction.code, { action: 'reaction-start', matchNumber: reaction.matchNumber, attempt: 1 });
   expect(armed.statusCode).toBe(200);
   expect(armed.json<LiveSnapshot>().reaction!.players[0].active).toBeDefined();
+});
+
+it('backfills the same Solo records from rooms completed before migration 0016', async () => {
+  // Runs after the lifecycle cases above, which completed one recorded run per Solo game.
+  const strip = ({ completedAt: _, ...run }: typeof soloRuns.$inferSelect) => run;
+  const recorded = await database.db.select().from(soloRuns).orderBy(soloRuns.roomId);
+  expect(new Set(recorded.map(run => run.format)).size).toBe(7);
+  await database.db.delete(soloRuns);
+  const client = (database.db as unknown as { $client: { exec(query: string): Promise<unknown> } }).$client;
+  await client.exec(await readFile(new URL('../packages/db/migrations/0016_solo_runs.sql', import.meta.url), 'utf8'));
+  const backfilled = await database.db.select().from(soloRuns).orderBy(soloRuns.roomId);
+  expect(backfilled.map(strip)).toEqual(recorded.map(strip));
+  // Replaying the migration is a no-op.
+  await client.exec(await readFile(new URL('../packages/db/migrations/0016_solo_runs.sql', import.meta.url), 'utf8'));
+  expect(await database.db.select().from(soloRuns)).toHaveLength(recorded.length);
+});
+
+it('backfills malformed legacy Solo rooms without aborting the migration', async () => {
+  const { id: guestId } = await guest();
+  const room = (code: string, state: object) => ({ id: randomUUID(), code, updatedAt: now, nextWakeAt: null,
+    state: { mode: 'solo', status: 'completed', code, ...state } });
+  const fractional = room('LEGQM1', { hostId: guestId, quickMath: { players: [{ playerId: guestId, correct: 3.6, incorrect: 'x' }] } });
+  const badHost = room('LEGQM2', { hostId: 'not-a-uuid', quickMath: { players: [{ playerId: 'not-a-uuid', correct: 1 }] } });
+  const scalar = room('LEGQM3', { hostId: guestId, odd: { players: 7 } });
+  const timedOut = room('LEGRT1', { hostId: guestId, reaction: { players: [{ playerId: guestId, finishReason: 'deadline',
+    attempts: [{ milliseconds: 300 }] }] } });
+  const overflow = room('LEGQM4', { hostId: guestId, quickMath: { players: [{ playerId: guestId, correct: 2147483648 }] } });
+  const badTime = room('LEGRT2', { hostId: guestId, reaction: { players: [{ playerId: guestId, finishReason: 'complete',
+    attempts: Array(5).fill({ milliseconds: 1e100 }) }] } });
+  const badRounds = room('LEGOD1', { hostId: guestId, odd: { roundCount: 5.4, players: [{ playerId: guestId, score: 4 }] } });
+  const wrongRoster = room('LEGQM5', { hostId: guestId, players: [{ id: randomUUID() }],
+    quickMath: { players: [{ playerId: guestId, correct: 99 }] } });
+  const rooms = [fractional, badHost, scalar, timedOut, overflow, badTime, badRounds, wrongRoster];
+  await database.db.insert(liveRooms).values(rooms);
+  const client = (database.db as unknown as { $client: { exec(query: string): Promise<unknown> } }).$client;
+  await client.exec(await readFile(new URL('../packages/db/migrations/0016_solo_runs.sql', import.meta.url), 'utf8'));
+  const legacy = await database.db.select().from(soloRuns).where(inArray(soloRuns.code, rooms.map(r => r.code)));
+  expect(legacy).toEqual([expect.objectContaining({ code: 'LEGQM1', score: 4, correct: 4, incorrect: null })]);
+  await database.db.delete(liveRooms).where(inArray(liveRooms.code, rooms.map(r => r.code)));
+});
+
+it('retains the exact completion time and retries a failed insert after a service restart', async () => {
+  const actor = await guest();
+  const run = (await request(actor, 'quick-math/solo', {})).json<LiveSnapshot>();
+  const records = () => database.db.select().from(soloRuns).where(eq(soloRuns.guestId, actor.id));
+  const finishedAt = run.quickMath!.endsAt;
+  now = finishedAt;
+  await database.db.execute(sql`ALTER TABLE solo_runs ADD CONSTRAINT simulate_failure CHECK (false) NOT VALID`);
+  try {
+    const response = (await request(actor, roomPath(run.code))).json<LiveSnapshot>();
+    expect(response.status).toBe('completed');
+    expect(response).not.toHaveProperty('pendingSolo');
+    expect(await records()).toHaveLength(0);
+  } finally {
+    await database.db.execute(sql`ALTER TABLE solo_runs DROP CONSTRAINT simulate_failure`);
+  }
+  const [saved] = await database.db.select().from(liveRooms).where(eq(liveRooms.code, run.code));
+  expect(saved.nextWakeAt).toBe(finishedAt + 1000);
+  const restarted = new LiveService(database.db, () => now);
+  await restarted.tickRoom(run.code);
+  expect(await records()).toHaveLength(0);
+  now = saved.nextWakeAt!;
+  await restarted.tick();
+  await restarted.tickRoom(run.code);
+  expect(await records()).toEqual([expect.objectContaining({ completedAt: finishedAt, code: run.code })]);
+  const [settled] = await database.db.select().from(liveRooms).where(eq(liveRooms.code, run.code));
+  expect(settled.nextWakeAt).toBeNull();
+  expect(settled.state).not.toHaveProperty('pendingSolo');
+});
+
+it('keeps Odd One Out legacy and each fixed length separate for the owner only', async () => {
+  const actor = await guest();
+  for (const [index, roundCount] of [null, 5, 10, 15, 20, 5].entries()) {
+    const id = randomUUID();
+    const code = 'ODD00' + index;
+    await database.db.insert(liveRooms).values({ id, code, updatedAt: now, nextWakeAt: null, state: {} });
+    await database.db.insert(soloRuns).values({ roomId: id, guestId: actor.id, code, format: 'odd-one-out',
+      roundCount, score: 100 + index, completedAt: now++ });
+  }
+  const summary = (await request(actor, 'solo/summary')).json<SoloSummary>();
+  expect(summary.totalRuns).toBe(6);
+  expect(summary.games.map(g => [g.roundCount, g.bestScore, g.runs])).toEqual([
+    [5, 105, 2], [20, 104, 1], [15, 103, 1], [10, 102, 1], [null, 100, 1],
+  ]);
+  expect((await request(await guest(), 'solo/summary')).json().totalRuns).toBe(0);
+});
+
+it('offers only the newest recent running Solo room, independent of Friends', async () => {
+  const owner = await guest();
+  const created = await request(owner, 'reaction-time/solo', {});
+  now++;
+  const next = await request(owner, 'number-memory/solo', formats['number-memory']);
+  now++;
+  await request(owner, 'live/rooms', { experienceVersion: 10 });
+  const active = async () => (await request(owner, 'solo/active')).json().room;
+  expect(await active()).toEqual({ code: next.json().code, format: 'number-memory' });
+  await request(owner, roomPath(next.json().code) + '/command', { action: 'leave', matchNumber: 1 });
+  expect(await active()).toEqual({ code: created.json().code, format: 'reaction-time' });
+  now += 86_400_000;
+  expect(await active()).toBeNull();
 });
