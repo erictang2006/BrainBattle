@@ -20,7 +20,7 @@ struct ReactionTimeMenuView: View {
         if busy { ProgressView("Preparing your game…") }
         if let history {
           if let best = history.bestAverageMs {
-            Label("Personal best · \(ReactionTimeText.average(best)) ms", systemImage: "trophy.fill")
+            Label("Solo & Friends best · \(ReactionTimeText.average(best)) ms", systemImage: "trophy.fill")
               .font(.title3.bold()).accessibilityIdentifier("reactionPersonalBest")
           }
           if !history.games.isEmpty { Text("Recent Reaction Time games").font(.headline) }
@@ -259,8 +259,8 @@ struct ReactionTimeRoomContent: View {
       if let best {
         Label(
           player.finishReason == "complete" && (player.averageMs ?? .infinity) <= best
-            ? "Personal best · \(ReactionTimeText.average(best)) ms!"
-            : "Personal best · \(ReactionTimeText.average(best)) ms",
+            ? "Solo & Friends best · \(ReactionTimeText.average(best)) ms!"
+            : "Solo & Friends best · \(ReactionTimeText.average(best)) ms",
           systemImage: "star.fill"
         ).font(.headline)
       }

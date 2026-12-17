@@ -26,7 +26,7 @@ struct ObjectMemoryMenuView: View {
         Button("Play with Friends") { GameLauncher.select(.objectMemory, mode: .live, app: app) }
           .buttonStyle(BattleButtonStyle(secondary: true)).disabled(app.busy)
         if let history {
-          Label("Personal best · Level \(history.bestLevel)", systemImage: "star.fill").font(.headline)
+          Label("Solo best · Level \(history.bestLevel)", systemImage: "star.fill").font(.headline)
           Text("Most correct · \(history.bestCorrect)").font(.subheadline)
           ForEach(history.games) { game in
             Button { app.path.append(.liveRoom(game.code, solo: game.mode == "solo")) } label: {
@@ -315,7 +315,7 @@ struct ObjectMemoryRoomContent: View {
       }
       if room.mode != "solo" { ObjectMemoryRankings(room: room, game: game) }
       if let history {
-        Label("Personal best · Level \(history.bestLevel)", systemImage: "star.fill").font(.headline)
+        Label("Solo best · Level \(history.bestLevel)", systemImage: "star.fill").font(.headline)
         Text("Most correct · \(history.bestCorrect)").font(.subheadline)
       }
       if let me {

@@ -18,7 +18,7 @@ struct VisualMemoryMenuView: View {
           .buttonStyle(BattleButtonStyle(secondary: true)).accessibilityIdentifier("memoryLive")
         if busy { ProgressView("Preparing your grid…") }
         if let history {
-          Label("Personal best · Level \(history.bestLevel)", systemImage: "trophy")
+          Label("Solo & Friends best · Level \(history.bestLevel)", systemImage: "trophy")
             .font(.system(.title3, design: .rounded, weight: .bold))
             .accessibilityIdentifier("memoryPersonalBest")
           if !history.games.isEmpty {
@@ -465,7 +465,7 @@ struct VisualMemoryRoomContent: View {
           .font(.subheadline).foregroundStyle(theme.muted).accessibilityIdentifier("memoryFinalScore")
       }
       if let bestLevel {
-        Label("Personal best · Level \(bestLevel)", systemImage: "star").font(.subheadline)
+        Label("Solo & Friends best · Level \(bestLevel)", systemImage: "star").font(.subheadline)
       }
       if room.status != "completed" && room.mode != "solo" && !room.isHeadToHead { rankings }
       ShareLink(

@@ -102,11 +102,27 @@ export class GameService {
     });
   }
   async profileSummary(id: string) {
-    const [result] = await this.db.select({ played: sql<number>`
-      (SELECT count(DISTINCT match_id) FROM attempts WHERE player_id = ${id} AND started_at IS NOT NULL) +
-      (SELECT count(*) FROM live_rooms WHERE state->>'status' IN ('running','completed') AND state->'players' @> ${JSON.stringify([{ id }])}::jsonb)
-    ` }).from(profiles).where(eq(profiles.id, id));
-    return { gamesPlayed: Number(result?.played ?? 0) };
+    // Preserve the all-mode gamesPlayed contract. Ghost play is a subset of
+    // finished Friends matches, counted only after a settled ghost turn.
+    const [result] = await readRows<{ played: number; friends: number; ghosts: number }>(this.db, sql`
+      WITH mine AS (
+        SELECT state, state->>'status' = 'completed' AND state->>'mode' IN ('duel','party') AS friends
+        FROM live_rooms
+        WHERE state->>'status' IN ('running','completed')
+          AND state->'players' @> ${JSON.stringify([{ id }])}::jsonb
+      )
+      SELECT count(*) + (SELECT count(DISTINCT match_id) FROM attempts
+          WHERE player_id = ${id} AND started_at IS NOT NULL) AS played,
+        count(*) FILTER (WHERE friends) AS friends,
+        count(*) FILTER (WHERE friends
+          AND NOT (state->'players' @> ${JSON.stringify([{ id, forfeited: true }])}::jsonb)
+          AND jsonb_path_exists(state,
+            '$.*.players[*] ? (@.playerId == $player && @.ghost.rounds > 0)',
+            jsonb_build_object('player', ${id}::text))) AS ghosts
+      FROM mine
+    `);
+    return { gamesPlayed: Number(result.played), friendsCompleted: Number(result.friends),
+      ghostGames: Number(result.ghosts) };
   }
   async list(playerId: string) {
     const rows = await readRows<{ id: string; mode: string; name: string | null; createdAt: number }>(this.db, sql`

@@ -183,17 +183,26 @@ import XCTest
     XCTAssertEqual(states[1]?.memory?.players.first{$0.playerId == b.id}?.displayUntil,first.displayUntil)
     try await Task.sleep(for:.seconds(max(0,(first.displayUntil-Date().timeIntervalSince1970*1000+100)/1000)))
     struct Tap:Encodable {let code:String;let command:MemoryCommand}
+    var beforeLastTap = 0.0
     for i in 0..<2 {
+      if i == 1 { beforeLastTap = Date().timeIntervalSince1970 * 1000 }
       _ = try await sockets[i].ask("room:command", Tap(code: room.code,
         command: MemoryCommand(matchNumber: 1, action: "memory-taps", level: 1, attempt: 1, tiles: pattern)))
       if i==0 {XCTAssertNil(states[0]?.memory?.reveal)}
     }
     try await wait{states[0]?.memory?.reveal != nil && states[1]?.memory?.reveal != nil}
     let reveal=try XCTUnwrap(states[0]?.memory?.reveal),reviewStart=try XCTUnwrap(reveal.startsAt)
-    XCTAssertEqual(reveal.nextAt-reviewStart,3000)
+    // Current Friends rooms use the four-second Visual Memory transition introduced in v10.
+    XCTAssertEqual(reveal.nextAt - reviewStart, 4000)
     XCTAssertEqual(states[0]?.memory?.players.first{$0.playerId == b.id}?.phase,"cleared")
     XCTAssertEqual(states[1]?.memory?.reveal?.startsAt,reviewStart)
-    XCTAssertEqual(states[0]?.memory?.players.first { $0.playerId == b.id }?.feedbackUntil, reviewStart + 1150)
+    // The local fixture timestamps the tap before it advances the shared review.
+    // Both clients must see the same deadline, 1150 ms after that tap.
+    let feedback = try XCTUnwrap(states[0]?.memory?.players.first { $0.playerId == b.id }?.feedbackUntil)
+    XCTAssertEqual(states[1]?.memory?.players.first { $0.playerId == b.id }?.feedbackUntil, feedback)
+    XCTAssertGreaterThanOrEqual(feedback, floor(beforeLastTap) + 1150)
+    XCTAssertLessThanOrEqual(feedback, reviewStart + 1150)
+    XCTAssertGreaterThan(feedback, reviewStart)
     try await wait{states.allSatisfy{$0?.memory?.players.first?.level == 2}}
     XCTAssertEqual(states[0]?.memory?.players.map(\.startsAt),states[1]?.memory?.players.map(\.startsAt))
     for i in 0..<2 {XCTAssertEqual(states[i]?.memory?.players.first{$0.playerId == ids[i]}?.lives,3)}

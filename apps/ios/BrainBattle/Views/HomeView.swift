@@ -2,8 +2,12 @@ import SwiftUI
 
 struct HomeView: View {
   @Environment(\.battleTheme) private var theme
-  @State private var gamesPlayed: Int?
-  @State private var profileBests: [String: String] = [:]
+  @State private var totals: ProfileSummary?
+  @State private var soloStats: SoloSummary?
+  @State private var statsScope: String?
+  @State private var statsLoading = false
+  @State private var statsIssue: String?
+  @State private var statsRequest = UUID()
   @Environment(AppModel.self) private var app
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -55,6 +59,7 @@ struct HomeView: View {
     async let history: Void = app.refreshHome()
     async let room: Void = app.refreshActiveRoom()
     async let lastOpen: Void = app.refreshLastOpenRoom()
+    if tab == .profile { await loadProfileStats() }
     _ = await (history, room, lastOpen)
   }
 
@@ -194,31 +199,134 @@ struct HomeView: View {
     }
   }
 
-  private var profile: some View {
-    VStack(spacing: 20) {
-      PlayerAvatar(name: app.profile?.name ?? "You", avatarId: app.profile?.avatarId, size: 80)
-        .accessibilityHidden(false).accessibilityElement(children: .ignore)
-        .accessibilityLabel("Avatar: \(AvatarArtwork.presetID(app.profile?.avatarId))").accessibilityIdentifier("profileAvatar")
-      Text(app.profile?.name ?? "You").font(.system(.title, design: .rounded, weight: .bold))
-      Text(gamesPlayed.map { "\($0) games played" } ?? "Guest player").font(.subheadline).foregroundStyle(theme.muted)
-      Button { showSettings = true } label: {
-        Label("Edit Profile", systemImage: "pencil")
-      }.buttonStyle(BattleButtonStyle()).accessibilityIdentifier("editProfile")
-      Button { app.path.append(.history) } label: {
-        Label("Match History", systemImage: "clock.arrow.circlepath")
-      }.buttonStyle(BattleButtonStyle(secondary: true)).accessibilityIdentifier("profileMatchHistory")
-      ForEach(profileBests.keys.sorted(), id: \.self) { game in
-        HStack { Text(game); Spacer(); Text(profileBests[game] ?? "").bold() }.font(.subheadline)
-      }
-      ForEach(app.battleActivities.prefix(3)) { activity in
-        Button { app.path.append(activity.route) } label: {
-          HStack { Text(activity.game.title); Spacer(); Text(activity.date, style: .date) }.font(.subheadline)
-        }.frame(minHeight: 44)
-      }
-      Text("Your sign-in is stored on this iPhone. Your guest profile and game history are saved online.")
-        .font(.footnote).foregroundStyle(theme.muted).multilineTextAlignment(.center)
-    }.padding(24).frame(maxWidth: .infinity)
-      .background(theme.surface, in: RoundedRectangle(cornerRadius: 24))
+  private var profileScope: String {
+    "\(app.configuration.apiURL.absoluteString)/\(app.profile?.id ?? "")"
   }
 
+  private var profile: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      VStack(spacing: 16) {
+        HStack(spacing: 14) {
+          PlayerAvatar(name: app.profile?.name ?? "You", avatarId: app.profile?.avatarId, size: 66)
+            .accessibilityHidden(false).accessibilityElement(children: .ignore)
+            .accessibilityLabel("Avatar: \(AvatarArtwork.presetID(app.profile?.avatarId))")
+            .accessibilityIdentifier("profileAvatar")
+          VStack(alignment: .leading, spacing: 4) {
+            Text(app.profile?.name ?? "You").font(theme.display(.title2))
+            if statsScope == profileScope, let totals {
+              Text("\(totals.gamesPlayed) games played").font(.subheadline).foregroundStyle(theme.muted)
+            }
+          }
+          Spacer(minLength: 0)
+        }
+        let actions = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        actions {
+          Button("Edit Profile") { showSettings = true }
+            .buttonStyle(BattleButtonStyle()).accessibilityIdentifier("editProfile")
+          Button("Match History") { app.path.append(.history) }
+            .buttonStyle(BattleButtonStyle(secondary: true)).accessibilityIdentifier("profileMatchHistory")
+        }
+      }.padding(16).battleCard(theme.surface, radius: theme.panelRadius)
+
+      if statsScope != profileScope || statsLoading {
+        ProgressView("Loading statistics…").frame(maxWidth: .infinity)
+      }
+      if statsScope == profileScope {
+        if let statsIssue {
+          VStack(alignment: .leading, spacing: 8) {
+            ErrorNotice(message: statsIssue)
+            Button("Retry") { Task { await loadProfileStats() } }
+              .buttonStyle(BattleButtonStyle(secondary: true)).disabled(statsLoading)
+              .accessibilityIdentifier("retryProfileStats")
+          }
+        }
+        if soloStats != nil || totals?.friendsCompleted != nil {
+          VStack(alignment: .leading, spacing: 12) {
+            if let soloStats {
+              modeRow("Solo", "Completed runs", soloStats.totalRuns, "person.fill")
+            }
+            if let count = totals?.friendsCompleted {
+              modeRow("Friends", "Completed matches", count, "person.2.fill")
+            }
+            if let count = totals?.ghostGames {
+              modeRow("Ghost Mode", "Friends matches with ghost turns", count, "moon.stars.fill")
+            }
+          }.padding(16).battleCard(theme.surface, radius: theme.panelRadius)
+        }
+        if let soloStats { soloRecords(soloStats) }
+      }
+
+      if !app.battleActivities.isEmpty {
+        Text("Recent games").font(theme.display(.title3))
+        ForEach(app.battleActivities.prefix(3)) { activity in
+          BattleActivityRow(activity: activity)
+        }
+      }
+      Text("Your sign-in is stored on this iPhone. Your guest profile and game history are saved online.")
+        .font(.footnote).foregroundStyle(theme.muted)
+    }.foregroundStyle(theme.ink)
+      .task(id: profileScope) { await loadProfileStats() }
+  }
+
+  private func modeRow(_ title: String, _ detail: String, _ count: Int, _ symbol: String) -> some View {
+    HStack(spacing: 12) {
+      Image(systemName: symbol).frame(width: 36, height: 36).foregroundStyle(theme.printInk)
+        .background(theme.accent, in: Circle()).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.headline)
+        Text(detail).font(.caption).foregroundStyle(theme.muted)
+      }
+      Spacer(minLength: 0)
+      Text(count.formatted()).font(theme.display(.title2)).monospacedDigit()
+    }.accessibilityElement(children: .combine)
+  }
+
+  private func soloRecords(_ summary: SoloSummary) -> some View {
+    let bests = summary.profileBests
+    return VStack(alignment: .leading, spacing: 10) {
+      Text("Solo personal bests").font(theme.display(.title3)).accessibilityAddTraits(.isHeader)
+      if bests.isEmpty {
+        Text("Finish a Solo game to see your first record here.")
+          .font(.subheadline).foregroundStyle(theme.muted)
+      }
+      ForEach(summary.games.sorted { ($0.format, $0.roundCount ?? 0) < ($1.format, $1.roundCount ?? 0) },
+              id: \.title) { entry in
+        if let game = BattleGame(rawValue: entry.format), let score = bests[entry.title] {
+          HStack(spacing: 12) {
+            GameArtwork(game: game, size: 42).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+              Text(entry.title).font(.subheadline.bold())
+              Text(entry.runs == 1 ? "1 run" : "\(entry.runs) runs").font(.caption).foregroundStyle(theme.muted)
+              if typeSize >= .xxLarge { Text(score).bold().monospacedDigit() }
+            }
+            Spacer(minLength: 0)
+            if typeSize < .xxLarge { Text(score).bold().monospacedDigit().layoutPriority(1) }
+          }.padding(12).battleCard(theme.surface, radius: theme.controlRadius)
+            .accessibilityElement(children: .combine)
+        }
+      }
+    }
+  }
+
+  private func loadProfileStats() async {
+    guard !app.deletionPending, app.profile != nil, let api = app.api as? APIClient else { return }
+    let scope = profileScope
+    let request = UUID()
+    statsRequest = request
+    if statsScope != scope { totals = nil; soloStats = nil; statsScope = scope }
+    statsLoading = true
+    statsIssue = nil
+    defer { if request == statsRequest { statsLoading = false } }
+    async let played = api.profileSummary()
+    async let solo = api.soloSummary()
+    let summary = try? await played
+    let records = try? await solo
+    guard !Task.isCancelled, request == statsRequest, scope == profileScope, !app.deletionPending else { return }
+    if let summary { totals = summary }
+    if let records { soloStats = records }
+    if summary == nil || records == nil {
+      statsIssue = summary == nil && records == nil ? "Couldn’t refresh your statistics." :
+        (records == nil ? "Couldn’t refresh your Solo records." : "Couldn’t refresh your game totals.")
+    }
+  }
 }

@@ -363,6 +363,9 @@ extension APIClient {
     try await allocate("visual-memory/solo", body: encode(["experienceVersion": LiveExperience.polish]))
   }
   func memoryHistory() async throws -> MemoryHistory { try await request("visual-memory/history") }
+  func activeSolo() async throws -> ActiveSolo { try await request("solo/active") }
+  func soloSummary() async throws -> SoloSummary { try await request("solo/summary") }
+  func profileSummary() async throws -> ProfileSummary { try await request("profile/summary") }
   func joinLiveRoom(code: String) async throws -> LiveSnapshot {
     guard let code = LiveRoomCode.parse(code) else {
       throw APIError(status: 400, message: "Enter a six-character room code.")

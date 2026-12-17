@@ -8,6 +8,7 @@ import {
   boolean,
   primaryKey,
   uniqueIndex,
+  doublePrecision,
 } from 'drizzle-orm/pg-core';
 export const profiles = pgTable('profiles', {
   id: uuid('id').primaryKey(),
@@ -73,6 +74,23 @@ export const liveRooms = pgTable('live_rooms', {
   state: jsonb('state').notNull(),
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   nextWakeAt: bigint('next_wake_at', { mode: 'number' }).default(0),
+});
+
+// One row per completed Solo run (migration 0016); bests and Solo history read it.
+export const soloRuns = pgTable('solo_runs', {
+  roomId: uuid('room_id').primaryKey().references(() => liveRooms.id, { onDelete: 'cascade' }),
+  guestId: uuid('guest_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  code: text('code').notNull(),
+  format: text('format').notNull(),
+  experienceVersion: integer('experience_version'),
+  roundCount: integer('round_count'),
+  score: integer('score'),
+  level: integer('level'),
+  correct: integer('correct'),
+  incorrect: integer('incorrect'),
+  averageMs: doublePrecision('average_ms'),
+  fastestMs: integer('fastest_ms'),
+  completedAt: bigint('completed_at', { mode: 'number' }).notNull(),
 });
 
 export const guestDeletions = pgTable('guest_deletions', {

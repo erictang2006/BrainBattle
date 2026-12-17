@@ -43,11 +43,13 @@ async function seedMatch(playerId: string, matchId = randomUUID()) {
 }
 
 it('applies on a fresh database, journals the latest version, drops unused indexes and keeps the recency indexes', async () => {
-  expect(requiredMigration).toBe(15);
-  expect((await rows(sql`SELECT max(version)::int AS v, count(*)::int AS n FROM brain_migrations`))[0]).toEqual({ v: 15, n: 15 });
+  expect(requiredMigration).toBe(16);
+  expect((await rows(sql`SELECT max(version)::int AS v, count(*)::int AS n FROM brain_migrations`))[0]).toEqual({ v: 16, n: 16 });
   const present = (await rows(sql`SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`)).map((r) => r.indexname);
   for (const name of dropped) expect(present).not.toContain(name);
-  for (const name of [...kept, 'live_rooms_code_key', 'attempt_submission_id']) expect(present).toContain(name);
+  for (const name of [...kept, 'live_rooms_code_key', 'attempt_submission_id', 'solo_runs_guest_recent']) expect(present).toContain(name);
+  // Solo records are private to the API like every other table.
+  expect(await rows(sql`SELECT relrowsecurity FROM pg_class WHERE relname = 'solo_runs'`)).toEqual([{ relrowsecurity: true }]);
   const journal = (await rows(sql`SELECT relrowsecurity FROM pg_class WHERE relname = 'brain_migrations'`))[0];
   expect(journal.relrowsecurity).toBe(true);
 });
@@ -88,7 +90,7 @@ it.each([false, true])('upgrades retained player data, including prerelease reti
   const upgraded = await openDatabase({ directory: path });
   try {
     const q = async (query: ReturnType<typeof sql>) => (await upgraded.db.execute(query)).rows as Record<string, unknown>[];
-    expect((await q(sql`SELECT version FROM brain_migrations ORDER BY version DESC LIMIT 1`))[0]).toEqual({ version: 15 });
+    expect((await q(sql`SELECT version FROM brain_migrations ORDER BY version DESC LIMIT 1`))[0]).toEqual({ version: 16 });
     expect(await q(sql`SELECT name FROM profiles WHERE id = ${p}`)).toEqual([{ name: 'Legacy Player' }]);
     expect(await q(sql`SELECT submitted_at::int AS s, score FROM attempts WHERE match_id = ${m}`)).toEqual([{ s: 5, score: null }]);
     expect((await q(sql`SELECT count(*)::int AS n FROM player_reports`))[0]).toEqual({ n: 1 });
