@@ -1,0 +1,60 @@
+name: iOS build and test
+
+on:
+  pull_request:
+    paths: ['apps/ios/**', '.github/workflows/ios.yml']
+  push:
+    branches: [main]
+    paths: ['apps/ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    # Standard runners are free for public repositories. macOS minutes are billed on private ones, so those opt in.
+    if: ${{ !github.event.repository.private || vars.ENABLE_IOS_CI == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    # An explicit bash adds pipefail, so a failed xcodebuild is not hidden by the log formatter.
+    defaults:
+      run:
+        shell: bash
+    env:
+      PROJECT: apps/ios/BrainBattle.xcodeproj
+      SIMULATOR: platform=iOS Simulator,name=iPhone 17,OS=latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Show Xcode version
+        run: xcodebuild -version
+      # Simulator signing stays on: without it the Keychain tests fail with -34018. No Apple account is needed.
+      - name: Build the app and both test targets
+        run: |
+          xcodebuild -project "$PROJECT" -scheme BrainBattle -destination "$SIMULATOR" \
+            -derivedDataPath apps/ios/build/DerivedData \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES build-for-testing | xcbeautify --renderer github-actions
+      # The *IntegrationTests classes and the UI tests need local fixture servers, so they are not run here.
+      - name: Run unit tests
+        run: |
+          skip=()
+          for file in apps/ios/BrainBattleTests/*IntegrationTests.swift; do
+            skip+=("-skip-testing:BrainBattleTests/$(basename "$file" .swift)")
+          done
+          xcodebuild -project "$PROJECT" -scheme BrainBattle -destination "$SIMULATOR" \
+            -derivedDataPath apps/ios/build/DerivedData \
+            -only-testing:BrainBattleTests "${skip[@]}" \
+            test-without-building | xcbeautify --renderer github-actions
+      # What TestFlight ships: catches code that only compiles with Debug settings.
+      - name: Compile the Release configuration for a device, unsigned
+        if: ${{ !cancelled() }}
+        run: |
+          xcodebuild -project "$PROJECT" -scheme BrainBattle -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath apps/ios/build/Device \
+            CODE_SIGNING_ALLOWED=NO build | xcbeautify --renderer github-actions
