@@ -33,7 +33,9 @@ If the insert fails, the transaction saves the original completion time and
 retry deadline in private room state. The existing bounded room scheduler
 uses the indexed next wake time and retries after one second, doubling the
 delay up to five minutes. Retries survive a service restart and stop on
-success or room deletion. A persistent failure logs `Solo run record deferred`.
+success, room deletion, or a day after the run finished. Each failure logs
+`Solo run record deferred: <code>`; giving up logs
+`Solo run record dropped after retries: <code>`.
 Investigate database access or schema errors if these continue. Statistics
 may lag during recovery. This mechanism requires a successful room commit.
 
