@@ -51,6 +51,16 @@ select version, applied_at from public.brain_migrations order by version;
 
 The actual unapplied list is the difference between that journal and the repository inventory. Startup applies missing migrations transactionally. PostgreSQL index builds and schema changes can wait on locks, so verify migration time on staging and use a quiet deployment window.
 
+### Rehearsal: 25ee562 to 7b041c3 (0012–0016 in one startup)
+
+The live API on December 17 was 25ee562, whose journal ends at 0011, so the next deploy applies 0012–0016 in one startup transaction. This was rehearsed on disposable PostgreSQL 16.16 with the `anon` and `authenticated` roles. 25ee562 created the schema through 0011 and played real Solo runs of all seven games through its own API, including one run per game that the player left. Seven malformed legacy rows were added, and the rooms were copied up to 196,035 `live_rooms` rows (284 MB). Then 7b041c3's `npm run db:migrate` ran while a gameplay-style client wrote to `live_rooms` every 50 ms.
+
+- **Result.** The upgrade took 4.2 s. The journal shows 1–16, all fourteen private relations have RLS with no `anon` or `authenticated` grants, and the `pg_temp.solo_value` helper is gone. Every one of the 63,021 eligible runs was backfilled, and no left run was recorded. Six of the seven malformed rows were skipped. The seventh listed two room-level players, which Solo capacity rules out, and was recorded. Legacy Odd One Out runs get a null `round_count`, matching the legacy, level-based records.
+- **Lock window.** A `live_rooms` write waited up to 3.5 s. Profile reads were not blocked. The wait grows with the table, so read the size first: `select count(*), pg_size_pretty(pg_total_relation_size('public.live_rooms')) from public.live_rooms;`
+- **0012 precondition.** 0012 expects exactly one unique constraint on `player_reports` and aborts the whole startup otherwise. Expect `1` from `select count(*) from pg_constraint where conrelid = 'public.player_reports'::regclass and contype = 'u';`
+- **Runs finished during the switch.** Render keeps the old instance serving until the new one is healthy, so Solo runs that finish on it after the migration commits are not recorded. Once the new deploy is live, run the contents of `0016_solo_runs.sql` once in the SQL Editor. It is idempotent. In the rehearsal a second run took 3.6 s and added only the one run completed after the first, with no duplicates.
+- **Not covered.** Hosted Supabase settings, TLS, PostgreSQL 15 or 17, and room shapes written by builds older than 25ee562.
+
 ## Operator checklist before deployment
 
 1. **GitHub.** On [the repository](https://github.com/erictang2006/BrainBattle), open **Code → Commits** and record `main`. On Render, pause Auto-Deploy before pushing the release candidate. In **GitHub → Actions → Security checks**, confirm the exact release commit passed with no skipped security job. On this public repository, private-repository opt-in is unnecessary. Under **Settings → Rules → Rulesets**, you can require the `local-security` status check on `main` once it has run and is selectable. [GitHub rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
