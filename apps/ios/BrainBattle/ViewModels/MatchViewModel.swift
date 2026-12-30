@@ -173,6 +173,8 @@ import Observation
         matchID: id, number: round.number,
         answer: pending.value, submissionID: pending.id)
       try accept(result)
+      if let attempt = result.rounds.first(where: { $0.number == round.number })?.attempt,
+         !attempt.correct, !attempt.timedOut { SoundEffects.shared.incorrect() }
       if currentRound?.state != .done {
         submissionFailure = "Your answer has not been finalized. Refresh or retry your submission."
         error = submissionFailure

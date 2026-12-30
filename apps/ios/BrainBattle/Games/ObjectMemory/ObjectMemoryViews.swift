@@ -21,9 +21,9 @@ struct ObjectMemoryMenuView: View {
         GameArtwork(game: .objectMemory, size: 88)
         Text("Object Memory").font(theme.display()).accessibilityAddTraits(.isHeader)
         ObjectMemoryInstructions()
-        Button("Practice Solo") { GameLauncher.select(.objectMemory, mode: .solo, app: app) }
+        Button("Practice Solo") { SoundEffects.shared.menu(); GameLauncher.select(.objectMemory, mode: .solo, app: app) }
           .buttonStyle(BattleButtonStyle()).disabled(app.busy)
-        Button("Play with Friends") { GameLauncher.select(.objectMemory, mode: .live, app: app) }
+        Button("Play with Friends") { SoundEffects.shared.menu(); GameLauncher.select(.objectMemory, mode: .live, app: app) }
           .buttonStyle(BattleButtonStyle(secondary: true)).disabled(app.busy)
         if let history {
           Label("Solo best · Level \(history.bestLevel)", systemImage: "star.fill").font(.headline)
@@ -124,8 +124,9 @@ struct ObjectMemoryRoomContent: View {
       if feedback.correct {
         SoundEffects.shared.play(.correct, scope: audioScope, event: key)
       } else {
-        SoundEffects.shared.play((me?.lives ?? 0) == 0 && feedback.ghostAnswer != true ? .heartLoss : .incorrect,
-          scope: audioScope, event: key)
+        if feedback.selected != nil {
+          SoundEffects.shared.play(.incorrect, scope: audioScope, event: key)
+        }
         if !reduceMotion {
           shake = 0
           withAnimation(.linear(duration: 0.26)) { shake = 1 }

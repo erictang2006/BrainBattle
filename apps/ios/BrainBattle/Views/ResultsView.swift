@@ -73,6 +73,7 @@ struct ResultsView: View {
         ShareLink(item: shareText) { Label("Share", systemImage: "square.and.arrow.up") }
           .buttonStyle(BattleButtonStyle(secondary: true)).accessibilityIdentifier("shareResults")
         Button {
+          SoundEffects.shared.menu()
           if match.mode == .solo { rematch() } else { app.path.append(.liveMenu) }
         } label: {
           Label(busy ? "Creating…" : match.mode == .solo ? "Play Again" : "Play with Friends", systemImage: "arrow.counterclockwise")

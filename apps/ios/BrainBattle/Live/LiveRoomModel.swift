@@ -179,9 +179,46 @@ import Observation
     }
     if update.player.phase == "cleared" { resetMemoryQueue() }
   }
+  private struct SubmittedTurn: Equatable {
+    let format: String
+    let match: Int?
+    let stage: Int?
+    let turn: Int
+  }
+  private var audibleSubmission: SubmittedTurn?
+  private var settledSubmission: SubmittedTurn?
+  private func expectFeedback(_ format: String, turn: Int) {
+    let action = SubmittedTurn(format: format, match: room?.matchNumber, stage: room?.mixed?.index, turn: turn)
+    if action != settledSubmission { audibleSubmission = action }
+  }
+  private func resolveFeedback(_ state: LiveSnapshot) {
+    guard let action = audibleSubmission else { return }
+    guard state.matchNumber == action.match, state.mixed?.index == action.stage,
+          state.activeFormat == action.format else { audibleSubmission = nil; return }
+    let incorrect: Bool
+    switch action.format {
+    case "counting-boxes":
+      guard state.round?.number == action.turn,
+            let result = state.round?.results?.first(where: { $0.playerId == playerID }) else { return }
+      incorrect = !result.correct && !result.timedOut && !result.forfeited
+    case "odd-one-out":
+      guard state.odd?.round == action.turn,
+            let result = state.odd?.reveal?.results.first(where: { $0.playerId == playerID }) else { return }
+      incorrect = !result.correct && !result.timedOut && result.tile != nil
+    case "number-memory":
+      guard let p = state.numberMemory?.players.first(where: { $0.playerId == playerID }),
+            p.level == action.turn, p.phase == "finished" || p.phase == "cleared" else { return }
+      incorrect = p.finishReason == "incorrect"
+    default: return
+    }
+    settledSubmission = action
+    audibleSubmission = nil
+    if incorrect { SoundEffects.shared.incorrect() }
+  }
   func reconcile(_ state: LiveSnapshot) {
     guard !removedFromCurrentRoom, state.code == code, state.revision >= (room?.revision ?? -1) else { return }
     if let previous = room, state.revision == previous.revision, state.serverNow < previous.serverNow { return }
+    resolveFeedback(state)
     if let receipt = memoryReceipt,
       state.revision >= receipt.revision || !acceptsMemoryReceipt(receipt, in: state) { memoryReceipt = nil }
     if let pending = objectMemoryPending {
@@ -642,6 +679,7 @@ import Observation
       room?.status == "running", game.canAnswer(playerID: playerID, at: clock.milliseconds()),
       let puzzle = game.puzzle, puzzle.tiles.indices.contains(tile)
     else { return }
+    expectFeedback("odd-one-out", turn: game.round)
     oddPending = OddCommand(matchNumber: room?.matchNumber, round: game.round, tile: tile, submissionId: UUID().uuidString)
     if let data = try? JSONEncoder().encode(oddPending) {
       UserDefaults.standard.set(data, forKey: oddKey)
@@ -706,6 +744,7 @@ import Observation
         token: active.token, submissionId: UUID().uuidString,
         outcome: outcome, reactionMs: milliseconds))
     Task { await flushReaction() }
+    if outcome == "early" { SoundEffects.shared.incorrect() }
   }
   func interruptReaction() {
     reactionArmedToken = nil
@@ -745,6 +784,7 @@ import Observation
       pendingNumberCommand
       ?? NumberMemoryCommand(
         matchNumber: room?.matchNumber, level: p.level, answer: numberDraft, submissionId: numberSubmissionID.uuidString)
+    if pendingNumberCommand == nil { expectFeedback("number-memory", turn: p.level) }
     pendingNumberCommand = command
     struct Envelope: Encodable {
       let code: String
@@ -939,7 +979,10 @@ import Observation
       format: format, mode: mode, turn: turn, targetId: targetId, level: level, ready: ready, roundCount: roundCount)
     if action == "submit" {
       command.round = room?.round?.number
-      if pendingAnswer == nil { pendingAnswer = count }
+      if pendingAnswer == nil {
+        if let turn = command.round { expectFeedback("counting-boxes", turn: turn) }
+        pendingAnswer = count
+      }
       command.answer = pendingAnswer
       command.submissionId = submissionID.uuidString
       saveDraft()

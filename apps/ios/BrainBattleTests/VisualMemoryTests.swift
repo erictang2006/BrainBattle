@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 import SwiftUI
 
@@ -228,12 +229,17 @@ final class VisualMemoryTests: XCTestCase {
   func testOriginalSoundBuffersAreFiniteQuietPCMAndDistinct() throws {
     var sounds=Set<Data>()
     for effect in SoundEffects.Effect.allCases {
-      let data=SoundEffects.wave(effect);XCTAssertEqual(String(data:data.prefix(4),encoding:.ascii),"RIFF")
+      if let sample = effect.sample {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: sample.name, withExtension: "mp3"))
+        XCTAssertGreaterThan(try AVAudioPlayer(contentsOf: url).duration, 0)
+        continue
+      }
+      let data=try XCTUnwrap(SoundEffects.wave(effect));XCTAssertEqual(String(data:data.prefix(4),encoding:.ascii),"RIFF")
       XCTAssertGreaterThan(data.count,44);XCTAssertLessThan(data.count,25000)
       let samples=Array(data.dropFirst(44));var maxAmplitude=0
       for i in stride(from:0,to:samples.count,by:2){let value=Int16(bitPattern:UInt16(samples[i])|UInt16(samples[i+1])<<8);maxAmplitude=max(maxAmplitude,abs(Int(value)))}
       XCTAssertGreaterThan(maxAmplitude,100);XCTAssertLessThan(maxAmplitude,5000);sounds.insert(data)
     }
-    XCTAssertEqual(sounds.count,5)
+    XCTAssertEqual(sounds.count,4)
   }
 }

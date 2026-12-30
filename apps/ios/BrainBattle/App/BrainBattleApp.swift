@@ -18,6 +18,7 @@ import SwiftUI
   var body: some Scene {
     WindowGroup {
       RootView()
+        .onAppear { SoundEffects.shared.preload() }
         .environment(app)
         .environment(\.battleTheme, theme)
         .environment(\.gameColors, GameColors(visual: visualColor.rawValue, cubes: cubeColor.rawValue))
