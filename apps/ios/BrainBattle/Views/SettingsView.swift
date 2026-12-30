@@ -55,6 +55,7 @@ struct SettingsView: View {
             }
           }.padding(.vertical, 12)
           Button("Save Profile") {
+            SoundEffects.shared.menu()
             Task {
               busy = true
               defer { busy = false }

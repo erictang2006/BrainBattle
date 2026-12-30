@@ -12,9 +12,9 @@ struct VisualMemoryMenuView: View {
         GameArtwork(game: .visual, size: 88)
         Text("Visual Memory").font(.system(.largeTitle, design: theme.displayDesign, weight: .bold))
         Text("Memorize the tiles, then tap the pattern. Three hearts to go as far as you can.").font(.subheadline).foregroundStyle(theme.muted)
-        Button("Start Solo Practice") { startSolo() }.buttonStyle(BattleButtonStyle())
+        Button("Start Solo Practice") { SoundEffects.shared.menu(); startSolo() }.buttonStyle(BattleButtonStyle())
           .disabled(busy).accessibilityIdentifier("memorySolo")
-        Button("Play with Friends") { app.path.append(.memoryLiveMenu) }
+        Button("Play with Friends") { SoundEffects.shared.menu(); app.path.append(.memoryLiveMenu) }
           .buttonStyle(BattleButtonStyle(secondary: true)).accessibilityIdentifier("memoryLive")
         if busy { ProgressView("Preparing your grid…") }
         if let history {
@@ -185,7 +185,7 @@ struct VisualMemoryBoardView: View {
           interactionSound: { outcome in
             let sound:SoundEffects.Effect = outcome == nil ? .flip : outcome == true
               ? (player.phase == "cleared" ? .completion : .correct)
-              : ((player.phase == "lifeLost" || player.lifeLossReason == "mistakes") ? .heartLoss : .incorrect)
+              : .incorrect
             SoundEffects.shared.play(sound,scope:audioScope,event:"\(player.turnID).\(tile).\(outcome == nil ? "tap" : "result")")
           }) {select(tile)}
           .accessibilityLabel(

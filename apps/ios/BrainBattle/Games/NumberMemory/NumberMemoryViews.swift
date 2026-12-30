@@ -14,9 +14,9 @@ struct NumberMemoryMenuView: View {
         Text("Remember the number and type it back. Each correct answer adds a digit.").font(
           .subheadline
         ).foregroundStyle(theme.muted)
-        Button("Start Solo Practice") { startSolo() }.buttonStyle(BattleButtonStyle())
+        Button("Start Solo Practice") { SoundEffects.shared.menu(); startSolo() }.buttonStyle(BattleButtonStyle())
           .disabled(busy).accessibilityIdentifier("numberSolo")
-        Button("Play with Friends") { app.path.append(.numberLiveMenu) }
+        Button("Play with Friends") { SoundEffects.shared.menu(); app.path.append(.numberLiveMenu) }
           .buttonStyle(BattleButtonStyle(secondary: true)).accessibilityIdentifier("numberLive")
         if busy { ProgressView("Preparing your number…") }
         if let history {

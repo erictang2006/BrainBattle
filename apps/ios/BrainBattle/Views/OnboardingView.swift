@@ -39,6 +39,7 @@ struct OnboardingView: View {
         }
         if let error = app.error { ErrorNotice(message: error) }
         Button {
+          SoundEffects.shared.menu()
           Task { await app.onboard(name: name) }
         } label: {
           HStack {

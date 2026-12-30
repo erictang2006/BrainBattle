@@ -12,9 +12,9 @@ struct QuickMathMenuView: View {
         GameArtwork(game: .quickMath, size: 88)
         Text("Quick Math").font(theme.display()).accessibilityAddTraits(.isHeader)
         QuickMathInstructions()
-        Button("Practice Solo") { GameLauncher.select(.quickMath, mode: .solo, app: app) }
+        Button("Practice Solo") { SoundEffects.shared.menu(); GameLauncher.select(.quickMath, mode: .solo, app: app) }
           .buttonStyle(BattleButtonStyle()).disabled(app.busy)
-        Button("Play with Friends") { GameLauncher.select(.quickMath, mode: .live, app: app) }
+        Button("Play with Friends") { SoundEffects.shared.menu(); GameLauncher.select(.quickMath, mode: .live, app: app) }
           .buttonStyle(BattleButtonStyle(secondary: true)).disabled(app.busy)
         if let history {
           if let best = history.bestScore {

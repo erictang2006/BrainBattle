@@ -36,6 +36,7 @@ struct LiveMenuView: View {
               }
             }
             Button("Create Room") {
+              SoundEffects.shared.menu()
               codeFocused = false
               launch(create: true)
             }
@@ -62,7 +63,7 @@ struct LiveMenuView: View {
           PasteButton(payloadType: String.self) { values in
             if let value = values.first { code = value }
           }.tint(theme.purple).disabled(busy).accessibilityLabel("Paste room code").accessibilityIdentifier("pasteLiveCode")
-          Button("Join Room") { launch(create: false) }
+          Button("Join Room") { SoundEffects.shared.menu(); launch(create: false) }
             .buttonStyle(BattleButtonStyle(secondary: LiveRoomCode.parse(code) == nil))
             .disabled(busy || LiveRoomCode.parse(code) == nil).accessibilityIdentifier(
               "joinLiveRoom")
@@ -79,7 +80,7 @@ struct LiveMenuView: View {
       .scrollDismissesKeyboard(.interactively)
       .task { await app.refreshActiveRoom(); if joinOnly {codeFocused=true} }
       .confirmationDialog("Switch rooms?",isPresented:$showSwitch,titleVisibility:.visible) {
-        Button(requestedCreate ? "Leave and Create Room" : "Leave and Join Room") { launch(create:requestedCreate,switchingConfirmed:true) }
+        Button(requestedCreate ? "Leave and Create Room" : "Leave and Join Room") { SoundEffects.shared.menu(); launch(create:requestedCreate,switchingConfirmed:true) }
         Button("Stay in Current Room",role:.cancel) {}
       } message: {
         Text("You’re in room \(app.resumableRoom?.code ?? ""). Switching leaves your current match.")
@@ -890,13 +891,14 @@ struct LiveRoomView: View {
         .accessibilityIdentifier("liveStartHint")
       layout {
         Button(ready ? "Undo Ready" : "Ready") {
+          if !ready { SoundEffects.shared.menu() }
           Task { _ = await model.command(action: "ready", ready: !ready) }
         }
         .buttonStyle(BattleButtonStyle(secondary: ready))
         .disabled(!model.connected || model.busy)
         .accessibilityIdentifier("liveReady")
         if hostCanSeeStart {
-          Button("Start Game") { Task { _ = await model.command(action: "start") } }
+          Button("Start Game") { SoundEffects.shared.menu(); Task { _ = await model.command(action: "start") } }
             .buttonStyle(BattleButtonStyle())
             .disabled(!model.connected || model.busy || !room.canStart)
             .accessibilityIdentifier("liveStart")
@@ -1027,7 +1029,7 @@ struct LiveRoomView: View {
   private func resultActions(_ room: LiveSnapshot) -> some View {
     VStack(spacing: 6) {
       if model.retainedResult != nil || model.canShowReplayAction {
-        Button(model.replayTitle) { Task { await model.replay(app: app) } }
+        Button(model.replayTitle) { if model.retainedResult == nil { SoundEffects.shared.menu() }; Task { await model.replay(app: app) } }
           .buttonStyle(BattleButtonStyle()).disabled(!model.canReplay)
           .accessibilityIdentifier(replayIdentifier(room))
       } else if room.isUnified, room.archived != true {
@@ -1039,12 +1041,13 @@ struct LiveRoomView: View {
       layout {
         if room.mode == "solo" {
           Button("Choose Another Game") {
+            SoundEffects.shared.menu()
             app.path = [.chooseGame(.solo)]
           }.frame(minHeight: 44)
           Button("Back to Home") { returnHome() }.frame(minHeight: 44)
         } else {
           if canChooseRoomGame {
-            Button("Choose Another Game") { showGamePicker = true }
+            Button("Choose Another Game") { SoundEffects.shared.menu(); showGamePicker = true }
               .frame(minHeight: 44).disabled(model.busy || !model.connected)
               .accessibilityIdentifier("chooseNextRoomGame")
           }

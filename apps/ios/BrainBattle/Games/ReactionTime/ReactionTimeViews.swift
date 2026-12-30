@@ -13,9 +13,9 @@ struct ReactionTimeMenuView: View {
         Text("Reaction Time").font(.system(.largeTitle, design: theme.displayDesign, weight: .bold))
         Text("Wait for green, then tap. Five attempts. Lowest average wins.").font(.subheadline)
           .foregroundStyle(theme.muted)
-        Button("Start Solo Practice") { startSolo() }.buttonStyle(BattleButtonStyle())
+        Button("Start Solo Practice") { SoundEffects.shared.menu(); startSolo() }.buttonStyle(BattleButtonStyle())
           .disabled(busy).accessibilityIdentifier("reactionSolo")
-        Button("Play with Friends") { app.path.append(.reactionLiveMenu) }
+        Button("Play with Friends") { SoundEffects.shared.menu(); app.path.append(.reactionLiveMenu) }
           .buttonStyle(BattleButtonStyle(secondary: true)).accessibilityIdentifier("reactionLive")
         if busy { ProgressView("Preparing your game…") }
         if let history {

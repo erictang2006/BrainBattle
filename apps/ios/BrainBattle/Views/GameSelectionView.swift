@@ -104,6 +104,7 @@ struct GameSelectionGrid: View {
       VStack(spacing: 10) {
         ForEach(games) { game in
           GameSelectionRow(game: game, detail: game.hint, selected: game == selected, identifier: identifier(game)) {
+            SoundEffects.shared.menu()
             select(game)
           }
         }
@@ -123,7 +124,7 @@ struct GameSelectionGrid: View {
 
   private func card(_ game: BattleGame) -> some View {
     let isSelected = selected == game
-    return Button { select(game) } label: {
+    return Button { SoundEffects.shared.menu(); select(game) } label: {
       VStack(alignment: .leading, spacing: 6) {
         BattleIllustration(motif: .game(game))
           .frame(height: 72)
@@ -239,10 +240,10 @@ struct GameModesView: View {
         .battleCard(theme.gameColor(game), radius: theme.panelRadius)
         if game == .quickMath { QuickMathInstructions() }
         if game == .objectMemory { ObjectMemoryInstructions() }
-        Button("Play with Friends") { GameLauncher.select(game, mode: .live, app: app) }
+        Button("Play with Friends") { SoundEffects.shared.menu(); GameLauncher.select(game, mode: .live, app: app) }
           .buttonStyle(BattleButtonStyle())
         if game != .mixed {
-          Button("Practice Solo") { GameLauncher.select(game, mode: .solo, app: app) }
+          Button("Practice Solo") { SoundEffects.shared.menu(); GameLauncher.select(game, mode: .solo, app: app) }
             .buttonStyle(BattleButtonStyle(secondary: true))
         }
         if let error = app.error { ErrorNotice(message: error) }

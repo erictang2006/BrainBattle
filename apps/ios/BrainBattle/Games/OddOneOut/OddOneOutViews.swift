@@ -37,6 +37,7 @@ struct OddOneOutMenuView: View {
         OddRoundPicker(rounds: Binding(get: { validRounds }, set: { rounds = $0 }))
           .disabled(busy)
         Button("Start Solo Practice") {
+          SoundEffects.shared.menu()
           busy = true
           Task {
             defer { busy = false }
@@ -47,7 +48,7 @@ struct OddOneOutMenuView: View {
           }
         }.buttonStyle(BattleButtonStyle()).disabled(busy).accessibilityIdentifier("oddSolo")
         if !soloOnly {
-          Button("Play with Friends") { app.path.append(.oddLiveMenu) }
+          Button("Play with Friends") { SoundEffects.shared.menu(); app.path.append(.oddLiveMenu) }
             .buttonStyle(BattleButtonStyle(secondary: true))
         }
         if let history {

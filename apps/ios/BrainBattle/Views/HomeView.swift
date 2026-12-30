@@ -103,9 +103,11 @@ struct HomeView: View {
         : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
       layout {
         secondaryAction("Practice Solo", icon: "person.fill", color: theme.visualGame) {
+          SoundEffects.shared.menu()
           app.path.append(.chooseGame(.solo))
         }.accessibilityIdentifier("practiceSolo")
         secondaryAction("Join with Code", icon: "number", color: theme.neutralToken) {
+          SoundEffects.shared.menu()
           app.path.append(.joinRoom)
         }.accessibilityIdentifier("homeJoinCode")
       }
@@ -129,7 +131,7 @@ struct HomeView: View {
             .frame(minWidth: 78, idealWidth: 126, maxWidth: 144, minHeight: 112, maxHeight: 128)
         }
       }
-      Button { app.path.append(.liveMenu) } label: {
+      Button { SoundEffects.shared.menu(); app.path.append(.liveMenu) } label: {
         HStack {
           Text(theme.isGameNight ? "Play with Friends" : "Set up a room")
           Spacer(minLength: 8)
@@ -193,7 +195,7 @@ struct HomeView: View {
       Text("Better together").font(theme.display())
       Text("Invite friends with a room code and play together.")
         .font(.subheadline).foregroundStyle(theme.muted)
-      Button("Play with Friends") { app.path.append(.liveMenu) }.buttonStyle(BattleButtonStyle())
+      Button("Play with Friends") { SoundEffects.shared.menu(); app.path.append(.liveMenu) }.buttonStyle(BattleButtonStyle())
       activeRoom
 
     }

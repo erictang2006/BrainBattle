@@ -39,10 +39,10 @@ for target in targets:
     for path in sorted((root / target).rglob("*")):
         if not path.is_file() or ".xcassets/" in str(path): continue
         relative = path.relative_to(root).as_posix()
-        kind = {".swift": "sourcecode.swift", ".plist": "text.plist.xml", ".xcprivacy": "text.xml"}.get(path.suffix, "text")
+        kind = {".swift": "sourcecode.swift", ".plist": "text.plist.xml", ".xcprivacy": "text.xml", ".mp3": "audio.mp3"}.get(path.suffix, "text")
         ref = add("file:" + relative, f"{{ isa = PBXFileReference; lastKnownFileType = {kind}; path = {quote(relative)}; sourceTree = SOURCE_ROOT; }}")
         files.append(ref)
-        if path.suffix in [".swift", ".xcprivacy"]:
+        if path.suffix in [".swift", ".xcprivacy", ".mp3"]:
             build = add("build:" + relative, f"{{ isa = PBXBuildFile; fileRef = {ref}; }}")
             (sources if path.suffix == ".swift" else resources).append(build)
     if target == "BrainBattle":
